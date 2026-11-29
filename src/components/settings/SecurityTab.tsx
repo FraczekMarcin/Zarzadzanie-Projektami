@@ -56,6 +56,10 @@ const SECURITY_EVENT_LABELS: Record<SecurityEventType, string> = {
   template_created: 'Utworzenie szablonu projektu',
   template_updated: 'Aktualizacja szablonu projektu',
   template_deleted: 'Usunięcie szablonu projektu',
+  client_created: 'Utworzenie zamawiającego',
+  client_updated: 'Aktualizacja zamawiającego',
+  client_deleted: 'Usunięcie zamawiającego',
+  client_merged: 'Scalenie duplikatów zamawiających',
 };
 
 export interface SecurityTabProps {

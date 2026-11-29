@@ -15,7 +15,12 @@ import {
   validateTenderWritePayload,
 } from '../../utils/tenders.js';
 import crypto from 'crypto';
-import type { ProjectTemplate, Task, Tender } from '../../types/index.js';
+import type { Client, ProjectTemplate, Task, Tender } from '../../types/index.js';
+import {
+  CLIENT_LIMITS,
+  normalizeClientDisplayName,
+  normalizeClientUniqueKey,
+} from '../../utils/clients.js';
 import { normalizeProgressWeighting, recomputeProjectProgress } from '../../utils/progress.js';
 import {
   instantiateTemplateForProject,
@@ -95,6 +100,10 @@ export function registerTenderRoutes(
 
       const q = typeof req.query.q === 'string' ? req.query.q : undefined;
       const authority = typeof req.query.authority === 'string' ? req.query.authority : undefined;
+      const clientId =
+        typeof req.query.clientId === 'string' && req.query.clientId.trim()
+          ? req.query.clientId.trim()
+          : undefined;
       const status = typeof req.query.status === 'string' && req.query.status.trim()
         ? req.query.status.trim()
         : undefined;
@@ -149,6 +158,7 @@ export function registerTenderRoutes(
       const filtered = filterTenders(tenders, {
         q,
         authority,
+        clientId,
         status,
         from: rawFrom || undefined,
         to: rawTo || undefined,
@@ -238,9 +248,11 @@ export function registerTenderRoutes(
         });
       }
 
+      const clientsList: Client[] = Array.isArray(appState.clients) ? appState.clients : [];
       const validation = validateTenderWritePayload(req.body || {}, {
         mode: 'create',
         companies: appState.companies || [],
+        clients: clientsList,
         callerId: caller.id,
       });
 
@@ -255,6 +267,37 @@ export function registerTenderRoutes(
         return res.status(403).json({
           error: 'Brak uprawnień do utworzenia przetargu dla wybranych firm.',
         });
+      }
+
+      // Jeśli przetarg został przesłany z contractingAuthority bez clientId (zgodność API),
+      // utwórz rekord zamawiającego publicznego (o ile nie osiągnięto limitu 2000).
+      if (!validation.tender.clientId && validation.tender.contractingAuthority) {
+        const cleanName = normalizeClientDisplayName(validation.tender.contractingAuthority).slice(
+          0,
+          CLIENT_LIMITS.nameMax
+        );
+        const key = normalizeClientUniqueKey(cleanName);
+        const existingPublic = clientsList.find(
+          (c) => c && normalizeClientUniqueKey(c.name) === key
+        );
+        if (existingPublic) {
+          validation.tender.clientId = existingPublic.id;
+          validation.tender.contractingAuthority = existingPublic.name;
+        } else if (clientsList.length < CLIENT_LIMITS.maxClients) {
+          const nowIso = new Date().toISOString();
+          const autoClient: Client = {
+            id: `cli-${crypto.randomUUID().slice(0, 12)}`,
+            name: cleanName,
+            kind: 'public',
+            isActive: true,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          clientsList.push(autoClient);
+          appState.clients = clientsList;
+          validation.tender.clientId = autoClient.id;
+          validation.tender.contractingAuthority = autoClient.name;
+        }
       }
 
       tenders.push(validation.tender);
@@ -335,10 +378,12 @@ export function registerTenderRoutes(
         }
       }
 
+      const clientsList: Client[] = Array.isArray(appState.clients) ? appState.clients : [];
       const validation = validateTenderWritePayload(patch, {
         mode: 'update',
         existingTender: existing,
         companies: appState.companies || [],
+        clients: clientsList,
         callerId: caller.id,
       });
 
@@ -347,6 +392,39 @@ export function registerTenderRoutes(
           error: validation.error || 'Nieprawidłowe dane aktualizacji przetargu.',
           ...(validation.field ? { field: validation.field } : {}),
         });
+      }
+
+      if (
+        !Object.prototype.hasOwnProperty.call(patch, 'clientId') &&
+        Object.prototype.hasOwnProperty.call(patch, 'contractingAuthority') &&
+        validation.tender.contractingAuthority
+      ) {
+        const cleanName = normalizeClientDisplayName(validation.tender.contractingAuthority).slice(
+          0,
+          CLIENT_LIMITS.nameMax
+        );
+        const key = normalizeClientUniqueKey(cleanName);
+        const matched = clientsList.find(
+          (c) => c && normalizeClientUniqueKey(c.name) === key
+        );
+        if (matched) {
+          validation.tender.clientId = matched.id;
+          validation.tender.contractingAuthority = matched.name;
+        } else if (clientsList.length < CLIENT_LIMITS.maxClients) {
+          const nowIso = new Date().toISOString();
+          const autoClient: Client = {
+            id: `cli-${crypto.randomUUID().slice(0, 12)}`,
+            name: cleanName,
+            kind: 'public',
+            isActive: true,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          clientsList.push(autoClient);
+          appState.clients = clientsList;
+          validation.tender.clientId = autoClient.id;
+          validation.tender.contractingAuthority = autoClient.name;
+        }
       }
 
       tenders[index] = validation.tender;
@@ -517,6 +595,7 @@ export function registerTenderRoutes(
           projects: appState.projects || [],
           trashedProjects: appState.trash || [],
           companies: appState.companies || [],
+          clients: appState.clients || [],
           projectNumberingScope:
             appState.projectNumbering?.scope === 'company' ? 'company' : 'year',
           defaultCompanyId: appState.projectNumbering?.defaultCompanyId,

@@ -231,6 +231,24 @@ export interface TemplateDeliverableBlueprint {
 export type ProjectStatusId = 'active' | 'planning' | 'on_hold' | 'completed' | string;
 export type ProjectPriorityId = Priority | string;
 
+export type ClientKind = 'public' | 'private';
+
+export interface Client {
+  id: string;
+  name: string;
+  shortName?: string;
+  kind: ClientKind;
+  nip?: string;
+  address?: string;
+  contactPerson?: string;
+  email?: string;
+  phone?: string;
+  notes?: string;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface Project {
   id: string;
   key: string;
@@ -258,6 +276,7 @@ export interface Project {
   memberIds: string[];
   color: string;
   // Zamawiający / Inwestor
+  clientId?: string;
   clientName?: string;
   clientContactPerson?: string;
   clientPhone?: string;
@@ -298,6 +317,7 @@ export interface Bidder {
 export interface Tender {
   id: string;
   name: string;
+  clientId?: string;
   contractingAuthority: string;
   referenceNumber?: string;
   description?: string;

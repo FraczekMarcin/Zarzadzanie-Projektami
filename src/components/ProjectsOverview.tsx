@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
 import {
+  Client,
   Project,
   ProjectDeliverable,
   Task,
@@ -25,6 +26,7 @@ import {
 } from '../utils/templateInstantiation';
 import { ProjectDetailModal } from './ProjectDetailModal';
 import { ProjectNameLabel } from './ProjectNameLabel';
+import { ClientCombobox } from './ClientCombobox';
 import { FIELD_LIMITS, canEditFinance, canViewFinance } from '../utils/access';
 import { can, canUserUseCompanyPermission } from '../utils/permissions';
 import { calcGrossFromNet, formatMoney } from '../utils/money';
@@ -97,7 +99,6 @@ import {
   Plus,
   PackageCheck,
 } from 'lucide-react';
-import { registerClientIfNew } from '../utils/variableSettings';
 
 const getTodayIsoDate = (): string => {
   const now = new Date();
@@ -150,6 +151,8 @@ function createClientDeliverableId(): string {
 interface ProjectsOverviewProps {
   projects: Project[];
   companies?: Company[];
+  clients?: Client[];
+  onClientCreated?: (client: Client) => void;
   projectNumbering?: ProjectNumberingSettings;
   tasks: Task[];
   users: User[];
@@ -183,6 +186,8 @@ interface ProjectsOverviewProps {
 export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   projects,
   companies = [],
+  clients = [],
+  onClientCreated,
   projectNumbering = { scope: 'year' },
   tasks,
   users,
@@ -200,7 +205,6 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   onConsumePendingDetailProject,
 }) => {
   const {
-    clients: availableClients,
     vatRates: availableVatRates,
     projectStatuses,
     projectPriorities,
@@ -274,6 +278,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [subtypeFilter, setSubtypeFilter] = useState<string>('all');
+  const [clientFilter, setClientFilter] = useState<string>('');
 
   // View mode (Kafelki vs Lista) & sorting
   const [viewMode, setViewMode] = useState<ProjectsViewMode>(() => loadProjectsViewPref());
@@ -329,6 +334,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   const [delDraftError, setDelDraftError] = useState<string | null>(null);
 
   // Client info fields
+  const [clientId, setClientId] = useState('');
   const [clientName, setClientName] = useState('');
   const [clientContactPerson, setClientContactPerson] = useState('');
   const [clientPhone, setClientPhone] = useState('');
@@ -363,6 +369,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     ownerId: string;
     selectedMemberIds: string[];
     deliverables: ProjectDeliverable[];
+    clientId: string;
     clientName: string;
     clientContactPerson: string;
     clientPhone: string;
@@ -391,6 +398,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     ownerId,
     selectedMemberIds,
     deliverables,
+    clientId,
     clientName,
     clientContactPerson,
     clientPhone,
@@ -664,6 +672,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     setNewDelUnit(DELIVERABLE_LIMITS.defaultUnit);
     setNewDelNotes('');
     setDelDraftError(null);
+    setClientId('');
     setClientName('');
     setClientContactPerson('');
     setClientPhone('');
@@ -693,6 +702,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
         ownerId: '',
         selectedMemberIds: ['usr-1', 'usr-2'],
         deliverables: initDeliverables,
+        clientId: '',
         clientName: '',
         clientContactPerson: '',
         clientPhone: '',
@@ -835,6 +845,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     const initDeliverables = Array.isArray(project.deliverables)
       ? project.deliverables.map((d) => ({ ...d }))
       : [];
+    const initClientId = project.clientId || '';
     const initClientName = project.clientName || '';
     const initClientContact = project.clientContactPerson || '';
     const initClientPhone = project.clientPhone || '';
@@ -867,6 +878,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     setNewDelUnit(DELIVERABLE_LIMITS.defaultUnit);
     setNewDelNotes('');
     setDelDraftError(null);
+    setClientId(initClientId);
     setClientName(initClientName);
     setClientContactPerson(initClientContact);
     setClientPhone(initClientPhone);
@@ -894,6 +906,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
         ownerId: initOwner,
         selectedMemberIds: initMembers,
         deliverables: initDeliverables,
+        clientId: initClientId,
         clientName: initClientName,
         clientContactPerson: initClientContact,
         clientPhone: initClientPhone,
@@ -1068,11 +1081,14 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                 }),
             ownerId: ownerId || undefined,
             memberIds: selectedMemberIds,
-            clientName: clientName.trim() || undefined,
-            clientContactPerson: clientContactPerson.trim() || undefined,
-            clientPhone: clientPhone.trim() || undefined,
-            clientEmail: clientEmail.trim() || undefined,
-            clientNip: clientNip.trim() || undefined,
+            clientId: clientId || (null as unknown as undefined),
+            clientName: clientId ? clientName.trim() || undefined : (null as unknown as undefined),
+            clientContactPerson: clientId
+              ? clientContactPerson.trim() || undefined
+              : (null as unknown as undefined),
+            clientPhone: clientId ? clientPhone.trim() || undefined : (null as unknown as undefined),
+            clientEmail: clientId ? clientEmail.trim() || undefined : (null as unknown as undefined),
+            clientNip: clientId ? clientNip.trim() || undefined : (null as unknown as undefined),
             diskPath: diskPath.trim() || undefined,
           };
           res = await onUpdateProject(updatedPayload);
@@ -1137,11 +1153,12 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
             spentHours: 0,
             memberIds: selectedMemberIds,
             color: '#0284c7',
-            clientName: clientName.trim() || undefined,
-            clientContactPerson: clientContactPerson.trim() || undefined,
-            clientPhone: clientPhone.trim() || undefined,
-            clientEmail: clientEmail.trim() || undefined,
-            clientNip: clientNip.trim() || undefined,
+            ...(clientId ? { clientId } : {}),
+            clientName: clientId ? clientName.trim() || undefined : undefined,
+            clientContactPerson: clientId ? clientContactPerson.trim() || undefined : undefined,
+            clientPhone: clientId ? clientPhone.trim() || undefined : undefined,
+            clientEmail: clientId ? clientEmail.trim() || undefined : undefined,
+            clientNip: clientId ? clientNip.trim() || undefined : undefined,
             diskPath: diskPath.trim() || undefined,
           };
 
@@ -1150,19 +1167,6 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
 
         if (res && typeof res === 'object' && 'ok' in res && !res.ok) {
           return res;
-        }
-
-        if (clientName.trim()) {
-          registerClientIfNew(
-            {
-              name: clientName.trim(),
-              contactPerson: clientContactPerson.trim() || undefined,
-              phone: clientPhone.trim() || undefined,
-              email: clientEmail.trim() || undefined,
-              nip: clientNip.trim() || undefined,
-            },
-            { syncToServer: currentUser?.role === 'admin' }
-          );
         }
 
         return { ok: true };
@@ -1307,6 +1311,9 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
         list = list.filter((p) => p.subtypeId === subtypeFilter);
       }
     }
+    if (clientFilter) {
+      list = list.filter((p) => p.clientId === clientFilter);
+    }
     if (searchQuery.trim()) {
       list = list.filter((p) =>
         matchesProjectSearch(p, searchQuery, {
@@ -1322,6 +1329,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     projectStatusFilter,
     typeFilter,
     subtypeFilter,
+    clientFilter,
     searchQuery,
     tasks,
     projectStatuses,
@@ -1735,6 +1743,24 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
             </div>
           )}
 
+          {showClientColumn && clients.length > 0 && (
+            <div className="min-w-[210px] max-w-[260px]">
+              <ClientCombobox
+                id="projects-client-filter"
+                ariaLabel="Filtruj po zamawiającym"
+                clients={clients}
+                value={clientFilter}
+                kindFilter="all"
+                activeOnly={false}
+                allowClear
+                allLabel="Wszyscy zamawiający"
+                placeholder="Wszyscy zamawiający..."
+                compact
+                onChange={(cid) => setClientFilter(cid)}
+              />
+            </div>
+          )}
+
           <div className="flex items-center gap-1.5">
             <label htmlFor="projects-sort-select" className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
               Sortuj:
@@ -1784,15 +1810,15 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
         <div className="p-12 bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-800 rounded-xl text-center space-y-3">
           <Archive className="w-8 h-8 text-slate-500 dark:text-slate-400 mx-auto" aria-hidden="true" />
           <h3 className="font-bold text-slate-700 dark:text-slate-200 text-sm">
-            {searchQuery.trim() || typeFilter !== 'all'
+            {searchQuery.trim() || typeFilter !== 'all' || clientFilter !== ''
               ? 'Brak projektów spełniających kryteria filtrowania'
               : activeTab === 'active'
                 ? 'Brak aktywnych projektów'
                 : 'Brak zarchiwizowanych projektów'}
           </h3>
           <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-            {searchQuery.trim() || typeFilter !== 'all'
-              ? 'Zmień wyszukiwaną frazę lub wyczyść filtr rodzaju projektu.'
+            {searchQuery.trim() || typeFilter !== 'all' || clientFilter !== ''
+              ? 'Zmień wyszukiwaną frazę lub wyczyść aktywne filtry.'
               : activeTab === 'active'
                 ? 'Zarejestruj nowy projekt za pomocą przycisku powyżej.'
                 : 'Gdy ukończysz projekt, administrator może przenieść go do tego archiwum.'}
@@ -1996,6 +2022,8 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
             onClose={() => setFinancialsProject(null)}
             project={financialsProject}
             companies={companies}
+            clients={clients}
+            onClientCreated={onClientCreated}
             tasks={tasks}
             currentUser={currentUser}
             isAdmin={currentUser?.role === 'admin'}
@@ -2739,101 +2767,67 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
               </div>
 
               {/* DANE ZAMAWIAJĄCEGO */}
-              <div className="p-3 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2">
-                <span className="font-semibold text-slate-800 dark:text-slate-200 block text-[11px] uppercase tracking-wide flex items-center gap-1.5">
-                  <Building2 className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
-                  <span>Zamawiający / Inwestor</span>
-                </span>
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 text-[11px] uppercase tracking-wide flex items-center gap-1.5">
+                    <Building2 className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+                    <span>Zamawiający / Inwestor</span>
+                  </span>
+                  <span className="text-[10px] text-slate-600 dark:text-slate-400">
+                    Wybór wyłącznie z bazy
+                  </span>
+                </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label htmlFor="project-client-name" className="block text-[11px] text-slate-600 dark:text-slate-400">Nazwa firmy / Inwestora</label>
-                      {availableClients.length > 0 && (
-                        <select
-                          aria-label="Wybierz zamawiającego z bazy"
-                          onChange={(e) => {
-                            const c = availableClients.find((item) => item.id === e.target.value);
-                            if (c) {
-                              setClientName(c.name);
-                              if (c.contactPerson) setClientContactPerson(c.contactPerson);
-                              if (c.phone) setClientPhone(c.phone);
-                              if (c.email) setClientEmail(c.email);
-                              if (c.nip) setClientNip(c.nip);
-                            }
-                          }}
-                          defaultValue=""
-                          className="text-[10px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-1.5 py-0.5 text-slate-600 dark:text-slate-300"
-                        >
-                          <option value="" disabled>Wybierz z bazy</option>
-                          {availableClients.map((c) => (
-                            <option key={c.id} value={c.id}>{c.name}</option>
-                          ))}
-                        </select>
-                      )}
+                <ClientCombobox
+                  id="project-client-combobox"
+                  label="Zamawiający"
+                  clients={clients}
+                  value={clientId}
+                  kindFilter="all"
+                  activeOnly={true}
+                  allowClear
+                  currentUser={currentUser}
+                  onClientCreated={onClientCreated}
+                  allLabel="Brak zamawiającego"
+                  placeholder="Wyszukaj zamawiającego (nazwa, skrót, NIP)..."
+                  onChange={(cid, selected) => {
+                    setClientId(cid);
+                    if (selected) {
+                      setClientName(selected.name);
+                      setClientContactPerson(selected.contactPerson || '');
+                      setClientPhone(selected.phone || '');
+                      setClientEmail(selected.email || '');
+                      setClientNip(selected.nip || '');
+                    } else {
+                      setClientName('');
+                      setClientContactPerson('');
+                      setClientPhone('');
+                      setClientEmail('');
+                      setClientNip('');
+                    }
+                  }}
+                />
+
+                {clientId && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] pt-1">
+                    <div className="p-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                      <span className="block text-[10px] text-slate-600 dark:text-slate-400">NIP</span>
+                      <span className="font-mono font-semibold">{clientNip || '—'}</span>
                     </div>
-                    <input
-                      id="project-client-name"
-                      type="text"
-                      value={clientName}
-                      onChange={(e) => setClientName(e.target.value)}
-                      maxLength={FIELD_LIMITS.client}
-                      placeholder="np. Nordic Development SA"
-                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
-                    />
+                    <div className="p-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                      <span className="block text-[10px] text-slate-600 dark:text-slate-400">Osoba kontaktowa</span>
+                      <span className="truncate block">{clientContactPerson || '—'}</span>
+                    </div>
+                    <div className="p-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                      <span className="block text-[10px] text-slate-600 dark:text-slate-400">Telefon</span>
+                      <span className="truncate block">{clientPhone || '—'}</span>
+                    </div>
+                    <div className="p-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                      <span className="block text-[10px] text-slate-600 dark:text-slate-400">E-mail</span>
+                      <span className="truncate block">{clientEmail || '—'}</span>
+                    </div>
                   </div>
-                  <div>
-                    <label htmlFor="project-client-contact" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">Osoba kontaktowa</label>
-                    <input
-                      id="project-client-contact"
-                      type="text"
-                      value={clientContactPerson}
-                      onChange={(e) => setClientContactPerson(e.target.value)}
-                      maxLength={FIELD_LIMITS.client}
-                      placeholder="np. Marek Zawadzki"
-                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
-                    <label htmlFor="project-client-nip" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">NIP</label>
-                    <input
-                      id="project-client-nip"
-                      type="text"
-                      value={clientNip}
-                      onChange={(e) => setClientNip(e.target.value)}
-                      maxLength={FIELD_LIMITS.client}
-                      placeholder="525-00-00-000"
-                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="project-client-phone" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">Telefon</label>
-                    <input
-                      id="project-client-phone"
-                      type="text"
-                      value={clientPhone}
-                      onChange={(e) => setClientPhone(e.target.value)}
-                      maxLength={FIELD_LIMITS.client}
-                      placeholder="+48 22 555 12 34"
-                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="project-client-email" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">E-mail</label>
-                    <input
-                      id="project-client-email"
-                      type="email"
-                      value={clientEmail}
-                      onChange={(e) => setClientEmail(e.target.value)}
-                      maxLength={FIELD_LIMITS.client}
-                      placeholder="inwestycje@nordic.pl"
-                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
-                    />
-                  </div>
-                </div>
+                )}
               </div>
 
               {/* LOKALIZACJA NA DYSKU / NAS */}

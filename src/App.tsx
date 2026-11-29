@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
-import { Task, Project, ProjectDeliverable, ActivityLog, Comment, ProjectTemplate, Company, ProjectNumberingSettings } from './types';
+import { Task, Project, ProjectDeliverable, ActivityLog, Comment, ProjectTemplate, Company, ProjectNumberingSettings, Client } from './types';
 import { INITIAL_PROJECTS, INITIAL_TASKS, INITIAL_ACTIVITY } from './data/initialData';
 import type { SettingsTab } from './components/SettingsModal';
 import { useAuthSession, NotificationToast } from './hooks/useAuthSession';
@@ -203,8 +203,13 @@ export default function App() {
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>(INITIAL_ACTIVITY);
 
   const [comments, setComments] = useState<Comment[]>([]);
+  const [clients, setClients] = useState<Client[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [projectNumbering, setProjectNumbering] = useState<ProjectNumberingSettings>({ scope: 'year' });
+
+  const handleClientCreated = (created: Client) => {
+    setClients((prev) => (prev.some((c) => c.id === created.id) ? prev : [...prev, created]));
+  };
 
   // UI state
   const [activeView, setActiveView] = useState<ActiveView>('gantt');
@@ -299,6 +304,7 @@ export default function App() {
     handleUpdateUserPassword,
   } = useAuthSession({
     setProjects,
+    setClients,
     setCompanies,
     setProjectNumbering,
     setProgressWeighting,
@@ -457,6 +463,7 @@ export default function App() {
     closeEventSourceRef,
     setUsers,
     setProjects,
+    setClients,
     setCompanies,
     setProjectNumbering,
     setProgressWeighting,
@@ -1803,6 +1810,8 @@ export default function App() {
             <ProjectsOverview
               projects={projectsWithProgress}
               companies={companies}
+              clients={clients}
+              onClientCreated={handleClientCreated}
               projectNumbering={projectNumbering}
               tasks={sortedTasks}
               users={users}
@@ -1828,6 +1837,8 @@ export default function App() {
             <EconomyView
               projects={projectsWithProgress}
               companies={companies}
+              clients={clients}
+              onClientCreated={handleClientCreated}
               tasks={sortedTasks}
               users={users}
               currentUser={currentUser}
@@ -1848,6 +1859,8 @@ export default function App() {
           {activeView === 'tenders' && canViewTenders && (
             <TendersView
               companies={companies}
+              clients={clients}
+              onClientCreated={handleClientCreated}
               projects={projectsWithProgress}
               currentUser={currentUser}
               onProjectCreated={handleProjectCreatedFromTender}
@@ -2000,6 +2013,7 @@ export default function App() {
             projects={projectsWithProgress}
             tasks={sortedTasks}
             companies={companies}
+            clients={clients}
             projectNumbering={projectNumbering}
             onRefreshState={() => fetchFreshState(false)}
             currentUser={currentUser}

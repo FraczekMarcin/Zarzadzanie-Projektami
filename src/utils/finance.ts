@@ -399,6 +399,7 @@ export function computeProjectFinance(
 }
 
 export const FINANCE_MODAL_PATCH_FIELDS = [
+  'clientId',
   'clientName',
   'clientContactPerson',
   'clientPhone',

@@ -14,6 +14,7 @@ import {
 } from './permissions.js';
 
 import type {
+  Client,
   Company,
   PermissionConfig,
   ProjectNumberingSettings,
@@ -26,6 +27,7 @@ export interface AppState {
   revision: number;
   tasks: any[];
   projects: any[];
+  clients?: Client[];
   tenders?: Tender[];
   projectTemplates?: ProjectTemplate[];
   companies?: Company[];
@@ -56,6 +58,7 @@ export function normalizeStateStructure(raw?: any): AppState {
         revision: 0,
         tasks: [],
         projects: [],
+        clients: [],
         tenders: [],
         projectTemplates: [],
         companies: [],
@@ -72,6 +75,7 @@ export function normalizeStateStructure(raw?: any): AppState {
   }
   if (!Array.isArray(state.tasks)) state.tasks = [];
   if (!Array.isArray(state.projects)) state.projects = [];
+  if (!Array.isArray(state.clients)) state.clients = [];
   if (!Array.isArray(state.tenders)) state.tenders = [];
   if (!Array.isArray(state.projectTemplates)) state.projectTemplates = [];
   if (!Array.isArray(state.companies)) state.companies = [];

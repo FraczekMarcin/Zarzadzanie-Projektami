@@ -1,5 +1,6 @@
 import React, { useState, useRef, useId, useEffect } from 'react';
 import type {
+  Client,
   Project,
   Task,
   User,
@@ -11,7 +12,6 @@ import type {
 } from '../types';
 import type { FinancePatchSaveResult } from '../hooks/useServerSync';
 import type { FormSubmitResult } from '../hooks/useFormSubmit';
-import { registerClientIfNew } from '../utils/variableSettings';
 import { isProjectStatusClosed } from '../utils/projectMeta';
 import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
@@ -22,6 +22,7 @@ import { canEditFinance } from '../utils/access';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { DiscardChangesModal } from './DiscardChangesModal';
 import { ProjectNameLabel } from './ProjectNameLabel';
+import { ClientCombobox } from './ClientCombobox';
 import {
   buildFinancePatch,
   computeProjectFinance,
@@ -70,6 +71,8 @@ interface ProjectFinancialsModalProps {
   onClose: () => void;
   project: Project;
   companies?: Company[];
+  clients?: Client[];
+  onClientCreated?: (client: Client) => void;
   tasks: Task[];
   currentUser?: User | null;
   isAdmin?: boolean;
@@ -114,6 +117,8 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   onClose,
   project,
   companies = [],
+  clients = [],
+  onClientCreated,
   tasks,
   currentUser,
   isAdmin = false,
@@ -137,6 +142,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   const [highlightedCostId, setHighlightedCostId] = useState<string | null>(null);
 
   // Client form fields
+  const [clientId, setClientId] = useState(project.clientId || '');
   const [clientName, setClientName] = useState(project.clientName || '');
   const [clientContactPerson, setClientContactPerson] = useState(project.clientContactPerson || '');
   const [clientPhone, setClientPhone] = useState(project.clientPhone || '');
@@ -146,10 +152,9 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   const [diskPath, setDiskPath] = useState(project.diskPath || '');
   const [copiedPath, setCopiedPath] = useState(false);
 
-  // Available VAT rates, project statuses & clients from server-synced system variables
+  // Available VAT rates & project statuses from server-synced system variables
   const {
     vatRates: vatRateOptions,
-    clients: availableClients,
     projectStatuses,
   } = useVariables();
   const isDark = useIsDarkTheme();
@@ -351,6 +356,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   }, [conflictState]);
 
   const buildFinanceSnapshot = (vals: {
+    clientId: string;
     clientName: string;
     clientContactPerson: string;
     clientPhone: string;
@@ -371,6 +377,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
 
   const [baselineSnapshot, setBaselineSnapshot] = useState<string>(() =>
     buildFinanceSnapshot({
+      clientId: project.clientId || '',
       clientName: project.clientName || '',
       clientContactPerson: project.clientContactPerson || '',
       clientPhone: project.clientPhone || '',
@@ -410,6 +417,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   );
 
   const currentSnapshot = buildFinanceSnapshot({
+    clientId,
     clientName,
     clientContactPerson,
     clientPhone,
@@ -502,14 +510,18 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       ? parsedBaseGross
       : calcGrossFromNet(baseProjectValueNet, projectVatRate);
 
+  const clearedClientNull = !clientId && Boolean(project.clientId) ? (null as unknown as undefined) : undefined;
   const draftProjectSnapshot: Project = {
     ...project,
-    clientName: clientName.trim() || undefined,
-    clientContactPerson: clientContactPerson.trim() || undefined,
-    clientPhone: clientPhone.trim() || undefined,
-    clientEmail: clientEmail.trim() || undefined,
-    clientNip: clientNip.trim() || undefined,
-    clientAddress: clientAddress.trim() || undefined,
+    clientId: clientId || clearedClientNull,
+    clientName: clientId ? clientName.trim() || undefined : clearedClientNull ?? (clientName.trim() || undefined),
+    clientContactPerson: clientId
+      ? clientContactPerson.trim() || undefined
+      : clearedClientNull ?? (clientContactPerson.trim() || undefined),
+    clientPhone: clientId ? clientPhone.trim() || undefined : clearedClientNull ?? (clientPhone.trim() || undefined),
+    clientEmail: clientId ? clientEmail.trim() || undefined : clearedClientNull ?? (clientEmail.trim() || undefined),
+    clientNip: clientId ? clientNip.trim() || undefined : clearedClientNull ?? (clientNip.trim() || undefined),
+    clientAddress: clientId ? clientAddress.trim() || undefined : clearedClientNull ?? (clientAddress.trim() || undefined),
     diskPath: diskPath.trim() || undefined,
     startDate,
     dueDate,
@@ -567,6 +579,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     }));
     const nextTranches = fresh.paymentTranches || [];
 
+    setClientId(fresh.clientId || '');
     setClientName(fresh.clientName || '');
     setClientContactPerson(fresh.clientContactPerson || '');
     setClientPhone(fresh.clientPhone || '');
@@ -587,6 +600,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     setPaymentTranches(nextTranches);
     setBaselineSnapshot(
       buildFinanceSnapshot({
+        clientId: fresh.clientId || '',
         clientName: fresh.clientName || '',
         clientContactPerson: fresh.clientContactPerson || '',
         clientPhone: fresh.clientPhone || '',
@@ -1485,19 +1499,6 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     }
   };
 
-  const handleSelectPredefinedClient = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    if (!canEdit) return;
-    const selected = availableClients.find((c) => c.id === e.target.value);
-    if (selected) {
-      setClientName(selected.name);
-      if (selected.contactPerson) setClientContactPerson(selected.contactPerson);
-      if (selected.phone) setClientPhone(selected.phone);
-      if (selected.email) setClientEmail(selected.email);
-      if (selected.nip) setClientNip(selected.nip);
-      if (selected.address) setClientAddress(selected.address);
-    }
-  };
-
   const handleCopyDiskPath = async () => {
     if (!diskPath) return;
     await copyToClipboard(diskPath);
@@ -1516,20 +1517,6 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
 
     setSaveError(null);
     setConflictState(null);
-
-    if (clientName.trim()) {
-      registerClientIfNew(
-        {
-          name: clientName.trim(),
-          contactPerson: clientContactPerson.trim() || undefined,
-          phone: clientPhone.trim() || undefined,
-          email: clientEmail.trim() || undefined,
-          nip: clientNip.trim() || undefined,
-          address: clientAddress.trim() || undefined,
-        },
-        { syncToServer: isAdmin }
-      );
-    }
 
     const computedBudget =
       baseProjectValueNet > 0
@@ -4184,123 +4171,70 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {/* Investor details */}
                 <div className="space-y-3 p-4 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 rounded-lg">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <h5 className="font-semibold text-slate-800 dark:text-slate-200 text-xs flex items-center gap-1.5">
                       <Building2 className="w-4 h-4 text-sky-700 dark:text-sky-400" aria-hidden="true" />
                       <span>Inwestor / Zamawiający</span>
                     </h5>
-                    {canEdit && availableClients.length > 0 && (
-                      <div className="flex items-center gap-1">
-                        <label htmlFor="fin-client-preset" className="text-[10px] text-slate-600 dark:text-slate-400">
-                          Wybierz:
-                        </label>
-                        <select
-                          id="fin-client-preset"
-                          aria-label="Wybierz inwestora z bazy"
-                          onChange={handleSelectPredefinedClient}
-                          defaultValue=""
-                          className="text-[11px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-0.5 text-slate-700 dark:text-slate-300"
-                        >
-                          <option value="" disabled>-- Baza inwestorów --</option>
-                          {availableClients.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
+                    <span className="text-[10px] text-slate-600 dark:text-slate-400">
+                      Wybór wyłącznie z bazy zamawiających
+                    </span>
                   </div>
 
-                  <div>
-                    <label htmlFor="fin-client-name" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
-                      Nazwa Inwestora / Zamawiającego
-                    </label>
-                    <input
-                      id="fin-client-name"
-                      type="text"
-                      disabled={!canEdit}
-                      value={clientName}
-                      onChange={(e) => setClientName(e.target.value)}
-                      placeholder="np. Nordic Development Sp. z o.o."
-                      className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-3 py-2 text-xs text-slate-900 dark:text-white disabled:opacity-60"
-                    />
-                  </div>
+                  <ClientCombobox
+                    id={`${uidPrefix}-fin-client-combobox`}
+                    label="Zamawiający z bazy"
+                    clients={clients}
+                    value={clientId}
+                    kindFilter="all"
+                    activeOnly={true}
+                    allowClear
+                    disabled={!canEdit}
+                    currentUser={effectiveUser}
+                    onClientCreated={onClientCreated}
+                    allLabel="Brak przypisanego zamawiającego"
+                    placeholder="Wyszukaj zamawiającego (nazwa, skrót, NIP)..."
+                    onChange={(cid, selected) => {
+                      if (!canEdit) return;
+                      setClientId(cid);
+                      if (selected) {
+                        setClientName(selected.name);
+                        setClientContactPerson(selected.contactPerson || '');
+                        setClientPhone(selected.phone || '');
+                        setClientEmail(selected.email || '');
+                        setClientNip(selected.nip || '');
+                        setClientAddress(selected.address || '');
+                      } else {
+                        setClientName('');
+                        setClientContactPerson('');
+                        setClientPhone('');
+                        setClientEmail('');
+                        setClientNip('');
+                        setClientAddress('');
+                      }
+                    }}
+                  />
 
-                  <div>
-                    <label htmlFor="fin-client-contact" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
-                      Osoba kontaktowa (reprezentant)
-                    </label>
-                    <input
-                      id="fin-client-contact"
-                      type="text"
-                      disabled={!canEdit}
-                      value={clientContactPerson}
-                      onChange={(e) => setClientContactPerson(e.target.value)}
-                      placeholder="np. Marek Zawadzki - Dyrektor Techniczny"
-                      className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-3 py-2 text-xs text-slate-900 dark:text-white disabled:opacity-60"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label htmlFor="fin-client-phone" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
-                        Telefon
-                      </label>
-                      <input
-                        id="fin-client-phone"
-                        type="text"
-                        disabled={!canEdit}
-                        value={clientPhone}
-                        onChange={(e) => setClientPhone(e.target.value)}
-                        placeholder="+48 22 555 12 34"
-                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-3 py-2 text-xs text-slate-900 dark:text-white disabled:opacity-60"
-                      />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 text-[11px]">
+                    <div className="p-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                      <span className="block text-[10px] text-slate-600 dark:text-slate-400">NIP</span>
+                      <span className="font-mono font-semibold">{clientNip || '—'}</span>
                     </div>
-                    <div>
-                      <label htmlFor="fin-client-email" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
-                        E-mail
-                      </label>
-                      <input
-                        id="fin-client-email"
-                        type="email"
-                        disabled={!canEdit}
-                        value={clientEmail}
-                        onChange={(e) => setClientEmail(e.target.value)}
-                        placeholder="kontakt@inwestor.pl"
-                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-3 py-2 text-xs text-slate-900 dark:text-white disabled:opacity-60"
-                      />
+                    <div className="p-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                      <span className="block text-[10px] text-slate-600 dark:text-slate-400">Osoba kontaktowa</span>
+                      <span className="font-medium">{clientContactPerson || '—'}</span>
                     </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label htmlFor="fin-client-nip" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
-                        NIP
-                      </label>
-                      <input
-                        id="fin-client-nip"
-                        type="text"
-                        disabled={!canEdit}
-                        value={clientNip}
-                        onChange={(e) => setClientNip(e.target.value)}
-                        placeholder="525-000-00-00"
-                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-3 py-2 text-xs text-slate-900 dark:text-white font-mono disabled:opacity-60"
-                      />
+                    <div className="p-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                      <span className="block text-[10px] text-slate-600 dark:text-slate-400">Telefon</span>
+                      <span>{clientPhone || '—'}</span>
                     </div>
-                    <div>
-                      <label htmlFor="fin-client-address" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
-                        Adres Inwestora
-                      </label>
-                      <input
-                        id="fin-client-address"
-                        type="text"
-                        disabled={!canEdit}
-                        value={clientAddress}
-                        onChange={(e) => setClientAddress(e.target.value)}
-                        placeholder="ul. Inwestycyjna 1, Warszawa"
-                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-3 py-2 text-xs text-slate-900 dark:text-white disabled:opacity-60"
-                      />
+                    <div className="p-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                      <span className="block text-[10px] text-slate-600 dark:text-slate-400">E-mail</span>
+                      <span>{clientEmail || '—'}</span>
+                    </div>
+                    <div className="sm:col-span-2 p-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                      <span className="block text-[10px] text-slate-600 dark:text-slate-400">Adres</span>
+                      <span>{clientAddress || '—'}</span>
                     </div>
                   </div>
                 </div>

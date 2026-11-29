@@ -33,7 +33,8 @@ import {
   normalizeProjectTypes,
   validateProjectDeliverables,
 } from '../../utils/projectMeta.js';
-import type { ProjectTemplate, Task } from '../../types/index.js';
+import type { Client, ProjectTemplate, Task } from '../../types/index.js';
+import { applyClientCopyToProject } from '../../utils/clients.js';
 import {
   addDaysUtc,
   instantiateTemplateForProject,
@@ -228,9 +229,15 @@ export function registerProjectRoutes(
         return res.status(400).json({ error: 'Wymagana nazwa projektu.' });
       }
 
+      const rawCompanyId =
+        typeof body.companyId === 'string' ? body.companyId.trim() : '';
+
       let allowed: Record<string, any>;
       try {
-        allowed = pickAllowedProjectFields(body, caller, { permissionConfig: permConfig });
+        allowed = pickAllowedProjectFields(body, caller, {
+          project: rawCompanyId ? { companyId: rawCompanyId } : undefined,
+          permissionConfig: permConfig,
+        });
       } catch (err: any) {
         return res.status(400).json({ error: err.message });
       }
@@ -259,8 +266,6 @@ export function registerProjectRoutes(
 
       const companies = Array.isArray(appState.companies) ? appState.companies : [];
       const activeCompanies = companies.filter((c: any) => c && c.isActive);
-      const rawCompanyId =
-        typeof body.companyId === 'string' ? body.companyId.trim() : '';
 
       let selectedCompany: any = undefined;
       if (rawCompanyId) {
@@ -532,6 +537,28 @@ export function registerProjectRoutes(
       } else {
         delete newProject.deliverables;
       }
+      const clientsList: Client[] = Array.isArray(appState.clients) ? appState.clients : [];
+      if (allowed.clientId !== undefined) {
+        if (allowed.clientId === null || allowed.clientId === '') {
+          delete newProject.clientId;
+          delete newProject.clientName;
+          delete newProject.clientNip;
+          delete newProject.clientAddress;
+          delete newProject.clientContactPerson;
+          delete newProject.clientEmail;
+          delete newProject.clientPhone;
+        } else if (typeof allowed.clientId !== 'string' || !allowed.clientId.trim()) {
+          return res.status(400).json({ error: 'Nieprawidłowy identyfikator zamawiającego.', field: 'clientId' });
+        } else {
+          const matchedClient = clientsList.find((c) => c && c.id === allowed.clientId.trim());
+          if (!matchedClient) {
+            return res.status(400).json({ error: 'Wybrany zamawiający nie istnieje w bazie.', field: 'clientId' });
+          }
+          newProject.clientId = matchedClient.id;
+          applyClientCopyToProject(newProject, matchedClient);
+        }
+      }
+
       if (!selectedCompany) {
         delete newProject.companyId;
       }
@@ -990,6 +1017,25 @@ export function registerProjectRoutes(
           : project.paymentTranches,
       };
 
+      let resolvedPatchClient: Client | null | undefined;
+      if (Object.prototype.hasOwnProperty.call(allowedUpdates, 'clientId')) {
+        const rawClientId = allowedUpdates.clientId;
+        if (rawClientId === null || rawClientId === '' || rawClientId === undefined) {
+          allowedUpdates.clientId = undefined;
+          resolvedPatchClient = null;
+        } else if (typeof rawClientId !== 'string' || !rawClientId.trim()) {
+          return res.status(400).json({ error: 'Nieprawidłowy identyfikator zamawiającego.', field: 'clientId' });
+        } else {
+          const clientsList: Client[] = Array.isArray(appState.clients) ? appState.clients : [];
+          const foundClient = clientsList.find((c) => c && c.id === rawClientId.trim());
+          if (!foundClient) {
+            return res.status(400).json({ error: 'Wybrany zamawiający nie istnieje w bazie.', field: 'clientId' });
+          }
+          allowedUpdates.clientId = foundClient.id;
+          resolvedPatchClient = foundClient;
+        }
+      }
+
       delete allowedUpdates.progress;
 
       for (const [key, value] of Object.entries(allowedUpdates)) {
@@ -999,7 +1045,8 @@ export function registerProjectRoutes(
             key === 'shortName' ||
             key === 'typeId' ||
             key === 'subtypeId' ||
-            key === 'deliverables') &&
+            key === 'deliverables' ||
+            key === 'clientId') &&
           value === undefined
         ) {
           delete project[key];
@@ -1014,6 +1061,18 @@ export function registerProjectRoutes(
         } else {
           project[key] = value;
         }
+      }
+
+      if (resolvedPatchClient === null) {
+        delete project.clientId;
+        delete project.clientName;
+        delete project.clientNip;
+        delete project.clientAddress;
+        delete project.clientContactPerson;
+        delete project.clientEmail;
+        delete project.clientPhone;
+      } else if (resolvedPatchClient) {
+        applyClientCopyToProject(project, resolvedPatchClient);
       }
 
       if (typeof project.ownerId === 'string' && project.ownerId) {

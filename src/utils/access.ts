@@ -9,6 +9,7 @@ import {
   PermissionResource,
   sanitizePermissionArray,
 } from './permissions.js';
+import { filterClientsForUser } from './clients.js';
 
 /**
  * Lista pól projektu o charakterze finansowym oraz danych klienta / zamawiającego,
@@ -23,6 +24,7 @@ export const FINANCIAL_AND_CLIENT_FIELDS: readonly string[] = [
   'projectValueGross',
   'projectVatRate',
   'isBaseContractPaid',
+  'clientId',
   'clientName',
   'clientContactPerson',
   'clientPhone',
@@ -323,6 +325,7 @@ export function filterStateForUser(
     const {
       variables: _variables,
       companies: _companies,
+      clients: _clients,
       projectNumbering: _projectNumbering,
       ...unauthSafeState
     } = safeState;
@@ -330,6 +333,7 @@ export function filterStateForUser(
       ...unauthSafeState,
       projects: [],
       companies: [],
+      clients: [],
       tasks: [],
       comments: [],
       activityLogs: [],
@@ -352,6 +356,8 @@ export function filterStateForUser(
     filteredVariables = restVariables;
   }
 
+  const filteredClients = filterClientsForUser(safeState.clients, user, permContext);
+
   const allProjects = Array.isArray(safeState.projects) ? safeState.projects : [];
   const allTasks = Array.isArray(safeState.tasks) ? safeState.tasks : [];
   const allComments = Array.isArray(safeState.comments) ? safeState.comments : [];
@@ -361,6 +367,7 @@ export function filterStateForUser(
     return {
       ...safeState,
       ...(filteredVariables !== undefined ? { variables: filteredVariables } : {}),
+      clients: filteredClients,
       companies: filterCompaniesForUser(safeState.companies, user, allProjects, permContext),
       projects: allProjects.map((p: any) => filterProjectForUser(p, user, permContext)),
     };
@@ -403,6 +410,7 @@ export function filterStateForUser(
   return {
     ...safeState,
     ...(filteredVariables !== undefined ? { variables: filteredVariables } : {}),
+    clients: filteredClients,
     companies: filterCompaniesForUser(safeState.companies, user, allProjects, permContext),
     projects: accessibleProjects,
     tasks: filteredTasks,
@@ -649,6 +657,7 @@ export function pickAllowedProjectFields(
     'quotations',
     'costs',
     'paymentTranches',
+    'clientId',
     'clientName',
     'clientContactPerson',
     'clientPhone',

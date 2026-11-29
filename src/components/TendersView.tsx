@@ -8,10 +8,11 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import type { Company, Project, ProjectTemplate, Task, User } from '../types';
+import type { Client, Company, Project, ProjectTemplate, Task, User } from '../types';
 import type { NotificationToast } from '../hooks/useAuthSession';
 import { getProjectDisplayName } from '../utils/projectMeta';
 import { ProjectNameLabel } from './ProjectNameLabel';
+import { ClientCombobox } from './ClientCombobox';
 import { getTodayIso } from '../utils/today';
 import {
   buildTenderQueryParams,
@@ -65,6 +66,8 @@ const TenderCopyToProjectModal = lazy(() =>
 
 interface TendersViewProps {
   companies: Company[];
+  clients: Client[];
+  onClientCreated?: (client: Client) => void;
   projects: Project[];
   currentUser: User;
   onProjectCreated: (params: {
@@ -92,6 +95,8 @@ const EMPTY_SUMMARY: TenderSummary = {
 
 export const TendersView: React.FC<TendersViewProps> = ({
   companies,
+  clients,
+  onClientCreated,
   projects,
   currentUser,
   onProjectCreated,
@@ -99,7 +104,6 @@ export const TendersView: React.FC<TendersViewProps> = ({
   onNotify,
 }) => {
   const uid = useId();
-  const authorityListId = `${uid}-authority-suggestions`;
 
   const [filters, setFilters] = useState<TenderFilterState>(INITIAL_TENDER_FILTERS);
   const [sortKey, setSortKey] = useState<TenderSortKey>('resolutionDate');
@@ -111,7 +115,6 @@ export const TendersView: React.FC<TendersViewProps> = ({
   const [total, setTotal] = useState<number>(0);
   const [totalPages, setTotalPages] = useState<number>(1);
   const [summary, setSummary] = useState<TenderSummary>(EMPTY_SUMMARY);
-  const [knownAuthorities, setKnownAuthorities] = useState<string[]>([]);
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -160,16 +163,6 @@ export const TendersView: React.FC<TendersViewProps> = ({
       setTotal(typeof data.total === 'number' ? data.total : fetchedItems.length);
       setTotalPages(typeof data.totalPages === 'number' && data.totalPages > 0 ? data.totalPages : 1);
       setSummary(data.summary || EMPTY_SUMMARY);
-
-      setKnownAuthorities((prev) => {
-        const nextSet = new Set(prev);
-        for (const t of fetchedItems) {
-          if (t?.contractingAuthority?.trim()) {
-            nextSet.add(t.contractingAuthority.trim());
-          }
-        }
-        return Array.from(nextSet).sort((a, b) => a.localeCompare(b, 'pl', { sensitivity: 'base' }));
-      });
     } catch (err: any) {
       if (seq !== fetchSeqRef.current) return;
       setLoadError(err?.message || 'Błąd połączenia z serwerem podczas pobierania przetargów.');
@@ -198,6 +191,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
   const hasActiveFilters = useMemo(() => {
     return (
       filters.q.trim() !== '' ||
+      filters.clientId !== '' ||
       filters.authority.trim() !== '' ||
       filters.status !== '' ||
       filters.from.trim() !== '' ||
@@ -274,15 +268,6 @@ export const TendersView: React.FC<TendersViewProps> = ({
   };
 
   const handleTenderSaved = (saved: TenderDetail, isCreate: boolean) => {
-    if (saved.contractingAuthority?.trim()) {
-      setKnownAuthorities((prev) =>
-        prev.includes(saved.contractingAuthority.trim())
-          ? prev
-          : [...prev, saved.contractingAuthority.trim()].sort((a, b) =>
-              a.localeCompare(b, 'pl', { sensitivity: 'base' })
-            )
-      );
-    }
     if (detailTender && detailTender.id === saved.id) {
       setDetailTender(saved);
     }
@@ -546,23 +531,19 @@ export const TendersView: React.FC<TendersViewProps> = ({
           </div>
 
           <div>
-            <label htmlFor={`${uid}-authority`} className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Zamawiający
-            </label>
-            <input
+            <ClientCombobox
               id={`${uid}-authority`}
-              type="text"
-              list={authorityListId}
-              value={filters.authority}
-              onChange={(e) => handleFilterChange('authority', e.target.value)}
+              label="Zamawiający"
+              clients={clients}
+              value={filters.clientId}
+              kindFilter="public"
+              activeOnly={false}
+              allowClear
+              allLabel="Wszystkie instytucje"
               placeholder="Wszystkie instytucje..."
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-sky-500"
+              compact
+              onChange={(cid) => handleFilterChange('clientId', cid)}
             />
-            <datalist id={authorityListId}>
-              {knownAuthorities.map((auth) => (
-                <option key={auth} value={auth} />
-              ))}
-            </datalist>
           </div>
 
           <div>
@@ -1054,7 +1035,9 @@ export const TendersView: React.FC<TendersViewProps> = ({
           isOpen={formState.isOpen}
           initialTender={formState.editingTender}
           companies={companies}
-          authoritySuggestions={knownAuthorities}
+          clients={clients}
+          currentUser={currentUser}
+          onClientCreated={onClientCreated}
           onClose={() => setFormState({ isOpen: false, editingTender: null })}
           onSaved={handleTenderSaved}
         />

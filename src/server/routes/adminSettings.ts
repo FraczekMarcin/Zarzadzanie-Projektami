@@ -7,6 +7,10 @@ import {
   findProjectTypeUsage,
   normalizeProjectTypes,
 } from '../../utils/projectMeta.js';
+import {
+  findTaskTypeUsage,
+  findVatRateUsage,
+} from '../../utils/clients.js';
 import { isValidEmail } from '../../utils/settingsSchema.js';
 import { validateVariablesUpdate } from '../../utils/variablesSchema.js';
 import { formatSmtpErrorPolish, MailerService } from '../mailer.js';
@@ -432,6 +436,69 @@ export function registerAdminSettingsRoutes(
                   });
                 }
               }
+            }
+          }
+        }
+      }
+
+      if (validation.patch.vatRates) {
+        const nextVatIds = new Set(validation.patch.vatRates.map((v) => v.id));
+        const nextVatKeys = new Set(
+          validation.patch.vatRates.map((v) => `${v.value}:${v.isExempt ? 'exempt' : 'std'}`)
+        );
+        const prevVatRates = Array.isArray(prevVariables.vatRates) ? prevVariables.vatRates : [];
+        for (const prevVat of prevVatRates) {
+          const key = `${prevVat.value}:${prevVat.isExempt ? 'exempt' : 'std'}`;
+          if (!nextVatIds.has(prevVat.id) && !nextVatKeys.has(key)) {
+            const usage = findVatRateUsage(prevVat, {
+              projects,
+              trash: appState.trash || [],
+              companies: appState.companies || [],
+            });
+            if (usage.totalCount > 0) {
+              const parts: string[] = [];
+              if (usage.projects.length > 0) {
+                const sample = usage.projects
+                  .slice(0, 5)
+                  .map((p) => `${p.key || p.id}${p.name ? ` (${p.name})` : ''}`)
+                  .join(', ');
+                parts.push(
+                  `projekty: ${sample}${usage.projects.length > 5 ? ` i ${usage.projects.length - 5} innych` : ''}`
+                );
+              }
+              if (usage.trashCount > 0) {
+                parts.push(`kosz projektów: ${usage.trashCount}`);
+              }
+              return res.status(409).json({
+                error: `Nie można usunąć stawki VAT "${prevVat.label}", ponieważ jest używana (${parts.join('; ')}).`,
+                field: 'vatRates',
+                inUseProjects: usage.projects,
+                trashCount: usage.trashCount,
+              });
+            }
+          }
+        }
+      }
+
+      if (validation.patch.taskTypes) {
+        const nextTaskTypeIds = new Set(validation.patch.taskTypes.map((t) => t.id));
+        const prevTaskTypes = Array.isArray(prevVariables.taskTypes) ? prevVariables.taskTypes : [];
+        for (const prevTaskType of prevTaskTypes) {
+          if (!nextTaskTypeIds.has(prevTaskType.id)) {
+            const usage = findTaskTypeUsage(prevTaskType.id, {
+              tasks: appState.tasks || [],
+              trash: appState.trash || [],
+            });
+            if (usage.totalCount > 0) {
+              const parts: string[] = [];
+              if (usage.tasksCount > 0) parts.push(`zadania: ${usage.tasksCount}`);
+              if (usage.trashCount > 0) parts.push(`kosz: ${usage.trashCount}`);
+              return res.status(409).json({
+                error: `Nie można usunąć typu zadania "${prevTaskType.name || prevTaskType.label}", ponieważ jest używany (${parts.join(', ')}).`,
+                field: 'taskTypes',
+                tasksCount: usage.tasksCount,
+                trashCount: usage.trashCount,
+              });
             }
           }
         }

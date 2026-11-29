@@ -40,6 +40,7 @@ export interface TenderListResponse {
 export interface TenderFilterState {
   q: string;
   authority: string;
+  clientId: string;
   status: '' | TenderStatus;
   from: string;
   to: string;
@@ -52,6 +53,7 @@ export interface TenderFilterState {
 export const INITIAL_TENDER_FILTERS: TenderFilterState = {
   q: '',
   authority: '',
+  clientId: '',
   status: '',
   from: '',
   to: '',
@@ -209,6 +211,7 @@ export function buildTenderQueryParams(
 ): URLSearchParams {
   const params = new URLSearchParams();
   if (filters.q.trim()) params.set('q', filters.q.trim());
+  if (filters.clientId?.trim()) params.set('clientId', filters.clientId.trim());
   if (filters.authority.trim()) params.set('authority', filters.authority.trim());
   if (filters.status) params.set('status', filters.status);
   if (filters.from.trim()) params.set('from', filters.from.trim());

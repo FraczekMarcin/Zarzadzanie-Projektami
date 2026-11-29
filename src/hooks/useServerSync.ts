@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Task, Project, User, ActivityLog, Comment, Company, ProjectNumberingSettings } from '../types';
+import { Task, Project, User, ActivityLog, Comment, Company, ProjectNumberingSettings, Client } from '../types';
 import type { NotificationToast } from './useAuthSession';
 import { attemptSilentDeviceLogin } from '../utils/deviceLoginClient';
 import { setAppTimezone, setServerVariables } from '../utils/variableSettings';
@@ -34,6 +34,7 @@ interface UseServerSyncParams {
   closeEventSourceRef: React.MutableRefObject<() => void>;
   setUsers: React.Dispatch<React.SetStateAction<User[]>>;
   setProjects: React.Dispatch<React.SetStateAction<Project[]>>;
+  setClients?: React.Dispatch<React.SetStateAction<Client[]>>;
   setCompanies?: React.Dispatch<React.SetStateAction<Company[]>>;
   setProjectNumbering?: React.Dispatch<React.SetStateAction<ProjectNumberingSettings>>;
   setProgressWeighting?: React.Dispatch<React.SetStateAction<ProgressWeighting>>;
@@ -52,6 +53,7 @@ export function useServerSync({
   closeEventSourceRef,
   setUsers,
   setProjects,
+  setClients,
   setCompanies,
   setProjectNumbering,
   setProgressWeighting,
@@ -112,6 +114,9 @@ export function useServerSync({
         }
         if (Array.isArray(s.projects)) {
           setProjects(s.projects);
+        }
+        if (Array.isArray(s.clients) && setClients) {
+          setClients(s.clients);
         }
         if (Array.isArray(s.companies) && setCompanies) {
           setCompanies(s.companies);

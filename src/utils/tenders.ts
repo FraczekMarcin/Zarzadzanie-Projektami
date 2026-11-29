@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type {
   Bidder,
+  Client,
   Company,
   Project,
   ProjectNumberingScope,
@@ -14,6 +15,10 @@ import type {
   TrashEntry,
 } from '../types/index.js';
 import { hasForbiddenKeys } from './access.js';
+import {
+  applyClientCopyToProject,
+  normalizeClientUniqueKey,
+} from './clients.js';
 import {
   calcGrossFromNet,
   calcNetFromGross,
@@ -77,6 +82,7 @@ const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export const TENDER_WRITABLE_KEYS = new Set<string>([
   'name',
+  'clientId',
   'contractingAuthority',
   'referenceNumber',
   'description',
@@ -170,6 +176,7 @@ export interface TenderSummary {
 export interface TenderListQuery {
   q?: string;
   authority?: string;
+  clientId?: string;
   status?: string;
   from?: string;
   to?: string;
@@ -467,6 +474,7 @@ export interface ValidateTenderWriteOptions {
   mode: 'create' | 'update';
   existingTender?: Tender;
   companies?: Company[];
+  clients?: Client[];
   callerId: string;
   nowIso?: string;
   idFactory?: () => string;
@@ -497,6 +505,7 @@ export function validateTenderWritePayload(
   const idFactory = options.idFactory ?? (() => crypto.randomUUID());
   const nowIso = options.nowIso ?? new Date().toISOString();
   const companies = Array.isArray(options.companies) ? options.companies : [];
+  const clients = Array.isArray(options.clients) ? options.clients : [];
   const existing = options.existingTender;
 
   if (options.mode === 'update' && !existing) {
@@ -522,9 +531,39 @@ export function validateTenderWritePayload(
     name = existing!.name;
   }
 
-  // contractingAuthority
+  // clientId + contractingAuthority
+  let clientId: string | undefined;
   let contractingAuthority: string;
-  if (rawInput.contractingAuthority !== undefined || options.mode === 'create') {
+  const hasExplicitClientId = Object.prototype.hasOwnProperty.call(rawInput, 'clientId');
+  const hasExplicitAuthority = Object.prototype.hasOwnProperty.call(rawInput, 'contractingAuthority');
+
+  if (hasExplicitClientId) {
+    if (typeof rawInput.clientId !== 'string' || !rawInput.clientId.trim()) {
+      return {
+        ok: false,
+        error: 'Wymagany zamawiający przetargu (clientId).',
+        field: 'clientId',
+      };
+    }
+    const trimmedCid = rawInput.clientId.trim();
+    const matchedClient = clients.find((c) => c && c.id === trimmedCid);
+    if (!matchedClient) {
+      return {
+        ok: false,
+        error: 'Wybrany zamawiający nie istnieje w bazie.',
+        field: 'clientId',
+      };
+    }
+    if (matchedClient.kind !== 'public') {
+      return {
+        ok: false,
+        error: 'Przetarg może wskazywać wyłącznie zamawiającego publicznego.',
+        field: 'clientId',
+      };
+    }
+    clientId = matchedClient.id;
+    contractingAuthority = matchedClient.name;
+  } else if (hasExplicitAuthority || options.mode === 'create') {
     if (typeof rawInput.contractingAuthority !== 'string' || !rawInput.contractingAuthority.trim()) {
       return {
         ok: false,
@@ -540,8 +579,23 @@ export function validateTenderWritePayload(
         field: 'contractingAuthority',
       };
     }
-    contractingAuthority = trimmed;
+    const key = normalizeClientUniqueKey(trimmed);
+    const matchedClient = clients.find((c) => c && normalizeClientUniqueKey(c.name) === key);
+    if (matchedClient) {
+      if (matchedClient.kind !== 'public') {
+        return {
+          ok: false,
+          error: 'Przetarg może wskazywać wyłącznie zamawiającego publicznego.',
+          field: 'clientId',
+        };
+      }
+      clientId = matchedClient.id;
+      contractingAuthority = matchedClient.name;
+    } else {
+      contractingAuthority = trimmed;
+    }
   } else {
+    clientId = existing?.clientId;
     contractingAuthority = existing!.contractingAuthority;
   }
 
@@ -767,6 +821,7 @@ export function validateTenderWritePayload(
   const tender: Tender = {
     id: options.mode === 'create' ? idFactory() : existing!.id,
     name,
+    ...(clientId ? { clientId } : {}),
     contractingAuthority,
     ...(referenceNumber !== undefined ? { referenceNumber } : {}),
     ...(description !== undefined ? { description } : {}),
@@ -794,6 +849,7 @@ export function validateTenderWritePayload(
     changedFields = [];
     const checkFields: Array<keyof Tender> = [
       'name',
+      'clientId',
       'contractingAuthority',
       'referenceNumber',
       'description',
@@ -958,6 +1014,7 @@ export function toTenderDetail(tender: Tender): TenderDetail {
 export function filterTenders(tenders: Tender[], query: TenderListQuery): TenderListItem[] {
   const qNorm = query.q ? normalizeTenderSearchText(query.q) : '';
   const authorityNorm = query.authority ? normalizeTenderSearchText(query.authority) : '';
+  const clientIdFilter = query.clientId ? query.clientId.trim() : '';
   const statusFilter = query.status ? query.status.trim() : '';
   const fromDate = query.from ? query.from.trim() : '';
   const toDate = query.to ? query.to.trim() : '';
@@ -976,6 +1033,10 @@ export function filterTenders(tenders: Tender[], query: TenderListQuery): Tender
       ];
       const matchesQ = haystacks.some((text) => normalizeTenderSearchText(text).includes(qNorm));
       if (!matchesQ) continue;
+    }
+
+    if (clientIdFilter && tender.clientId !== clientIdFilter) {
+      continue;
     }
 
     if (authorityNorm) {
@@ -1162,6 +1223,7 @@ export interface BuildProjectFromTenderOptions {
   projects: Project[];
   trashedProjects?: TrashEntry[];
   companies?: Company[];
+  clients?: Client[];
   projectNumberingScope?: ProjectNumberingScope;
   defaultCompanyId?: string;
   vatRates?: VatRateOption[];
@@ -1427,6 +1489,11 @@ export function buildProjectFromTender(
 
   const idFactory = opts.idFactory ?? (() => crypto.randomUUID());
 
+  const linkedClient =
+    tender.clientId && Array.isArray(opts.clients)
+      ? opts.clients.find((c) => c && c.id === tender.clientId)
+      : undefined;
+
   const project: Project = {
     id: idFactory(),
     key,
@@ -1448,11 +1515,16 @@ export function buildProjectFromTender(
     ownerId: callerId,
     memberIds: [callerId],
     color: '#3b82f6',
-    clientName: tender.contractingAuthority,
+    ...(tender.clientId ? { clientId: tender.clientId } : {}),
+    clientName: linkedClient ? linkedClient.name : tender.contractingAuthority,
     sourceTenderId: tender.id,
     ...(copiedDeliverables.length > 0 ? { deliverables: copiedDeliverables } : {}),
     revision: 1,
   };
+
+  if (linkedClient) {
+    applyClientCopyToProject(project, linkedClient);
+  }
 
   return {
     ok: true,

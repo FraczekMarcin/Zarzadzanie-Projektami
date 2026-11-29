@@ -123,6 +123,18 @@ test.describe.serial('Moduł Przetargi — interfejs E2E', () => {
       body: JSON.stringify({ name: 'Alfa Pracownia Sp. z o.o.', letter: 'A', isActive: true, vatPayer: true }),
     });
     if (!compARes.ok) throw new Error(`create company A failed: ${compARes.status}`);
+
+    for (const cli of [
+      { name: 'Zarząd Dróg Wojewódzkich', shortName: 'ZDW', kind: 'public' },
+      { name: 'Gmina Miejska Kraków', shortName: 'GMK', kind: 'public' },
+    ]) {
+      const cliRes = await fetch(`${baseUrl}/api/clients`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify(cli),
+      });
+      if (!cliRes.ok) throw new Error(`create client failed: ${cliRes.status}`);
+    }
   });
 
   test.afterAll(async () => {
@@ -160,7 +172,8 @@ test.describe.serial('Moduł Przetargi — interfejs E2E', () => {
     await expect(formDialog).toBeVisible();
 
     await formDialog.getByLabel(/Nazwa przetargu/i).fill('Budowa obwodnicy północnej');
-    await formDialog.getByLabel(/Zamawiający/i).fill('Zarząd Dróg Wojewódzkich');
+    await formDialog.getByRole('combobox', { name: /Zamawiający/i }).fill('Zarząd Dróg Wojewódzkich');
+    await formDialog.getByRole('option', { name: /Zarząd Dróg Wojewódzkich/i }).click();
     await formDialog.getByLabel(/Numer referencyjny/i).fill('ZDW.271.10.2026');
     await formDialog.getByLabel(/Status postępowania/i).selectOption('resolved');
     await formDialog.getByLabel(/Data rozstrzygnięcia/i).fill('2026-05-15');
@@ -204,7 +217,8 @@ test.describe.serial('Moduł Przetargi — interfejs E2E', () => {
     await page.getByRole('button', { name: 'Dodaj przetarg' }).click();
     const formDialog2 = page.getByRole('dialog', { name: 'Nowy przetarg' });
     await formDialog2.getByLabel(/Nazwa przetargu/i).fill('Projekt mostu na rzece');
-    await formDialog2.getByLabel(/Zamawiający/i).fill('Gmina Miejska Kraków');
+    await formDialog2.getByRole('combobox', { name: /Zamawiający/i }).fill('Gmina Miejska Kraków');
+    await formDialog2.getByRole('option', { name: /Gmina Miejska Kraków/i }).click();
     await formDialog2.getByLabel(/Status postępowania/i).selectOption('resolved');
     await formDialog2.getByLabel(/Data rozstrzygnięcia/i).fill('2026-06-01');
     await formDialog2.getByLabel(/Cena zamawiającego/i).fill('300000');
@@ -225,7 +239,8 @@ test.describe.serial('Moduł Przetargi — interfejs E2E', () => {
 
     // Wyszukiwanie po zamawiającym
     const filtersSection = page.getByRole('region', { name: 'Filtry przetargów' });
-    await filtersSection.getByLabel('Zamawiający').fill('Kraków');
+    await filtersSection.getByRole('combobox', { name: 'Zamawiający' }).fill('Kraków');
+    await filtersSection.getByRole('option', { name: /Gmina Miejska Kraków/i }).click();
     await expect(page.getByRole('button', { name: 'Projekt mostu na rzece' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Budowa obwodnicy północnej' })).toHaveCount(0);
 

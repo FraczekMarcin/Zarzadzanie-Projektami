@@ -14,6 +14,7 @@ import { registerProjectRoutes } from './routes/projects.js';
 import { registerTenderRoutes } from './routes/tenders.js';
 import { registerTemplateRoutes } from './routes/templates.js';
 import { registerCompanyRoutes } from './routes/companies.js';
+import { registerClientRoutes } from './routes/clients.js';
 import { registerCommentRoutes } from './routes/comments.js';
 import { registerUserRoutes } from './routes/users.js';
 import { registerCalendarRoutes } from './routes/calendar.js';
@@ -36,6 +37,7 @@ import {
   reconcileLeafTasksConsistency,
   recomputeAllProjectsProgress,
 } from '../utils/progress.js';
+import { migrateClientsOnStartup } from '../utils/clients.js';
 import { setupStaticAndSpa } from './static.js';
 import { logger } from './logger.js';
 
@@ -63,7 +65,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     const { changed } = recomputeAllProjectsProgress(ensuredBootState, {
       weighting: settingsService.getEffectiveProgressWeighting(),
     });
-    if ((fixedCount > 0 || changed) && bootState.initialized) {
+    const clientMigration = migrateClientsOnStartup(ensuredBootState);
+    if (clientMigration.changed) {
+      logger.info(
+        `[Server] Migracja zamawiających: łącznie=${clientMigration.totalClients}, utworzeni=(variables:${clientMigration.createdFromVariables}, projekty:${clientMigration.createdFromProjects}, przetargi:${clientMigration.createdFromTenders}), awansePublic=${clientMigration.promotedToPublic}, powiązania=(projekty:${clientMigration.linkedProjects}, kosz:${clientMigration.linkedTrash}, przetargi:${clientMigration.linkedTenders}).`
+      );
+    }
+    if ((fixedCount > 0 || changed || clientMigration.changed) && bootState.initialized) {
       await stateStore.saveStateAtomicAsync();
     }
   }
@@ -189,6 +197,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     registerTenderRoutes(app, { stateStore, sessionStore, security });
     registerTemplateRoutes(app, { stateStore, sessionStore });
     registerCompanyRoutes(app, { stateStore, sessionStore });
+    registerClientRoutes(app, { stateStore, sessionStore });
     registerTrashRoutes(app, { stateStore, sessionStore, settingsService });
     registerCommentRoutes(app, { stateStore, sessionStore });
     registerUserRoutes(app, { config, stateStore, sessionStore, security, trustedDevicesService });

@@ -1,10 +1,11 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { Company, TenderPriceBasis, TenderStatus } from '../types';
+import type { Client, Company, TenderPriceBasis, TenderStatus, User } from '../types';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { parseApiErrorResponse, useFormSubmit } from '../hooks/useFormSubmit';
 import { DiscardChangesModal } from './DiscardChangesModal';
 import { FormError } from './FormError';
+import { ClientCombobox } from './ClientCombobox';
 import {
   formatQuantity,
   MONEY_PRECISION_ERROR,
@@ -37,6 +38,7 @@ interface BidderFormRow {
 
 interface TenderFormState {
   name: string;
+  clientId: string;
   contractingAuthority: string;
   referenceNumber: string;
   description: string;
@@ -58,7 +60,9 @@ interface TenderFormModalProps {
   isOpen: boolean;
   initialTender: TenderDetail | null;
   companies: Company[];
-  authoritySuggestions: string[];
+  clients: Client[];
+  currentUser: User | null;
+  onClientCreated?: (client: Client) => void;
   onClose: () => void;
   onSaved: (saved: TenderDetail, isCreate: boolean, revision?: number) => void;
 }
@@ -79,6 +83,7 @@ function createInitialFormState(tender: TenderDetail | null): TenderFormState {
   if (!tender) {
     return {
       name: '',
+      clientId: '',
       contractingAuthority: '',
       referenceNumber: '',
       description: '',
@@ -99,6 +104,7 @@ function createInitialFormState(tender: TenderDetail | null): TenderFormState {
 
   return {
     name: tender.name || '',
+    clientId: tender.clientId || '',
     contractingAuthority: tender.contractingAuthority || '',
     referenceNumber: tender.referenceNumber || '',
     description: tender.description || '',
@@ -132,7 +138,9 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
   isOpen,
   initialTender,
   companies,
-  authoritySuggestions,
+  clients,
+  currentUser,
+  onClientCreated,
   onClose,
   onSaved,
 }) => {
@@ -140,7 +148,6 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const uid = useId();
-  const authorityListId = `${uid}-authorities`;
   const unitListId = `${uid}-units`;
 
   const [form, setForm] = useState<TenderFormState>(() => createInitialFormState(initialTender));
@@ -288,12 +295,15 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
       errors.name = 'Nazwa przetargu może mieć maksymalnie 200 znaków.';
     }
 
-    const trimmedAuth = form.contractingAuthority.trim();
-    if (!trimmedAuth) {
-      errors.contractingAuthority = 'Podaj nazwę zamawiającego.';
-    } else if (trimmedAuth.length > 200) {
-      errors.contractingAuthority = 'Nazwa zamawiającego może mieć maksymalnie 200 znaków.';
+    const selectedClient = form.clientId
+      ? clients.find((c) => c.id === form.clientId) || null
+      : null;
+    if (!form.clientId || !selectedClient) {
+      errors.clientId = 'Wybierz publicznego zamawiającego z bazy.';
+    } else if (selectedClient.kind !== 'public') {
+      errors.clientId = 'W przetargach mogą uczestniczyć wyłącznie zamawiający publiczni.';
     }
+    const trimmedAuth = (selectedClient?.name || form.contractingAuthority).trim();
 
     if (!form.resolutionDate || !/^\d{4}-\d{2}-\d{2}$/.test(form.resolutionDate)) {
       errors.resolutionDate = 'Podaj prawidłową datę rozstrzygnięcia (RRRR-MM-DD).';
@@ -390,6 +400,7 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
       async () => {
         const payload = {
           name: trimmedName,
+          clientId: form.clientId,
           contractingAuthority: trimmedAuth,
           referenceNumber: form.referenceNumber.trim() || null,
           description: form.description.trim() || null,
@@ -532,31 +543,49 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
             </div>
 
             <div>
-              <label htmlFor={`${uid}-authority`} className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                Zamawiający <span className="text-rose-600 dark:text-rose-400">*</span>
-              </label>
-              <input
+              <ClientCombobox
                 id={`${uid}-authority`}
-                type="text"
-                list={authorityListId}
-                maxLength={200}
-                value={form.contractingAuthority}
-                onChange={(e) => setForm((p) => ({ ...p, contractingAuthority: e.target.value }))}
-                aria-invalid={Boolean(fieldErrors.contractingAuthority) || saveSubmit.errorField === 'contractingAuthority' || undefined}
-                aria-describedby={fieldErrors.contractingAuthority || saveSubmit.errorField === 'contractingAuthority' ? errorAlertId : undefined}
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                placeholder="np. Gmina Miasto..."
+                label="Zamawiający (publiczny)"
+                required
+                clients={clients}
+                value={form.clientId}
+                kindFilter="public"
+                activeOnly={true}
+                currentUser={currentUser}
+                onClientCreated={onClientCreated}
+                placeholder="Wyszukaj zamawiającego publicznego..."
+                ariaInvalid={
+                  Boolean(fieldErrors.clientId || fieldErrors.contractingAuthority) ||
+                  saveSubmit.errorField === 'clientId' ||
+                  saveSubmit.errorField === 'contractingAuthority' ||
+                  undefined
+                }
+                ariaDescribedBy={
+                  fieldErrors.clientId ||
+                  fieldErrors.contractingAuthority ||
+                  saveSubmit.errorField === 'clientId' ||
+                  saveSubmit.errorField === 'contractingAuthority'
+                    ? errorAlertId
+                    : undefined
+                }
+                error={fieldErrors.clientId || fieldErrors.contractingAuthority}
+                onChange={(cid, client) => {
+                  setForm((p) => ({
+                    ...p,
+                    clientId: cid,
+                    contractingAuthority: client ? client.name : '',
+                  }));
+                  if (cid) {
+                    setFieldErrors((prev) => {
+                      if (!prev.clientId && !prev.contractingAuthority) return prev;
+                      const next = { ...prev };
+                      delete next.clientId;
+                      delete next.contractingAuthority;
+                      return next;
+                    });
+                  }
+                }}
               />
-              <datalist id={authorityListId}>
-                {authoritySuggestions.map((auth) => (
-                  <option key={auth} value={auth} />
-                ))}
-              </datalist>
-              {fieldErrors.contractingAuthority && (
-                <p className="mt-1 text-[11px] text-rose-700 dark:text-rose-300">
-                  {fieldErrors.contractingAuthority}
-                </p>
-              )}
             </div>
 
             <div>

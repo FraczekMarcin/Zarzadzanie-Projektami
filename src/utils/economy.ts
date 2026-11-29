@@ -111,6 +111,7 @@ export interface EconomyProjectRow {
 
 export interface EconomyFilterOptions {
   companyFilter: EconomyCompanyFilter;
+  clientId?: string;
   year: number | 'all';
   status: Project['status'] | 'all';
   showArchived: boolean;
@@ -218,6 +219,9 @@ export function filterEconomyRows(
       if (row.project.companyId) return false;
     } else if (filters.companyFilter !== 'all') {
       if (row.project.companyId !== filters.companyFilter) return false;
+    }
+    if (filters.clientId && row.project.clientId !== filters.clientId) {
+      return false;
     }
     if (filters.year !== 'all' && row.year !== filters.year) {
       return false;

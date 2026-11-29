@@ -21,7 +21,7 @@ import { useFocusTrap } from '../utils/useFocusTrap';
 import { ThemeMode, getThemePreference, setThemePreference } from '../utils/theme';
 import { CURRENT_APP_VERSION } from '../data/dockerConfig';
 import { getAutoBackupConfig, saveAutoBackupConfig } from '../utils/autoBackup';
-import { User, Project, Task, Company, ProjectNumberingSettings } from '../types';
+import { User, Project, Task, Company, ProjectNumberingSettings, Client } from '../types';
 import { can } from '../utils/permissions';
 import { copyToClipboard } from '../utils/clipboard';
 import { useVariables } from '../hooks/useVariables';
@@ -72,10 +72,14 @@ const ProjectTemplatesTab = lazy(() =>
 const PermissionsTab = lazy(() =>
   import('./settings/PermissionsTab').then((m) => ({ default: m.PermissionsTab }))
 );
+const ClientsTab = lazy(() =>
+  import('./settings/ClientsTab').then((m) => ({ default: m.ClientsTab }))
+);
 
 export type SettingsTab =
   | 'theme'
   | 'variables'
+  | 'clients'
   | 'companies'
   | 'templates'
   | 'users'
@@ -96,6 +100,7 @@ interface SettingsModalProps {
   projects: Project[];
   tasks?: Task[];
   companies?: Company[];
+  clients?: Client[];
   projectNumbering?: ProjectNumberingSettings;
   onRefreshState?: () => Promise<void> | void;
   currentUser: User | null;
@@ -132,6 +137,7 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
   projects,
   tasks = [],
   companies = [],
+  clients = [],
   projectNumbering = { scope: 'year' },
   onRefreshState,
   currentUser,
@@ -330,6 +336,29 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
               <div className="px-3 pt-3 py-1.5 text-[10px] uppercase font-bold text-slate-600 dark:text-slate-400 tracking-wider">
                 Organizacja & Zespół
               </div>
+
+              {/* Clients Tab (clients.edit or finance.view) */}
+              {(can(currentUser, 'clients.edit') || can(currentUser, 'finance.view')) && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'clients'}
+                  onClick={() => setActiveTab('clients')}
+                  className={`w-full px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-colors ${
+                    activeTab === 'clients'
+                      ? 'bg-sky-700 text-white shadow-xs'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Building2 className={`w-4 h-4 shrink-0 ${activeTab === 'clients' ? 'text-white' : 'text-sky-700 dark:text-sky-400'}`} aria-hidden="true" />
+                    <span>Zamawiający</span>
+                  </div>
+                  <span className={`text-[10px] font-mono ${activeTab === 'clients' ? 'text-sky-100' : 'text-slate-600 dark:text-slate-400'}`}>
+                    {clients.length}
+                  </span>
+                </button>
+              )}
 
               {/* Companies Tab (Admin only) */}
               {currentUser?.role === 'admin' && (
@@ -619,8 +648,19 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
                   isOpen={isOpen}
                   currentUser={currentUser}
                   projects={projects}
+                  tasks={tasks}
+                  companies={companies}
                 />
               )}
+
+              {activeTab === 'clients' &&
+                (can(currentUser, 'clients.edit') || can(currentUser, 'finance.view')) && (
+                  <ClientsTab
+                    isOpen={isOpen}
+                    currentUser={currentUser}
+                    onRefreshState={onRefreshState}
+                  />
+                )}
 
               {activeTab === 'companies' && currentUser?.role === 'admin' && (
                 <CompaniesTab

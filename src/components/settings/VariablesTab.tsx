@@ -5,7 +5,6 @@ import {
   RotateCcw,
   Trash2,
   Tag,
-  Building2,
   CheckCircle2,
   Lock,
   UploadCloud,
@@ -23,6 +22,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import type {
+  Company,
   Project,
   ProjectMetaColorKey,
   ProjectPriorityOption,
@@ -30,12 +30,13 @@ import type {
   ProjectSubtypeOption,
   ProjectTemplateSummary,
   ProjectTypeOption,
+  Task,
   User,
 } from '../../types';
 import {
   VatRateOption,
-  ClientRecord,
   DEFAULT_VAT_RATES,
+  TaskTypeColor,
   TaskTypeDefinition,
   DEFAULT_TASK_TYPES,
   VARIABLES_LIMITS,
@@ -57,33 +58,94 @@ import {
   getPaletteDef,
   slugifyProjectMetaId,
 } from '../../utils/projectMeta';
+import { findTaskTypeUsage, findVatRateUsage } from '../../utils/clients';
 import { DEFAULT_PROJECT_TEMPLATES } from '../../data/defaultTemplates';
 import { fetchTemplatesList } from '../../utils/projectTemplates';
 import { useVariables } from '../../hooks/useVariables';
 import { useFormSubmit } from '../../hooks/useFormSubmit';
 import { FormError } from '../FormError';
 import { useSettingsTabDirty } from './SettingsDirtyContext';
-import { can } from '../../utils/permissions';
+
+const TASK_TYPE_COLORS: Array<{
+  key: TaskTypeColor;
+  label: string;
+  swatchHex: string;
+  badgeClass: string;
+}> = [
+  {
+    key: 'sky',
+    label: 'Błękitny',
+    swatchHex: '#0284c7',
+    badgeClass: 'bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-200 border-sky-300 dark:border-sky-800',
+  },
+  {
+    key: 'emerald',
+    label: 'Szmaragdowy',
+    swatchHex: '#059669',
+    badgeClass: 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-800',
+  },
+  {
+    key: 'purple',
+    label: 'Fioletowy',
+    swatchHex: '#7c3aed',
+    badgeClass: 'bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 border-purple-300 dark:border-purple-800',
+  },
+  {
+    key: 'amber',
+    label: 'Bursztynowy',
+    swatchHex: '#d97706',
+    badgeClass: 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-800',
+  },
+  {
+    key: 'rose',
+    label: 'Malinowy',
+    swatchHex: '#e11d48',
+    badgeClass: 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-800',
+  },
+  {
+    key: 'indigo',
+    label: 'Indygo',
+    swatchHex: '#4f46e5',
+    badgeClass: 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200 border-indigo-300 dark:border-indigo-800',
+  },
+  {
+    key: 'blue',
+    label: 'Niebieski',
+    swatchHex: '#2563eb',
+    badgeClass: 'bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-200 border-blue-300 dark:border-blue-800',
+  },
+  {
+    key: 'slate',
+    label: 'Grafitowy',
+    swatchHex: '#475569',
+    badgeClass: 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-300 dark:border-slate-700',
+  },
+];
+
+function getTaskTypeColorDef(color?: string) {
+  return TASK_TYPE_COLORS.find((c) => c.key === color) || TASK_TYPE_COLORS[0];
+}
 
 export interface VariablesTabProps {
   isOpen: boolean;
   currentUser: User | null;
   projects?: Project[];
+  tasks?: Task[];
+  companies?: Company[];
 }
 
 export const VariablesTab: React.FC<VariablesTabProps> = ({
   isOpen,
   currentUser,
   projects = [],
+  tasks = [],
+  companies = [],
 }) => {
   const reportTabDirty = useSettingsTabDirty();
   const serverVars = useVariables();
   const isAdmin = currentUser?.role === 'admin';
-  const canViewClients =
-    can(currentUser, 'finance.view') || can(currentUser, 'clients.edit');
 
   const vatRates = serverVars.vatRates;
-  const clients = serverVars.clients;
   const taskTypes = serverVars.taskTypes;
   const projectStatuses = useMemo(
     () => getOrderedProjectStatuses(serverVars.projectStatuses),
@@ -165,17 +227,19 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
   const [newVatRate, setNewVatRate] = useState<number>(23);
   const [newVatLabel, setNewVatLabel] = useState<string>('23% Podstawowa');
   const [newVatExempt, setNewVatExempt] = useState<boolean>(false);
-
-  const [newClientName, setNewClientName] = useState('');
-  const [newClientContact, setNewClientContact] = useState('');
-  const [newClientPhone, setNewClientPhone] = useState('');
-  const [newClientEmail, setNewClientEmail] = useState('');
-  const [newClientNip, setNewClientNip] = useState('');
-  const [newClientAddress, setNewClientAddress] = useState('');
+  const [editingVatId, setEditingVatId] = useState<string | null>(null);
+  const [editVatRate, setEditVatRate] = useState<string>('23');
+  const [editVatLabel, setEditVatLabel] = useState<string>('');
+  const [editVatExempt, setEditVatExempt] = useState<boolean>(false);
 
   const [newTaskTypeId, setNewTaskTypeId] = useState('');
   const [newTaskTypeLabel, setNewTaskTypeLabel] = useState('');
   const [newTaskTypeDesc, setNewTaskTypeDesc] = useState('');
+  const [newTaskTypeColor, setNewTaskTypeColor] = useState<TaskTypeColor>('sky');
+  const [editingTaskTypeId, setEditingTaskTypeId] = useState<string | null>(null);
+  const [editTaskTypeName, setEditTaskTypeName] = useState('');
+  const [editTaskTypeDesc, setEditTaskTypeDesc] = useState('');
+  const [editTaskTypeColor, setEditTaskTypeColor] = useState<TaskTypeColor>('sky');
 
   // Project statuses form state
   const [newStatusLabel, setNewStatusLabel] = useState('');
@@ -236,6 +300,8 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
       setEditingPriorityId(null);
       setEditingTypeId(null);
       setEditingSubtypeKey(null);
+      setEditingVatId(null);
+      setEditingTaskTypeId(null);
     }
     setShowMigrationBanner(Boolean(isAdmin && !serverVars.initialized && hasLegacyLocalVariables()));
   }, [isOpen, isAdmin, serverVars.initialized, clearError]);
@@ -252,15 +318,10 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
         newVatRate !== 23 ||
         (newVatLabel.trim() !== '' && newVatLabel !== '23% Podstawowa') ||
         newVatExempt !== false ||
-        newClientName.trim() ||
-        newClientContact.trim() ||
-        newClientPhone.trim() ||
-        newClientEmail.trim() ||
-        newClientNip.trim() ||
-        newClientAddress.trim() ||
         newTaskTypeId.trim() ||
         newTaskTypeLabel.trim() ||
         newTaskTypeDesc.trim() ||
+        newTaskTypeColor !== 'sky' ||
         newStatusLabel.trim() ||
         newPriorityLabel.trim() ||
         newTypeLabel.trim() ||
@@ -268,7 +329,9 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
         editingStatusId !== null ||
         editingPriorityId !== null ||
         editingTypeId !== null ||
-        editingSubtypeKey !== null)
+        editingSubtypeKey !== null ||
+        editingVatId !== null ||
+        editingTaskTypeId !== null)
   );
 
   useEffect(() => {
@@ -391,14 +454,37 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
 
   const handleAddVatRate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin || !newVatLabel.trim()) return;
+    if (!isAdmin) return;
+    const label = newVatLabel.trim();
+    if (!label) {
+      setValidationError('Etykieta stawki VAT nie może być pusta.');
+      return;
+    }
+    if (label.length > VARIABLES_LIMITS.vatLabelMax) {
+      setValidationError(`Etykieta stawki VAT może mieć maksymalnie ${VARIABLES_LIMITS.vatLabelMax} znaków.`);
+      return;
+    }
+    if (vatRates.length >= VARIABLES_LIMITS.vatRatesMax) {
+      setValidationError(`Lista stawek VAT może zawierać maksymalnie ${VARIABLES_LIMITS.vatRatesMax} pozycji.`);
+      return;
+    }
 
     const rateVal = newVatExempt ? 0 : Number(newVatRate);
+    if (!Number.isFinite(rateVal) || rateVal < 0 || rateVal > 100 || Number(rateVal.toFixed(2)) !== rateVal) {
+      setValidationError('Stawka VAT musi być liczbą z zakresu 0–100 (maks. 2 miejsca po przecinku).');
+      return;
+    }
+    const candidateKey = `${rateVal}:${newVatExempt ? 'exempt' : 'std'}`;
+    if (vatRates.some((v) => `${v.value ?? v.rate ?? 0}:${v.isExempt ? 'exempt' : 'std'}` === candidateKey)) {
+      setValidationError('Taka stawka VAT (wraz ze statusem ZW) już istnieje.');
+      return;
+    }
+
     const newItem: VatRateOption = {
       id: `vat-${Date.now()}`,
       value: rateVal,
       rate: rateVal,
-      label: newVatLabel.trim(),
+      label,
       ...(newVatExempt ? { isExempt: true } : {}),
       isDefault: vatRates.length === 0,
     };
@@ -412,10 +498,92 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
     }
   };
 
-  const handleDeleteVatRate = async (id: string) => {
+  const handleStartEditVat = (item: VatRateOption) => {
+    clearError();
+    setEditingVatId(item.id);
+    setEditVatRate(String(item.value ?? item.rate ?? 0));
+    setEditVatLabel(item.label || '');
+    setEditVatExempt(Boolean(item.isExempt));
+  };
+
+  const handleSaveEditVat = async (id: string) => {
     if (!isAdmin) return;
-    const updated = vatRates.filter((v) => v.id !== id);
-    await persistPatch({ vatRates: updated }, 'Usunięto stawkę VAT.');
+    const label = editVatLabel.trim();
+    if (!label) {
+      setValidationError('Etykieta stawki VAT nie może być pusta.');
+      return;
+    }
+    if (label.length > VARIABLES_LIMITS.vatLabelMax) {
+      setValidationError(`Etykieta stawki VAT może mieć maksymalnie ${VARIABLES_LIMITS.vatLabelMax} znaków.`);
+      return;
+    }
+    const rawRate = editVatExempt ? 0 : Number(String(editVatRate).replace(',', '.'));
+    if (!Number.isFinite(rawRate) || rawRate < 0 || rawRate > 100 || Number(rawRate.toFixed(2)) !== rawRate) {
+      setValidationError('Stawka VAT musi być liczbą z zakresu 0–100 (maks. 2 miejsca po przecinku).');
+      return;
+    }
+    const rateVal = Number(rawRate.toFixed(2));
+    const uniqueKey = `${rateVal}:${editVatExempt ? 'exempt' : 'std'}`;
+    if (
+      vatRates.some(
+        (v) => v.id !== id && `${v.value ?? v.rate ?? 0}:${v.isExempt ? 'exempt' : 'std'}` === uniqueKey
+      )
+    ) {
+      setValidationError('Stawki VAT muszą być unikalne (z uwzględnieniem statusu zwolnienia ZW).');
+      return;
+    }
+
+    const updated = vatRates.map((item) => {
+      if (item.id !== id) return item;
+      const next: VatRateOption = {
+        id: item.id,
+        value: rateVal,
+        rate: rateVal,
+        label,
+      };
+      if (editVatExempt) next.isExempt = true;
+      if (item.isDefault) next.isDefault = true;
+      return next;
+    });
+    const ok = await persistPatch({ vatRates: updated }, 'Zapisano zmiany stawki VAT.');
+    if (ok) {
+      setEditingVatId(null);
+    }
+  };
+
+  const handleSetDefaultVatRate = async (id: string) => {
+    if (!isAdmin) return;
+    const updated = vatRates.map((v) => ({
+      ...v,
+      isDefault: v.id === id,
+    }));
+    await persistPatch({ vatRates: updated }, 'Zmieniono domyślną stawkę VAT.');
+  };
+
+  const handleMoveVatRate = async (index: number, delta: -1 | 1) => {
+    if (!isAdmin) return;
+    const target = index + delta;
+    if (target < 0 || target >= vatRates.length) return;
+    const copy = [...vatRates];
+    const [moved] = copy.splice(index, 1);
+    copy.splice(target, 0, moved);
+    await persistPatch({ vatRates: copy }, 'Zmieniono kolejność stawek VAT.');
+  };
+
+  const handleDeleteVatRate = async (item: VatRateOption) => {
+    if (!isAdmin) return;
+    const usage = findVatRateUsage(item, { projects, companies });
+    if (usage.totalCount > 0) {
+      setValidationError(
+        `Nie można usunąć stawki VAT „${item.label}”, ponieważ jest używana w ${usage.totalCount} projektach.`
+      );
+      return;
+    }
+    const remaining = vatRates.filter((v) => v.id !== item.id);
+    if (remaining.length > 0 && !remaining.some((v) => v.isDefault)) {
+      remaining[0] = { ...remaining[0], isDefault: true };
+    }
+    await persistPatch({ vatRates: remaining }, `Usunięto stawkę VAT „${item.label}”.`);
   };
 
   const handleResetVatRates = async () => {
@@ -426,53 +594,41 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
     );
   };
 
-  const handleAddClient = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!isAdmin || !newClientName.trim()) return;
-
-    const newRec: ClientRecord = {
-      id: `cli-${Date.now()}`,
-      name: newClientName.trim(),
-      ...(newClientContact.trim() ? { contactPerson: newClientContact.trim() } : {}),
-      ...(newClientPhone.trim() ? { phone: newClientPhone.trim() } : {}),
-      ...(newClientEmail.trim() ? { email: newClientEmail.trim() } : {}),
-      ...(newClientNip.trim() ? { nip: newClientNip.trim() } : {}),
-      ...(newClientAddress.trim() ? { address: newClientAddress.trim() } : {}),
-      createdAt: new Date().toISOString(),
-    };
-
-    const updated = [newRec, ...clients];
-    const ok = await persistPatch({ clients: updated }, 'Zapisano inwestora w bazie serwera.');
-    if (ok) {
-      setNewClientName('');
-      setNewClientContact('');
-      setNewClientPhone('');
-      setNewClientEmail('');
-      setNewClientNip('');
-      setNewClientAddress('');
-    }
-  };
-
-  const handleDeleteClient = async (id: string) => {
-    if (!isAdmin) return;
-    const updated = clients.filter((c) => c.id !== id);
-    await persistPatch({ clients: updated }, 'Usunięto inwestora z bazy serwera.');
-  };
-
   const handleAddTaskType = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin || !newTaskTypeLabel.trim()) return;
-
-    const id =
-      newTaskTypeId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || `typ-${Date.now()}`;
+    if (!isAdmin) return;
     const trimmedName = newTaskTypeLabel.trim();
+    if (!trimmedName) {
+      setValidationError('Nazwa typu zadania nie może być pusta.');
+      return;
+    }
+    if (trimmedName.length > VARIABLES_LIMITS.taskTypeNameMax) {
+      setValidationError(`Nazwa typu zadania może mieć maksymalnie ${VARIABLES_LIMITS.taskTypeNameMax} znaków.`);
+      return;
+    }
+    if (taskTypes.length >= VARIABLES_LIMITS.taskTypesMax) {
+      setValidationError(`Osiągnięto maksymalną liczbę typów zadań (${VARIABLES_LIMITS.taskTypesMax}).`);
+      return;
+    }
+
+    const baseId =
+      newTaskTypeId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') ||
+      slugifyProjectMetaId(trimmedName, 'typ');
+    let id = baseId.slice(0, VARIABLES_LIMITS.taskTypeIdMax);
+    let suffix = 2;
+    const existingIds = new Set(taskTypes.map((t) => t.id));
+    while (existingIds.has(id)) {
+      id = `${baseId.slice(0, 42)}-${suffix}`;
+      suffix += 1;
+    }
+
     const newType: TaskTypeDefinition = {
       id,
       name: trimmedName,
       label: trimmedName,
       ...(newTaskTypeDesc.trim() ? { description: newTaskTypeDesc.trim() } : {}),
-      color: 'sky',
-      isDefault: false,
+      color: newTaskTypeColor,
+      isDefault: taskTypes.length === 0,
     };
 
     const updated = [...taskTypes, newType];
@@ -481,13 +637,85 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
       setNewTaskTypeId('');
       setNewTaskTypeLabel('');
       setNewTaskTypeDesc('');
+      setNewTaskTypeColor('sky');
     }
   };
 
-  const handleDeleteTaskType = async (id: string) => {
+  const handleStartEditTaskType = (tt: TaskTypeDefinition) => {
+    clearError();
+    setEditingTaskTypeId(tt.id);
+    setEditTaskTypeName(tt.name || tt.label || '');
+    setEditTaskTypeDesc(tt.description || '');
+    setEditTaskTypeColor(tt.color || 'sky');
+  };
+
+  const handleSaveEditTaskType = async (id: string) => {
     if (!isAdmin) return;
-    const updated = taskTypes.filter((t) => t.id !== id);
-    await persistPatch({ taskTypes: updated }, 'Usunięto typ zadania.');
+    const name = editTaskTypeName.trim();
+    if (!name) {
+      setValidationError('Nazwa typu zadania nie może być pusta.');
+      return;
+    }
+    if (name.length > VARIABLES_LIMITS.taskTypeNameMax) {
+      setValidationError(`Nazwa typu zadania może mieć maksymalnie ${VARIABLES_LIMITS.taskTypeNameMax} znaków.`);
+      return;
+    }
+    const desc = editTaskTypeDesc.trim();
+    if (desc.length > VARIABLES_LIMITS.taskTypeDescMax) {
+      setValidationError(`Opis typu zadania może mieć maksymalnie ${VARIABLES_LIMITS.taskTypeDescMax} znaków.`);
+      return;
+    }
+    const updated = taskTypes.map((item) => {
+      if (item.id !== id) return item;
+      const next: TaskTypeDefinition = {
+        ...item,
+        name,
+        label: name,
+        color: editTaskTypeColor,
+      };
+      if (desc) next.description = desc;
+      else delete next.description;
+      return next;
+    });
+    const ok = await persistPatch({ taskTypes: updated }, `Zapisano zmiany typu zadania „${name}”.`);
+    if (ok) {
+      setEditingTaskTypeId(null);
+    }
+  };
+
+  const handleMoveTaskType = async (index: number, delta: -1 | 1) => {
+    if (!isAdmin) return;
+    const target = index + delta;
+    if (target < 0 || target >= taskTypes.length) return;
+    const copy = [...taskTypes];
+    const [moved] = copy.splice(index, 1);
+    copy.splice(target, 0, moved);
+    await persistPatch({ taskTypes: copy }, 'Zmieniono kolejność typów zadań.');
+  };
+
+  const handleSetDefaultTaskType = async (id: string) => {
+    if (!isAdmin) return;
+    const updated = taskTypes.map((tt) => ({
+      ...tt,
+      isDefault: tt.id === id,
+    }));
+    await persistPatch({ taskTypes: updated }, 'Zmieniono domyślny typ zadania.');
+  };
+
+  const handleDeleteTaskType = async (tt: TaskTypeDefinition) => {
+    if (!isAdmin) return;
+    const usage = findTaskTypeUsage(tt.id, { tasks });
+    if (usage.totalCount > 0) {
+      setValidationError(
+        `Nie można usunąć typu zadania „${tt.name || tt.label}”, ponieważ jest używany przez ${usage.totalCount} zadań.`
+      );
+      return;
+    }
+    const remaining = taskTypes.filter((t) => t.id !== tt.id);
+    if (remaining.length > 0 && !remaining.some((t) => t.isDefault)) {
+      remaining[0] = { ...remaining[0], isDefault: true };
+    }
+    await persistPatch({ taskTypes: remaining }, `Usunięto typ zadania „${tt.name || tt.label}”.`);
   };
 
   const handleResetTaskTypes = async () => {
@@ -2188,7 +2416,9 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
           <div>
             <h4 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-2">
               <Percent className="w-4 h-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
-              <span>Definicja stawek podatku VAT</span>
+              <span>
+                Definicja stawek podatku VAT ({vatRates.length}/{VARIABLES_LIMITS.vatRatesMax})
+              </span>
             </h4>
             <p className="text-slate-600 dark:text-slate-400 text-xs">
               Stawki VAT wykorzystywane w wycenach ofertowych oraz kalkulacji kosztów branżowych.
@@ -2214,44 +2444,148 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
               <tr>
                 <th scope="col" className="py-2 px-3 font-semibold w-24">Stawka %</th>
                 <th scope="col" className="py-2 px-3 font-semibold">Nazwa / Opis stawki</th>
-                <th scope="col" className="py-2 px-3 font-semibold w-28 text-center">Status</th>
-                {isAdmin && <th scope="col" className="py-2 px-3 font-semibold w-16 text-center">Usuń</th>}
+                <th scope="col" className="py-2 px-3 font-semibold w-24 text-center">Domyślna</th>
+                <th scope="col" className="py-2 px-3 font-semibold w-20 text-center">Użycie</th>
+                {isAdmin && <th scope="col" className="py-2 px-3 font-semibold w-32 text-right">Akcje</th>}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
-              {vatRates.map((v) => (
-                <tr key={v.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                  <td className="py-2 px-3 font-mono font-bold text-slate-900 dark:text-white">
-                    {v.isExempt ? 'ZW' : `${v.value ?? v.rate}%`}
-                  </td>
-                  <td className="py-2 px-3 text-slate-700 dark:text-slate-300 font-medium">
-                    {v.label}
-                  </td>
-                  <td className="py-2 px-3 text-center">
-                    {v.isDefault ? (
-                      <span className="px-2 py-0.5 rounded text-[10px] bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 font-semibold">
-                        Domyślna
-                      </span>
-                    ) : (
-                      <span className="text-[10px] text-slate-600 dark:text-slate-400">Opcjonalna</span>
-                    )}
-                  </td>
-                  {isAdmin && (
-                    <td className="py-2 px-3 text-center">
-                      <button
-                        type="button"
-                        disabled={isSaving}
-                        onClick={() => handleDeleteVatRate(v.id)}
-                        className="text-slate-600 dark:text-slate-400 hover:text-rose-700 dark:hover:text-rose-400 p-1 disabled:opacity-50"
-                        aria-label={`Usuń stawkę VAT ${v.label}`}
-                        title="Usuń stawkę VAT"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+              {vatRates.map((v, idx) => {
+                const isEditing = editingVatId === v.id;
+                const usage = findVatRateUsage(v, { projects, companies });
+                const deleteDisabled = isSaving || usage.totalCount > 0;
+                const deleteHint =
+                  usage.totalCount > 0
+                    ? `Stawka używana w ${usage.totalCount} projektach — nie można usunąć`
+                    : 'Usuń stawkę VAT';
+
+                return (
+                  <tr key={v.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                    <td className="py-2 px-3 font-mono font-bold text-slate-900 dark:text-white">
+                      {isEditing ? (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            max="100"
+                            aria-label="Edytuj stawkę VAT %"
+                            disabled={editVatExempt}
+                            value={editVatExempt ? 0 : editVatRate}
+                            onChange={(e) => setEditVatRate(e.target.value)}
+                            className="w-16 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded px-1.5 py-1 text-xs text-slate-900 dark:text-white font-mono disabled:opacity-60"
+                          />
+                          <label className="inline-flex items-center gap-1 text-[10px] font-sans font-normal text-slate-700 dark:text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editVatExempt}
+                              onChange={(e) => setEditVatExempt(e.target.checked)}
+                            />
+                            <span>ZW</span>
+                          </label>
+                        </div>
+                      ) : v.isExempt ? (
+                        'ZW'
+                      ) : (
+                        `${v.value ?? v.rate}%`
+                      )}
                     </td>
-                  )}
-                </tr>
-              ))}
+                    <td className="py-2 px-3 text-slate-700 dark:text-slate-300 font-medium">
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          aria-label={`Etykieta stawki ${v.label}`}
+                          maxLength={VARIABLES_LIMITS.vatLabelMax}
+                          value={editVatLabel}
+                          onChange={(e) => setEditVatLabel(e.target.value)}
+                          className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-900 dark:text-white"
+                        />
+                      ) : (
+                        v.label
+                      )}
+                    </td>
+                    <td className="py-2 px-3 text-center">
+                      <input
+                        type="radio"
+                        name="default-vat-rate"
+                        checked={Boolean(v.isDefault)}
+                        disabled={!isAdmin || isSaving}
+                        onChange={() => handleSetDefaultVatRate(v.id)}
+                        aria-label={`Ustaw stawkę ${v.label} jako domyślną`}
+                        className="accent-emerald-600 cursor-pointer disabled:cursor-default"
+                      />
+                    </td>
+                    <td className="py-2 px-3 text-center font-mono text-slate-700 dark:text-slate-300">
+                      {usage.totalCount}
+                    </td>
+                    {isAdmin && (
+                      <td className="py-2 px-3 text-right whitespace-nowrap">
+                        {isEditing ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => handleSaveEditVat(v.id)}
+                              className="px-2 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold"
+                            >
+                              Zapisz
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => setEditingVatId(null)}
+                              aria-label="Anuluj edycję stawki VAT"
+                              className="p-1 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+                            >
+                              <X className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={isSaving || idx === 0}
+                              onClick={() => handleMoveVatRate(idx, -1)}
+                              aria-label={`Przesuń stawkę ${v.label} w górę`}
+                              className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSaving || idx === vatRates.length - 1}
+                              onClick={() => handleMoveVatRate(idx, 1)}
+                              aria-label={`Przesuń stawkę ${v.label} w dół`}
+                              className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => handleStartEditVat(v)}
+                              aria-label={`Edytuj stawkę VAT ${v.label}`}
+                              className="p-1 text-slate-600 dark:text-slate-400 hover:text-sky-700 dark:hover:text-sky-300"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deleteDisabled}
+                              onClick={() => handleDeleteVatRate(v)}
+                              className="text-slate-600 dark:text-slate-400 hover:text-rose-700 dark:hover:text-rose-400 p-1 disabled:opacity-30 disabled:cursor-not-allowed"
+                              aria-label={`Usuń stawkę VAT ${v.label}`}
+                              title={deleteHint}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -2300,7 +2634,7 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
             </label>
             <button
               type="submit"
-              disabled={isSaving}
+              disabled={isSaving || vatRates.length >= VARIABLES_LIMITS.vatRatesMax}
               className="px-3.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded font-semibold text-xs shadow-xs transition-colors"
             >
               + Dodaj stawkę
@@ -2315,7 +2649,9 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
           <div>
             <h4 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-2">
               <Tag className="w-4 h-4 text-sky-700 dark:text-sky-400" aria-hidden="true" />
-              <span>Definicja Typów Zadań ({taskTypes.length})</span>
+              <span>
+                Definicja Typów Zadań ({taskTypes.length}/{VARIABLES_LIMITS.taskTypesMax})
+              </span>
             </h4>
             <p className="text-slate-600 dark:text-slate-400 text-xs">
               Kategoryzacja zadań w pracowni: Rysunek, Opis, Uzgodnienia, Czekanie na urząd oraz typy zdefiniowane przez biuro.
@@ -2339,46 +2675,169 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
               <tr>
-                <th scope="col" className="py-2 px-3 font-semibold w-32">Identyfikator</th>
+                <th scope="col" className="py-2 px-3 font-semibold w-28">Identyfikator</th>
                 <th scope="col" className="py-2 px-3 font-semibold">Nazwa typu zadania</th>
                 <th scope="col" className="py-2 px-3 font-semibold">Opis / Zastosowanie</th>
-                <th scope="col" className="py-2 px-3 font-semibold w-24 text-center">Status</th>
-                {isAdmin && <th scope="col" className="py-2 px-3 font-semibold w-16 text-center">Usuń</th>}
+                <th scope="col" className="py-2 px-3 font-semibold w-24 text-center">Domyślna</th>
+                <th scope="col" className="py-2 px-3 font-semibold w-20 text-center">Użycie</th>
+                {isAdmin && <th scope="col" className="py-2 px-3 font-semibold w-32 text-right">Akcje</th>}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
-              {taskTypes.map((tt) => (
-                <tr key={tt.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                  <td className="py-2 px-3 font-mono text-slate-700 dark:text-slate-300 font-semibold text-[11px]">
-                    {tt.id}
-                  </td>
-                  <td className="py-2 px-3 font-bold text-slate-900 dark:text-white">
-                    {tt.name || tt.label}
-                  </td>
-                  <td className="py-2 px-3 text-slate-600 dark:text-slate-400 text-[11px]">
-                    {tt.description || '—'}
-                  </td>
-                  <td className="py-2 px-3 text-center">
-                    <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 border border-sky-300 dark:border-sky-800">
-                      {tt.isDefault ? 'Standard' : 'Własny'}
-                    </span>
-                  </td>
-                  {isAdmin && (
-                    <td className="py-2 px-3 text-center">
-                      <button
-                        type="button"
-                        disabled={isSaving}
-                        onClick={() => handleDeleteTaskType(tt.id)}
-                        className="text-slate-600 dark:text-slate-400 hover:text-rose-700 dark:hover:text-rose-400 p-1 disabled:opacity-50"
-                        aria-label={`Usuń typ zadania ${tt.name || tt.label}`}
-                        title="Usuń ten typ zadania"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+              {taskTypes.map((tt, idx) => {
+                const isEditing = editingTaskTypeId === tt.id;
+                const colorDef = getTaskTypeColorDef(tt.color);
+                const usage = findTaskTypeUsage(tt.id, { tasks });
+                const deleteDisabled = isSaving || usage.totalCount > 0;
+                const deleteHint =
+                  usage.totalCount > 0
+                    ? `Typ używany w ${usage.totalCount} zadaniach — nie można usunąć`
+                    : 'Usuń ten typ zadania';
+
+                return (
+                  <tr key={tt.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                    <td className="py-2 px-3 font-mono text-slate-700 dark:text-slate-300 font-semibold text-[11px]">
+                      {tt.id}
                     </td>
-                  )}
-                </tr>
-              ))}
+                    <td className="py-2 px-3">
+                      {isEditing ? (
+                        <div className="space-y-1.5">
+                          <input
+                            type="text"
+                            aria-label={`Nazwa typu zadania ${tt.name || tt.label}`}
+                            maxLength={VARIABLES_LIMITS.taskTypeNameMax}
+                            value={editTaskTypeName}
+                            onChange={(e) => setEditTaskTypeName(e.target.value)}
+                            className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-900 dark:text-white"
+                          />
+                          <div className="flex flex-wrap gap-1" role="group" aria-label="Kolor typu zadania">
+                            {TASK_TYPE_COLORS.map((c) => (
+                              <button
+                                key={c.key}
+                                type="button"
+                                aria-label={`Kolor ${c.label}`}
+                                aria-pressed={editTaskTypeColor === c.key}
+                                onClick={() => setEditTaskTypeColor(c.key)}
+                                className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
+                                  editTaskTypeColor === c.key
+                                    ? 'border-slate-900 dark:border-white scale-110'
+                                    : 'border-transparent'
+                                }`}
+                                style={{ backgroundColor: c.swatchHex }}
+                                title={c.label}
+                              >
+                                {editTaskTypeColor === c.key && (
+                                  <Check className="w-2.5 h-2.5 text-white drop-shadow" aria-hidden="true" />
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-semibold ${colorDef.badgeClass}`}
+                        >
+                          {tt.name || tt.label}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 text-slate-600 dark:text-slate-400 text-[11px]">
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          aria-label={`Opis typu zadania ${tt.name || tt.label}`}
+                          maxLength={VARIABLES_LIMITS.taskTypeDescMax}
+                          value={editTaskTypeDesc}
+                          onChange={(e) => setEditTaskTypeDesc(e.target.value)}
+                          placeholder="Opis / zastosowanie"
+                          className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-900 dark:text-white"
+                        />
+                      ) : (
+                        tt.description || '—'
+                      )}
+                    </td>
+                    <td className="py-2 px-3 text-center">
+                      <input
+                        type="radio"
+                        name="default-task-type"
+                        checked={Boolean(tt.isDefault)}
+                        disabled={!isAdmin || isSaving}
+                        onChange={() => handleSetDefaultTaskType(tt.id)}
+                        aria-label={`Ustaw typ ${tt.name || tt.label} jako domyślny`}
+                        className="accent-sky-600 cursor-pointer disabled:cursor-default"
+                      />
+                    </td>
+                    <td className="py-2 px-3 text-center font-mono text-slate-700 dark:text-slate-300">
+                      {usage.totalCount}
+                    </td>
+                    {isAdmin && (
+                      <td className="py-2 px-3 text-right whitespace-nowrap">
+                        {isEditing ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => handleSaveEditTaskType(tt.id)}
+                              className="px-2 py-1 rounded bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-semibold"
+                            >
+                              Zapisz
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => setEditingTaskTypeId(null)}
+                              aria-label="Anuluj edycję typu zadania"
+                              className="p-1 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+                            >
+                              <X className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={isSaving || idx === 0}
+                              onClick={() => handleMoveTaskType(idx, -1)}
+                              aria-label={`Przesuń typ ${tt.name || tt.label} w górę`}
+                              className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSaving || idx === taskTypes.length - 1}
+                              onClick={() => handleMoveTaskType(idx, 1)}
+                              aria-label={`Przesuń typ ${tt.name || tt.label} w dół`}
+                              className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => handleStartEditTaskType(tt)}
+                              aria-label={`Edytuj typ zadania ${tt.name || tt.label}`}
+                              className="p-1 text-slate-600 dark:text-slate-400 hover:text-sky-700 dark:hover:text-sky-300"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deleteDisabled}
+                              onClick={() => handleDeleteTaskType(tt)}
+                              className="text-slate-600 dark:text-slate-400 hover:text-rose-700 dark:hover:text-rose-400 p-1 disabled:opacity-30 disabled:cursor-not-allowed"
+                              aria-label={`Usuń typ zadania ${tt.name || tt.label}`}
+                              title={deleteHint}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -2413,7 +2872,7 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
                 className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
               />
             </div>
-            <div className="flex-1 min-w-[200px]">
+            <div className="flex-1 min-w-[180px]">
               <label htmlFor="settings-task-type-desc" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">Opis / zastosowanie</label>
               <input
                 id="settings-task-type-desc"
@@ -2426,9 +2885,34 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
                 className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
               />
             </div>
+            <div>
+              <span className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">Kolor</span>
+              <div className="flex items-center gap-1 pb-1" role="group" aria-label="Kolor nowego typu zadania">
+                {TASK_TYPE_COLORS.map((c) => (
+                  <button
+                    key={c.key}
+                    type="button"
+                    aria-label={`Kolor ${c.label}`}
+                    aria-pressed={newTaskTypeColor === c.key}
+                    onClick={() => setNewTaskTypeColor(c.key)}
+                    className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
+                      newTaskTypeColor === c.key
+                        ? 'border-slate-900 dark:border-white scale-110'
+                        : 'border-transparent'
+                    }`}
+                    style={{ backgroundColor: c.swatchHex }}
+                    title={c.label}
+                  >
+                    {newTaskTypeColor === c.key && (
+                      <Check className="w-2.5 h-2.5 text-white drop-shadow" aria-hidden="true" />
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
             <button
               type="submit"
-              disabled={isSaving}
+              disabled={isSaving || taskTypes.length >= VARIABLES_LIMITS.taskTypesMax}
               className="px-3.5 py-1.5 bg-sky-700 hover:bg-sky-800 disabled:opacity-50 text-white rounded font-semibold text-xs shadow-xs transition-colors"
             >
               + Dodaj typ
@@ -2436,149 +2920,6 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
           </form>
         )}
       </div>
-
-      {/* Section: Clients list (visible only for admin and project_manager) */}
-      {canViewClients && (
-        <div className="space-y-3 pt-3 border-t border-slate-200 dark:border-slate-800">
-          <div>
-            <h4 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-sky-700 dark:text-sky-400" aria-hidden="true" />
-              <span>Baza stałych Zamawiających / Inwestorów ({clients.length})</span>
-            </h4>
-            <p className="text-slate-600 dark:text-slate-400 text-xs">
-              Lista stałych Zamawiających dostępna w formularzach projektów i wycenach.
-            </p>
-          </div>
-
-          <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
-                <tr>
-                  <th scope="col" className="py-2 px-3 font-semibold">Nazwa Inwestora</th>
-                  <th scope="col" className="py-2 px-3 font-semibold">Osoba kontaktowa</th>
-                  <th scope="col" className="py-2 px-3 font-semibold">NIP</th>
-                  <th scope="col" className="py-2 px-3 font-semibold">Kontakt</th>
-                  {isAdmin && <th scope="col" className="py-2 px-3 font-semibold w-16 text-center">Usuń</th>}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
-                {clients.length === 0 ? (
-                  <tr>
-                    <td colSpan={isAdmin ? 5 : 4} className="py-4 text-center text-slate-600 dark:text-slate-400">
-                      Brak stałych inwestorów w bazie.
-                    </td>
-                  </tr>
-                ) : (
-                  clients.map((c) => (
-                    <tr key={c.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                      <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">
-                        {c.name}
-                        {c.address && <span className="block text-[10px] text-slate-600 dark:text-slate-400 font-normal">{c.address}</span>}
-                      </td>
-                      <td className="py-2 px-3 text-slate-600 dark:text-slate-400">
-                        {c.contactPerson || '—'}
-                      </td>
-                      <td className="py-2 px-3 font-mono text-slate-700 dark:text-slate-300">
-                        {c.nip || '—'}
-                      </td>
-                      <td className="py-2 px-3 text-slate-600 dark:text-slate-400 text-[11px]">
-                        {c.phone && <div>{c.phone}</div>}
-                        {c.email && <div className="text-sky-700 dark:text-sky-400">{c.email}</div>}
-                        {!c.phone && !c.email && '—'}
-                      </td>
-                      {isAdmin && (
-                        <td className="py-2 px-3 text-center">
-                          <button
-                            type="button"
-                            disabled={isSaving}
-                            onClick={() => handleDeleteClient(c.id)}
-                            className="text-slate-600 dark:text-slate-400 hover:text-rose-700 dark:hover:text-rose-400 p-1 disabled:opacity-50"
-                            aria-label={`Usuń inwestora ${c.name}`}
-                            title="Usuń inwestora z bazy"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                        </td>
-                      )}
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Add new client form */}
-          {isAdmin && (
-            <form onSubmit={handleAddClient} className="p-3 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2">
-              <span className="font-bold text-slate-800 dark:text-slate-200 block text-xs">
-                + Dodaj nowego Inwestora do listy stałych klientów
-              </span>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <input
-                  type="text"
-                  required
-                  maxLength={VARIABLES_LIMITS.clientFieldMax}
-                  disabled={isSaving}
-                  aria-label="Nazwa firmy lub inwestora"
-                  value={newClientName}
-                  onChange={(e) => setNewClientName(e.target.value)}
-                  placeholder="Nazwa firmy / Inwestora *"
-                  className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
-                />
-                <input
-                  type="text"
-                  maxLength={VARIABLES_LIMITS.clientFieldMax}
-                  disabled={isSaving}
-                  aria-label="Osoba kontaktowa"
-                  value={newClientContact}
-                  onChange={(e) => setNewClientContact(e.target.value)}
-                  placeholder="Osoba kontaktowa"
-                  className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
-                />
-                <input
-                  type="text"
-                  maxLength={VARIABLES_LIMITS.clientNipMax}
-                  disabled={isSaving}
-                  aria-label="NIP inwestora"
-                  value={newClientNip}
-                  onChange={(e) => setNewClientNip(e.target.value)}
-                  placeholder="NIP"
-                  className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono"
-                />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <input
-                  type="text"
-                  maxLength={VARIABLES_LIMITS.clientFieldMax}
-                  disabled={isSaving}
-                  aria-label="Telefon inwestora"
-                  value={newClientPhone}
-                  onChange={(e) => setNewClientPhone(e.target.value)}
-                  placeholder="Telefon (+48 ...)"
-                  className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
-                />
-                <input
-                  type="email"
-                  maxLength={VARIABLES_LIMITS.clientFieldMax}
-                  disabled={isSaving}
-                  aria-label="Adres e-mail inwestora"
-                  value={newClientEmail}
-                  onChange={(e) => setNewClientEmail(e.target.value)}
-                  placeholder="Adres E-mail"
-                  className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
-                />
-                <button
-                  type="submit"
-                  disabled={isSaving}
-                  className="py-1.5 bg-sky-700 hover:bg-sky-800 disabled:opacity-50 text-white rounded font-semibold text-xs transition-colors shadow-xs"
-                >
-                  Zapisz Inwestora w bazie
-                </button>
-              </div>
-            </form>
-          )}
-        </div>
-      )}
     </div>
   );
 };

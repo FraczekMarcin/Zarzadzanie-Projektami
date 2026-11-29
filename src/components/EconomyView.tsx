@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect, useId, Suspense, lazy } from 'react';
 import type {
+  Client,
   Company,
   CostCategory,
   CostItem,
@@ -29,6 +30,7 @@ import {
   resolveProjectStatus,
 } from '../utils/projectMeta';
 import { ProjectNameLabel, useProjectNameTooltip } from './ProjectNameLabel';
+import { ClientCombobox } from './ClientCombobox';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { useAppTimezone, useVariables } from '../hooks/useVariables';
@@ -136,6 +138,8 @@ const COST_CATEGORY_LABELS: Record<CostCategory, string> = {
 interface EconomyViewProps {
   projects: Project[];
   companies?: Company[];
+  clients?: Client[];
+  onClientCreated?: (client: Client) => void;
   tasks: Task[];
   users: User[];
   currentUser: User;
@@ -157,6 +161,8 @@ interface EconomyViewProps {
 export const EconomyView: React.FC<EconomyViewProps> = ({
   projects,
   companies = [],
+  clients = [],
+  onClientCreated,
   tasks,
   users,
   currentUser,
@@ -180,6 +186,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
 
   // Filtry i preferencje
   const [companyFilter, setCompanyFilter] = useState<EconomyCompanyFilter>('all');
+  const [clientFilter, setClientFilter] = useState<string>('');
   const [yearFilter, setYearFilter] = useState<number | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<Project['status'] | 'all'>('all');
   const [showArchived, setShowArchived] = useState<boolean>(false);
@@ -290,12 +297,13 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
     () =>
       filterEconomyRows(baseRows, {
         companyFilter,
+        ...(clientFilter ? { clientId: clientFilter } : {}),
         year: yearFilter,
         status: statusFilter,
         showArchived,
         search: searchQuery,
       }),
-    [baseRows, companyFilter, yearFilter, statusFilter, showArchived, searchQuery]
+    [baseRows, companyFilter, clientFilter, yearFilter, statusFilter, showArchived, searchQuery]
   );
 
   const sortedRows = useMemo(
@@ -315,7 +323,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [companyFilter, yearFilter, statusFilter, showArchived, searchQuery, sortKey, sortDir]);
+  }, [companyFilter, clientFilter, yearFilter, statusFilter, showArchived, searchQuery, sortKey, sortDir]);
 
   const selectedDetailRow = useMemo(
     () =>
@@ -1706,6 +1714,8 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
               onClose={() => setFinancialsModalState(null)}
               project={financialsModalProject}
               companies={companies}
+              clients={clients}
+              onClientCreated={onClientCreated}
               tasks={tasks}
               currentUser={currentUser}
               isAdmin={currentUser.role === 'admin'}
@@ -1933,6 +1943,24 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
               ))}
             </select>
           </div>
+
+          {clients.length > 0 && (
+            <div className="min-w-[210px] max-w-[260px]">
+              <ClientCombobox
+                id={`${uidPrefix}-filter-client`}
+                label="Zamawiający"
+                clients={clients}
+                value={clientFilter}
+                kindFilter="all"
+                activeOnly={false}
+                allowClear
+                allLabel="Wszyscy zamawiający"
+                placeholder="Wszyscy zamawiający..."
+                compact
+                onChange={(cid) => setClientFilter(cid)}
+              />
+            </div>
+          )}
 
           <div className="flex flex-col gap-1 flex-1 min-w-[200px]">
             <label

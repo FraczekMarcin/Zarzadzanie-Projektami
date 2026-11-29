@@ -53,7 +53,11 @@ export type SecurityEventType =
   | 'template_created'
   | 'template_updated'
   | 'template_deleted'
-  | 'permission_changed';
+  | 'permission_changed'
+  | 'client_created'
+  | 'client_updated'
+  | 'client_deleted'
+  | 'client_merged';
 
 export type LoginFailureReason =
   | 'bad_password'
@@ -216,6 +220,10 @@ export const SECURITY_EVENT_LABELS: Record<SecurityEventType, string> = {
   template_updated: 'Aktualizacja szablonu projektu',
   template_deleted: 'Usunięcie szablonu projektu',
   permission_changed: 'Zmiana uprawnień lub dostępu',
+  client_created: 'Utworzenie zamawiającego',
+  client_updated: 'Aktualizacja zamawiającego',
+  client_deleted: 'Usunięcie zamawiającego',
+  client_merged: 'Scalenie duplikatów zamawiającego',
 };
 
 /**
