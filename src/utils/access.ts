@@ -20,6 +20,7 @@ export const FINANCIAL_AND_CLIENT_FIELDS: readonly string[] = [
   'costs',
   'quotations',
   'paymentTranches',
+  'valueComponents',
   'projectValue',
   'projectValueGross',
   'projectVatRate',
@@ -210,6 +211,7 @@ export function filterProjectForUser<T extends Record<string, any>>(
       key === 'costs' ||
       key === 'quotations' ||
       key === 'paymentTranches' ||
+      key === 'valueComponents' ||
       key === 'projectValue' ||
       key === 'projectValueGross' ||
       key === 'projectVatRate' ||
@@ -317,6 +319,7 @@ export function filterStateForUser(
     projectTemplates: _projectTemplates,
     reminderState: _reminderState,
     weeklySummaryState: _weeklySummaryState,
+    tenderReminderState: _tenderReminderState,
     trustedDevices: _trustedDevices,
     ...safeState
   } = state;

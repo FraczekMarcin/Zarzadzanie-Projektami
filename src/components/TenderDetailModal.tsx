@@ -3,6 +3,8 @@ import type { Company, Project, User } from '../types';
 import { ProjectNameLabel } from './ProjectNameLabel';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { useFocusTrap } from '../utils/useFocusTrap';
+import { useVariables } from '../hooks/useVariables';
+import { formatMoney, roundMoney } from '../utils/money';
 import {
   canDeleteTender,
   canEditTender,
@@ -107,6 +109,8 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
     disableEscape: isDeleting,
   });
 
+  const { projectTypes } = useVariables();
+
   const companyMap = useMemo(() => {
     const map = new Map<string, Company>();
     for (const c of companies) {
@@ -114,6 +118,18 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
     }
     return map;
   }, [companies]);
+
+  const subtypeLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const pt of projectTypes || []) {
+      for (const st of pt.subtypes || []) {
+        if (st && st.id) {
+          map.set(st.id, `${pt.label} / ${st.label}`);
+        }
+      }
+    }
+    return map;
+  }, [projectTypes]);
 
   const linkedProject = useMemo(() => {
     if (!tender?.linkedProjectId) return null;
@@ -501,6 +517,106 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
               </div>
             )}
           </div>
+
+          {(() => {
+            const ourBidder = sortedBidders.find(
+              (b) => b.isOurs && Array.isArray(b.components) && b.components.length > 0
+            );
+            if (!ourBidder || !ourBidder.components) return null;
+            const totalComponents = roundMoney(
+              ourBidder.components.reduce((acc, c) => acc + (Number(c.amount) || 0), 0)
+            );
+            const denom =
+              typeof ourBidder.price === 'number' && ourBidder.price > 0
+                ? ourBidder.price
+                : totalComponents > 0
+                  ? totalComponents
+                  : null;
+
+            return (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                    Składowe ceny naszej oferty ({ourBidder.components.length})
+                  </h3>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Podstawa: {TENDER_PRICE_BASIS_LABELS[tender.priceBasis]}
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <table className="w-full text-left border-collapse">
+                    <caption className="sr-only">
+                      Składowe ceny naszej oferty dla przetargu {tender.name}
+                    </caption>
+                    <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px]">
+                      <tr>
+                        <th scope="col" className="px-3 py-2 font-semibold">Składowa</th>
+                        <th scope="col" className="px-3 py-2 font-semibold">Rodzaj</th>
+                        <th scope="col" className="px-3 py-2 font-semibold">Podrodzaj</th>
+                        <th scope="col" className="px-3 py-2 font-semibold">Uwagi</th>
+                        <th scope="col" className="px-3 py-2 font-semibold text-right">Kwota</th>
+                        <th scope="col" className="px-3 py-2 font-semibold text-right">% ceny oferty</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                      {ourBidder.components.map((comp) => {
+                        const sharePct =
+                          denom && denom > 0 ? roundMoney((comp.amount / denom) * 100) : null;
+                        return (
+                          <tr key={comp.id} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200">
+                            <td className="px-3 py-2 font-semibold text-slate-900 dark:text-white">
+                              {comp.name}
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap">
+                              <span
+                                className={`inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                                  comp.kind === 'subcontract'
+                                    ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-800'
+                                    : 'bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-200 border-sky-200 dark:border-sky-800'
+                                }`}
+                              >
+                                {comp.kind === 'subcontract' ? 'Podwykonawstwo' : 'Własne'}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300">
+                              {comp.subtypeId
+                                ? subtypeLabelMap.get(comp.subtypeId) || comp.subtypeId
+                                : '—'}
+                            </td>
+                            <td className="px-3 py-2 text-[11px] text-slate-600 dark:text-slate-400">
+                              {comp.notes || '—'}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap font-semibold">
+                              {formatTenderPln(comp.amount)}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                              {formatTenderPercent(sharePct)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot className="bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-700 text-xs font-semibold">
+                      <tr>
+                        <td colSpan={4} className="px-3 py-2 text-right text-slate-700 dark:text-slate-300">
+                          Suma składowych:
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-900 dark:text-white">
+                          {formatMoney(totalComponents)} zł
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                          {formatTenderPercent(
+                            denom && denom > 0 ? roundMoney((totalComponents / denom) * 100) : null
+                          )}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Stopka akcji */}

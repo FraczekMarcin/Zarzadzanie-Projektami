@@ -26,9 +26,11 @@ import {
   instantiateTemplateForProject,
   resolveTemplateById,
 } from '../../utils/templateInstantiation.js';
+import { selectUpcomingTenders } from '../../utils/tenderReminders.js';
 import { getClientIp, SecurityContext } from '../security.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
 import { SessionStore } from '../sessions.js';
+import type { SettingsService } from '../settings.js';
 import { logger } from '../logger.js';
 
 function parseOptionalPriceFilter(raw: unknown, fieldName: string): { ok: true; value?: number } | { ok: false; error: string } {
@@ -48,9 +50,10 @@ export function registerTenderRoutes(
     stateStore: StateStore;
     sessionStore: SessionStore;
     security: SecurityContext;
+    settingsService?: SettingsService;
   }
 ): void {
-  const { stateStore, sessionStore, security } = deps;
+  const { stateStore, sessionStore, security, settingsService } = deps;
   const { requireAuth } = sessionStore;
   const { tenderWriteLimiter } = security;
   const { securityLogger } = stateStore;
@@ -189,6 +192,34 @@ export function registerTenderRoutes(
     }
   });
 
+  // GET /api/tenders/upcoming — nadchodzące terminy ogłoszonych przetargów (rejestrowane przed /:id)
+  app.get('/api/tenders/upcoming', requireAuth, (_req, res) => {
+    try {
+      const caller = (_req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+      const hasGlobalView = can(caller, 'tenders.view', undefined, permConfig);
+      const hasCompanyView = canUserUseCompanyPermission(caller, 'tenders.view', permConfig);
+      if (!hasGlobalView && !hasCompanyView) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do przeglądania przetargów.',
+        });
+      }
+
+      const rawTenders: Tender[] = Array.isArray(appState.tenders) ? appState.tenders : [];
+      const timezone = settingsService?.getEffectiveReminderSettings().timezone || 'Europe/Warsaw';
+      const upcoming = selectUpcomingTenders(rawTenders, caller, permConfig, Date.now(), timezone);
+
+      return res.json({
+        success: true,
+        ...upcoming,
+      });
+    } catch (err: any) {
+      logger.error('[Tenders] Błąd pobierania nadchodzących terminów przetargów:', err?.message || err);
+      return res.status(500).json({ error: 'Nie udało się pobrać nadchodzących terminów przetargów.' });
+    }
+  });
+
   // GET /api/tenders/:id
   app.get('/api/tenders/:id', requireAuth, (req, res) => {
     try {
@@ -253,6 +284,7 @@ export function registerTenderRoutes(
         mode: 'create',
         companies: appState.companies || [],
         clients: clientsList,
+        projectTypes: appState.variables?.projectTypes,
         callerId: caller.id,
       });
 
@@ -384,6 +416,7 @@ export function registerTenderRoutes(
         existingTender: existing,
         companies: appState.companies || [],
         clients: clientsList,
+        projectTypes: appState.variables?.projectTypes,
         callerId: caller.id,
       });
 

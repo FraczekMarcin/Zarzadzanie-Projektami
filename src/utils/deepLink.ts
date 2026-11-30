@@ -1,6 +1,7 @@
 export interface DeepLinkTarget {
   type: 'task' | 'project' | 'view';
   id: string;
+  tenderId?: string;
 }
 
 export interface StoredPendingDeepLink extends DeepLinkTarget {
@@ -61,8 +62,17 @@ export function parseDeepLink(search: string | null | undefined): DeepLinkTarget
     const allViews = params.getAll('view');
     if (allViews.length !== 1) return null;
     const rawView = allViews[0]?.trim();
-    if (rawView === 'economy' || rawView === 'tenders') {
-      return { type: 'view', id: rawView };
+    if (rawView === 'economy') {
+      return { type: 'view', id: 'economy' };
+    }
+    if (rawView === 'tenders') {
+      if (params.has('tender')) {
+        const allTenders = params.getAll('tender');
+        if (allTenders.length === 1 && isValidDeepLinkId(allTenders[0])) {
+          return { type: 'view', id: 'tenders', tenderId: allTenders[0] };
+        }
+      }
+      return { type: 'view', id: 'tenders' };
     }
   }
 
@@ -79,6 +89,9 @@ export function savePendingDeepLink(
     const payload: StoredPendingDeepLink = {
       type: target.type,
       id: target.id,
+      ...(target.type === 'view' && target.id === 'tenders' && target.tenderId && isValidDeepLinkId(target.tenderId)
+        ? { tenderId: target.tenderId }
+        : {}),
       storedAt: nowMs,
     };
     storage.setItem(DEEP_LINK_STORAGE_KEY, JSON.stringify(payload));
@@ -118,7 +131,16 @@ export function readPendingDeepLink(
       return null;
     }
 
-    return { type: parsed.type, id: parsed.id };
+    return {
+      type: parsed.type,
+      id: parsed.id,
+      ...(parsed.type === 'view' &&
+      parsed.id === 'tenders' &&
+      typeof parsed.tenderId === 'string' &&
+      isValidDeepLinkId(parsed.tenderId)
+        ? { tenderId: parsed.tenderId }
+        : {}),
+    };
   } catch {
     try {
       storage.removeItem(DEEP_LINK_STORAGE_KEY);
@@ -145,6 +167,7 @@ export function buildUrlWithoutDeepLinkParams(currentHref: string): string {
     if (viewParam === 'economy' || viewParam === 'tenders') {
       url.searchParams.delete('view');
     }
+    url.searchParams.delete('tender');
     const search = url.searchParams.toString();
     return `${url.pathname}${search ? `?${search}` : ''}${url.hash}`;
   } catch {

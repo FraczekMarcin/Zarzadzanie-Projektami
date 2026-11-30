@@ -18,6 +18,10 @@ import {
 } from '../utils/settingsSchema.js';
 import { isValidIanaTimezone, normalizeDaysBefore, ReminderSettings } from '../utils/reminders.js';
 import {
+  normalizeTenderReminderDaysBefore,
+  TenderReminderSettings,
+} from '../utils/tenderReminders.js';
+import {
   normalizeEnvTimeHHMM,
   parseTimeHHMM,
   WEEKLY_MAX_ITEMS_PER_PROJECT,
@@ -68,6 +72,11 @@ export interface EffectiveSettings {
     includeAdmins: SettingFieldState<boolean>;
     maxItemsPerProject: SettingFieldState<number>;
   };
+  tenderReminders: {
+    enabled: SettingFieldState<boolean>;
+    daysBefore: SettingFieldState<number[]>;
+    includeResolution: SettingFieldState<boolean>;
+  };
   trustedDevices: {
     enabled: SettingFieldState<boolean>;
     days: SettingFieldState<number>;
@@ -115,6 +124,7 @@ export interface SettingsService {
   getEffectiveTrashRetentionDays: () => number;
   getEffectiveReminderSettings: () => ReminderSettings;
   getEffectiveWeeklySummarySettings: () => WeeklySummarySettings;
+  getEffectiveTenderReminderSettings: () => TenderReminderSettings;
   getEffectiveTrustedDevicesSettings: () => EffectiveTrustedDevicesSettings;
   getEffectiveProgressWeighting: () => ProgressWeighting;
   getRuntimeSmtpConfig: () => RuntimeSmtpConfig;
@@ -446,6 +456,38 @@ export function createSettingsService(deps: {
             locked: false,
           };
 
+    // --- TENDER REMINDERS ---
+    const storedTenderReminders = stored.tenderReminders || {};
+    const trEnabled: SettingFieldState<boolean> =
+      typeof storedTenderReminders.enabled === 'boolean'
+        ? { value: storedTenderReminders.enabled, source: 'ui', locked: false }
+        : {
+            value: SERVER_SETTINGS_DEFAULTS.tenderReminders.enabled,
+            source: 'default',
+            locked: false,
+          };
+
+    const trDaysBefore: SettingFieldState<number[]> = Array.isArray(storedTenderReminders.daysBefore)
+      ? {
+          value: normalizeTenderReminderDaysBefore(storedTenderReminders.daysBefore),
+          source: 'ui',
+          locked: false,
+        }
+      : {
+          value: [...SERVER_SETTINGS_DEFAULTS.tenderReminders.daysBefore],
+          source: 'default',
+          locked: false,
+        };
+
+    const trIncludeResolution: SettingFieldState<boolean> =
+      typeof storedTenderReminders.includeResolution === 'boolean'
+        ? { value: storedTenderReminders.includeResolution, source: 'ui', locked: false }
+        : {
+            value: SERVER_SETTINGS_DEFAULTS.tenderReminders.includeResolution,
+            source: 'default',
+            locked: false,
+          };
+
     // --- TRUSTED DEVICES ---
     const envTdEnabledRaw = readEnvString('TRUSTED_DEVICES_ENABLED');
     const tdEnabled: SettingFieldState<boolean> =
@@ -541,6 +583,11 @@ export function createSettingsService(deps: {
         includeAdmins: wsIncludeAdmins,
         maxItemsPerProject: wsMaxItemsPerProject,
       },
+      tenderReminders: {
+        enabled: trEnabled,
+        daysBefore: trDaysBefore,
+        includeResolution: trIncludeResolution,
+      },
       trustedDevices: {
         enabled: tdEnabled,
         days: tdDays,
@@ -580,6 +627,20 @@ export function createSettingsService(deps: {
       windowDays: w.windowDays.value,
       includeAdmins: w.includeAdmins.value,
       maxItemsPerProject: w.maxItemsPerProject.value,
+      appBaseUrl: r.appBaseUrl.value,
+    };
+  }
+
+  function getEffectiveTenderReminderSettings(): TenderReminderSettings {
+    const eff = getEffectiveSettings();
+    const tr = eff.tenderReminders;
+    const r = eff.reminders;
+    return {
+      enabled: tr.enabled.value,
+      daysBefore: tr.daysBefore.value,
+      includeResolution: tr.includeResolution.value,
+      sendHour: r.sendHour.value,
+      timezone: r.timezone.value,
       appBaseUrl: r.appBaseUrl.value,
     };
   }
@@ -674,6 +735,7 @@ export function createSettingsService(deps: {
       trash: eff.trash,
       reminders: eff.reminders,
       weeklySummary: eff.weeklySummary,
+      tenderReminders: eff.tenderReminders,
       trustedDevices: eff.trustedDevices,
       progress: eff.progress,
       readOnly: {
@@ -819,6 +881,9 @@ export function createSettingsService(deps: {
             reminders: appState.serverSettings.reminders ? { ...appState.serverSettings.reminders } : undefined,
             weeklySummary: appState.serverSettings.weeklySummary
               ? { ...appState.serverSettings.weeklySummary }
+              : undefined,
+            tenderReminders: appState.serverSettings.tenderReminders
+              ? { ...appState.serverSettings.tenderReminders }
               : undefined,
             trustedDevices: appState.serverSettings.trustedDevices
               ? { ...appState.serverSettings.trustedDevices }
@@ -1010,6 +1075,30 @@ export function createSettingsService(deps: {
       currentStored.weeklySummary = nextWs;
     }
 
+    if (patch.tenderReminders) {
+      const nextTr = { ...(currentStored.tenderReminders || {}) };
+      if (patch.tenderReminders.enabled !== undefined && patch.tenderReminders.enabled !== nextTr.enabled) {
+        nextTr.enabled = patch.tenderReminders.enabled;
+        changedFields.push('tenderReminders.enabled');
+      }
+      if (patch.tenderReminders.daysBefore !== undefined) {
+        const prevDays = JSON.stringify(nextTr.daysBefore ?? null);
+        const nextDays = JSON.stringify(patch.tenderReminders.daysBefore);
+        if (prevDays !== nextDays) {
+          nextTr.daysBefore = [...patch.tenderReminders.daysBefore];
+          changedFields.push('tenderReminders.daysBefore');
+        }
+      }
+      if (
+        patch.tenderReminders.includeResolution !== undefined &&
+        patch.tenderReminders.includeResolution !== nextTr.includeResolution
+      ) {
+        nextTr.includeResolution = patch.tenderReminders.includeResolution;
+        changedFields.push('tenderReminders.includeResolution');
+      }
+      currentStored.tenderReminders = nextTr;
+    }
+
     if (patch.trustedDevices) {
       const nextTd = { ...(currentStored.trustedDevices || {}) };
       if (
@@ -1068,6 +1157,7 @@ export function createSettingsService(deps: {
     getEffectiveTrashRetentionDays,
     getEffectiveReminderSettings,
     getEffectiveWeeklySummarySettings,
+    getEffectiveTenderReminderSettings,
     getEffectiveTrustedDevicesSettings,
     getEffectiveProgressWeighting,
     getRuntimeSmtpConfig,

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Bell,
   CalendarClock,
+  Gavel,
   Save,
   Send,
   Play,
@@ -48,6 +49,18 @@ export interface WeeklySummaryStatusResponse {
   smtpConfigured: boolean;
 }
 
+export interface TenderReminderStatusResponse {
+  enabled: boolean;
+  lastRunDate: string | null;
+  lastRunAt: string | null;
+  sentCount: number;
+  skippedCount: number;
+  errorCount: number;
+  lastError: string | null;
+  nextScheduledAt: string | null;
+  smtpConfigured: boolean;
+}
+
 export interface NotificationsTabProps {
   isOpen: boolean;
   currentUser: User | null;
@@ -62,6 +75,15 @@ const DAY_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 0, label: 'W dniu terminu (0 dni)' },
 ];
 
+const TENDER_DAY_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 30, label: '30 dni przed terminem' },
+  { value: 14, label: '14 dni przed terminem' },
+  { value: 7, label: '7 dni przed terminem' },
+  { value: 3, label: '3 dni przed terminem' },
+  { value: 1, label: '1 dzień przed terminem (jutro)' },
+  { value: 0, label: 'W dniu terminu (0 dni)' },
+];
+
 export const NotificationsTab: React.FC<NotificationsTabProps> = ({
   isOpen,
   currentUser,
@@ -71,6 +93,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
   const [data, setData] = useState<AdminSettingsResponse | null>(null);
   const [status, setStatus] = useState<ReminderStatusResponse | null>(null);
   const [weeklyStatus, setWeeklyStatus] = useState<WeeklySummaryStatusResponse | null>(null);
+  const [tenderStatus, setTenderStatus] = useState<TenderReminderStatusResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -91,6 +114,11 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
   const [wsIncludeAdmins, setWsIncludeAdmins] = useState(true);
   const [wsMaxItemsPerProject, setWsMaxItemsPerProject] = useState<number>(15);
 
+  // Pola formularza — przypomnienia o przetargach
+  const [trEnabled, setTrEnabled] = useState(true);
+  const [trDaysBefore, setTrDaysBefore] = useState<number[]>([14, 7, 3, 1, 0]);
+  const [trIncludeResolution, setTrIncludeResolution] = useState(false);
+
   const [currentPassword, setCurrentPassword] = useState('');
   const saveSubmit = useFormSubmit();
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
@@ -107,6 +135,12 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
   const [weeklyActionKind, setWeeklyActionKind] = useState<'preview' | 'run' | null>(null);
   const [forceWeeklyRun, setForceWeeklyRun] = useState(false);
   const [weeklyActionSuccess, setWeeklyActionSuccess] = useState<string | null>(null);
+
+  // Podgląd i ręczne uruchomienie — przypomnienia o przetargach
+  const tenderActionSubmit = useFormSubmit();
+  const [tenderActionKind, setTenderActionKind] = useState<'preview' | 'run' | null>(null);
+  const [forceTenderRun, setForceTenderRun] = useState(false);
+  const [tenderActionSuccess, setTenderActionSuccess] = useState<string | null>(null);
 
   const applyResponseToForm = (payload: AdminSettingsResponse) => {
     setData(payload);
@@ -127,6 +161,12 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
       setWsIncludeAdmins(payload.weeklySummary.includeAdmins.value);
       setWsMaxItemsPerProject(payload.weeklySummary.maxItemsPerProject.value);
     }
+
+    if (payload.tenderReminders) {
+      setTrEnabled(payload.tenderReminders.enabled.value);
+      setTrDaysBefore([...payload.tenderReminders.daysBefore.value]);
+      setTrIncludeResolution(payload.tenderReminders.includeResolution.value);
+    }
   };
 
   const fetchAll = async () => {
@@ -134,10 +174,11 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
     setIsLoading(true);
     setLoadError(null);
     try {
-      const [settingsRes, statusRes, weeklyStatusRes] = await Promise.all([
+      const [settingsRes, statusRes, weeklyStatusRes, tenderStatusRes] = await Promise.all([
         fetch('/api/admin/settings', { credentials: 'same-origin' }),
         fetch('/api/admin/reminders/status', { credentials: 'same-origin' }),
         fetch('/api/admin/weekly-summary/status', { credentials: 'same-origin' }),
+        fetch('/api/admin/tender-reminders/status', { credentials: 'same-origin' }),
       ]);
 
       if (!settingsRes.ok) {
@@ -158,6 +199,10 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
         const weeklyStatusJson = await weeklyStatusRes.json().catch(() => null);
         if (weeklyStatusJson) setWeeklyStatus(weeklyStatusJson as WeeklySummaryStatusResponse);
       }
+      if (tenderStatusRes.ok) {
+        const tenderStatusJson = await tenderStatusRes.json().catch(() => null);
+        if (tenderStatusJson) setTenderStatus(tenderStatusJson as TenderReminderStatusResponse);
+      }
     } catch (err: unknown) {
       setLoadError(normalizeSubmitError(err, 'Błąd połączenia z serwerem.').error);
     } finally {
@@ -176,6 +221,11 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
     daysBefore.length === data!.reminders.daysBefore.value.length &&
     daysBefore.every((d, i) => d === data!.reminders.daysBefore.value[i]);
 
+  const isTenderDaysEqual =
+    Boolean(data?.tenderReminders) &&
+    trDaysBefore.length === data!.tenderReminders.daysBefore.value.length &&
+    trDaysBefore.every((d, i) => d === data!.tenderReminders.daysBefore.value[i]);
+
   const isDirty = Boolean(
     isOpen &&
       data &&
@@ -192,6 +242,10 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
             wsWindowDays !== (data.weeklySummary.windowDays.value === 14 ? 14 : 7) ||
             wsIncludeAdmins !== data.weeklySummary.includeAdmins.value ||
             wsMaxItemsPerProject !== data.weeklySummary.maxItemsPerProject.value)) ||
+        (data.tenderReminders &&
+          (trEnabled !== data.tenderReminders.enabled.value ||
+            !isTenderDaysEqual ||
+            trIncludeResolution !== data.tenderReminders.includeResolution.value)) ||
         currentPassword.length > 0)
   );
 
@@ -202,6 +256,14 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
 
   const toggleDay = (day: number) => {
     setDaysBefore((prev) =>
+      prev.includes(day)
+        ? prev.filter((d) => d !== day)
+        : [...prev, day].sort((a, b) => b - a)
+    );
+  };
+
+  const toggleTenderDay = (day: number) => {
+    setTrDaysBefore((prev) =>
       prev.includes(day)
         ? prev.filter((d) => d !== day)
         : [...prev, day].sort((a, b) => b - a)
@@ -241,6 +303,12 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
     if (!data.weeklySummary.dayOfWeek.locked) weeklySummaryPatch.dayOfWeek = wsDayOfWeek;
     if (!data.weeklySummary.time.locked) weeklySummaryPatch.time = wsTime.trim();
 
+    const tenderRemindersPatch: Record<string, any> = {
+      enabled: trEnabled,
+      daysBefore: trDaysBefore,
+      includeResolution: trIncludeResolution,
+    };
+
     await saveSubmit.submit(
       async () => {
         const res = await fetch('/api/admin/settings', {
@@ -251,6 +319,7 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
             currentPassword,
             reminders: remindersPatch,
             weeklySummary: weeklySummaryPatch,
+            tenderReminders: tenderRemindersPatch,
           }),
         });
         if (!res.ok) {
@@ -271,9 +340,10 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
             : 'Brak nowych zmian do zapisania.'
         );
         // Odśwież status harmonogramów (np. nextScheduledAt)
-        const [statusRes, weeklyStatusRes] = await Promise.all([
+        const [statusRes, weeklyStatusRes, tenderStatusRes] = await Promise.all([
           fetch('/api/admin/reminders/status', { credentials: 'same-origin' }),
           fetch('/api/admin/weekly-summary/status', { credentials: 'same-origin' }),
+          fetch('/api/admin/tender-reminders/status', { credentials: 'same-origin' }),
         ]);
         if (statusRes.ok) {
           const statusJson = await statusRes.json().catch(() => null);
@@ -282,6 +352,10 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
         if (weeklyStatusRes.ok) {
           const weeklyStatusJson = await weeklyStatusRes.json().catch(() => null);
           if (weeklyStatusJson) setWeeklyStatus(weeklyStatusJson);
+        }
+        if (tenderStatusRes.ok) {
+          const tenderStatusJson = await tenderStatusRes.json().catch(() => null);
+          if (tenderStatusJson) setTenderStatus(tenderStatusJson);
         }
         return { ok: true };
       },
@@ -419,6 +493,72 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
       );
     } finally {
       setWeeklyActionKind(null);
+    }
+  };
+
+  const handleSendTenderPreview = async () => {
+    setTenderActionSuccess(null);
+    setTenderActionKind('preview');
+    try {
+      await tenderActionSubmit.submit(
+        async () => {
+          const res = await fetch('/api/admin/tender-reminders/preview', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+          });
+          if (!res.ok) {
+            const parsed = await parseApiErrorResponse(
+              res,
+              'Nie udało się wysłać podglądu przypomnień o przetargach.'
+            );
+            return { ok: false, status: res.status, ...parsed };
+          }
+          const json = await res.json().catch(() => ({}));
+          setTenderActionSuccess(
+            json.message || 'Podgląd przypomnień o przetargach został wysłany na Twój adres e-mail.'
+          );
+          return { ok: true };
+        },
+        { fallbackError: 'Nie udało się wysłać podglądu przypomnień o przetargach.' }
+      );
+    } finally {
+      setTenderActionKind(null);
+    }
+  };
+
+  const handleRunTenderNow = async () => {
+    setTenderActionSuccess(null);
+    setTenderActionKind('run');
+    try {
+      await tenderActionSubmit.submit(
+        async () => {
+          const res = await fetch('/api/admin/tender-reminders/run-now', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ force: forceTenderRun }),
+          });
+          if (!res.ok) {
+            const parsed = await parseApiErrorResponse(
+              res,
+              'Nie udało się uruchomić wysyłki przypomnień o przetargach.'
+            );
+            return { ok: false, status: res.status, ...parsed };
+          }
+          const json = await res.json().catch(() => ({}));
+          if (json.status) {
+            setTenderStatus(json.status as TenderReminderStatusResponse);
+          }
+          setTenderActionSuccess(
+            `Przebieg przypomnień o przetargach zakończony: wysłano ${json.sentCount ?? 0}, pominięto ${json.skippedCount ?? 0}, błędy ${json.errorCount ?? 0}.`
+          );
+          return { ok: true };
+        },
+        { fallbackError: 'Nie udało się uruchomić wysyłki przypomnień o przetargach.' }
+      );
+    } finally {
+      setTenderActionKind(null);
     }
   };
 
@@ -771,6 +911,81 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
               </div>
             </div>
 
+            {/* Sekcja: Przypomnienia o terminach przetargów */}
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
+              <div>
+                <h5 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-2">
+                  <Gavel className="w-4 h-4 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+                  <span>Przypomnienia o przetargach</span>
+                </h5>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                  Zbiorcze powiadomienia e-mail dla użytkowników z uprawnieniem tenders.view o ogłoszonych przetargach z nadchodzącymi terminami (bez kwot i cen w treści wiadomości).
+                </p>
+              </div>
+
+              <div>
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    id="tender-reminders-enabled"
+                    type="checkbox"
+                    checked={trEnabled}
+                    onChange={(e) => setTrEnabled(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-sky-700 focus:ring-sky-600"
+                  />
+                  <span>
+                    <span className="block text-xs font-semibold text-slate-900 dark:text-white">
+                      Włącz codzienne przypomnienia e-mail o terminach przetargów
+                    </span>
+                    <span className="block text-[11px] text-slate-600 dark:text-slate-400">
+                      Korzysta z powyższej godziny wysyłki, strefy czasowej IANA oraz adresu appBaseUrl. Maksymalnie jedna wiadomość dziennie na użytkownika.
+                    </span>
+                  </span>
+                </label>
+              </div>
+
+              <div>
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
+                  Dni przed terminem przetargu
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {TENDER_DAY_OPTIONS.map((opt) => (
+                    <label
+                      key={opt.value}
+                      className="flex items-center gap-2 p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 cursor-pointer select-none"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={trDaysBefore.includes(opt.value)}
+                        onChange={() => toggleTenderDay(opt.value)}
+                        className="rounded border-slate-300 dark:border-slate-700 text-sky-700 focus:ring-sky-600"
+                      />
+                      <span className="text-xs text-slate-800 dark:text-slate-200">{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    id="tender-reminders-include-resolution"
+                    type="checkbox"
+                    checked={trIncludeResolution}
+                    onChange={(e) => setTrIncludeResolution(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-sky-700 focus:ring-sky-600"
+                  />
+                  <span>
+                    <span className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      Dołącz przypomnienia o dacie rozstrzygnięcia przetargu
+                    </span>
+                    <span className="block text-[11px] text-slate-600 dark:text-slate-400">
+                      Oprócz terminu składania ofert przypominaj także o planowanej dacie rozstrzygnięcia ogłoszonych postępowań.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            </div>
+
             <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
               <div>
                 <label htmlFor="reminders-admin-current-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -1021,6 +1236,103 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
               <div role="status" className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>{weeklyActionSuccess}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Status i ręczne akcje — Przypomnienia o przetargach */}
+          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h5 className="font-bold text-slate-900 dark:text-white text-xs flex items-center gap-1.5">
+                <Gavel className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+                <span>Przypomnienia o przetargach — harmonogram i test wysyłki</span>
+              </h5>
+              {tenderStatus && (
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                    tenderStatus.enabled
+                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                  }`}
+                >
+                  {tenderStatus.enabled ? 'Harmonogram aktywny' : 'Harmonogram wyłączony'}
+                </span>
+              )}
+            </div>
+
+            {tenderStatus && (
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-xs p-3 rounded-lg bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800">
+                <div>
+                  <dt className="text-[11px] text-slate-600 dark:text-slate-400">Ostatnie uruchomienie</dt>
+                  <dd className="font-mono text-slate-900 dark:text-slate-100">
+                    {tenderStatus.lastRunAt ? tenderStatus.lastRunAt.replace('T', ' ').slice(0, 19) + ' UTC' : 'Brak'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-slate-600 dark:text-slate-400">Następne planowane</dt>
+                  <dd className="font-mono text-slate-900 dark:text-slate-100">
+                    {tenderStatus.nextScheduledAt ? tenderStatus.nextScheduledAt.replace('T', ' ').slice(0, 19) + ' UTC' : 'Nie zaplanowano'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-slate-600 dark:text-slate-400">Wynik ostatniego przebiegu</dt>
+                  <dd className="text-slate-900 dark:text-slate-100">
+                    Wysłano: <strong>{tenderStatus.sentCount}</strong> · Pominięto: <strong>{tenderStatus.skippedCount}</strong> · Błędy: <strong>{tenderStatus.errorCount}</strong>
+                  </dd>
+                </div>
+                {tenderStatus.lastError && (
+                  <div className="sm:col-span-2">
+                    <dt className="text-[11px] text-rose-700 dark:text-rose-400">Ostatni błąd</dt>
+                    <dd className="text-rose-700 dark:text-rose-300">{tenderStatus.lastError}</dd>
+                  </div>
+                )}
+              </dl>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={forceTenderRun}
+                  onChange={(e) => setForceTenderRun(e.target.checked)}
+                  className="rounded border-slate-300 dark:border-slate-700 text-sky-700 focus:ring-sky-600"
+                />
+                <span>Wymuś ponowną wysyłkę przy ręcznym uruchomieniu (force)</span>
+              </label>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSendTenderPreview}
+                  disabled={tenderActionSubmit.isSubmitting || !smtpConfigured}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-semibold border border-slate-300 dark:border-slate-700 transition-colors"
+                >
+                  <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{tenderActionKind === 'preview' && tenderActionSubmit.isSubmitting ? 'Wysyłanie...' : 'Wyślij podgląd do mnie'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleRunTenderNow}
+                  disabled={tenderActionSubmit.isSubmitting || !smtpConfigured}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-sky-700 hover:bg-slate-800 dark:hover:bg-sky-800 disabled:opacity-50 text-white text-xs font-semibold shadow-xs transition-colors"
+                >
+                  <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{tenderActionKind === 'run' && tenderActionSubmit.isSubmitting ? 'Wysyłanie...' : 'Uruchom teraz'}</span>
+                </button>
+              </div>
+            </div>
+
+            <FormError
+              error={tenderActionSubmit.submitError}
+              alertRef={tenderActionSubmit.alertRef}
+              onDismiss={tenderActionSubmit.clearError}
+            />
+
+            {tenderActionSuccess && (
+              <div role="status" className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{tenderActionSuccess}</span>
               </div>
             )}
           </div>

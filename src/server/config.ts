@@ -44,6 +44,7 @@ export interface CreateAppOptions {
   trashCleanupDisableTimers?: boolean;
   remindersDisableTimers?: boolean;
   weeklySummaryDisableTimers?: boolean;
+  tenderRemindersDisableTimers?: boolean;
   trustedDevicesDisableTimers?: boolean;
   backupStatusCheckOverride?: () => Promise<BackupStatusResult>;
   backupAlertMailer?: (mail: { to: string[]; subject: string; text: string; html?: string }) => Promise<void>;

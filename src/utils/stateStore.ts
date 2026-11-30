@@ -39,6 +39,7 @@ export interface AppState {
   trash?: any[];
   reminderState?: any;
   weeklySummaryState?: any;
+  tenderReminderState?: any;
   trustedDevices?: TrustedDeviceRecord[];
   variables?: ServerVariablesState;
   updatedAt?: string;

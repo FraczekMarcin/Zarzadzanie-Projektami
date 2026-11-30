@@ -1244,6 +1244,16 @@ export function findProjectSubtypeUsage(
     if (t && t.typeId === typeId && t.subtypeId === subtypeId) {
       positionsCount += 1;
     }
+    if (t && Array.isArray(t.bidders)) {
+      for (const b of t.bidders) {
+        if (!b || !Array.isArray(b.components)) continue;
+        for (const c of b.components) {
+          if (c && c.subtypeId === subtypeId) {
+            positionsCount += 1;
+          }
+        }
+      }
+    }
   }
 
   for (const tpl of sources.templates || []) {

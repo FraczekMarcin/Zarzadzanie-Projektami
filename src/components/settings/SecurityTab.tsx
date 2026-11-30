@@ -37,6 +37,8 @@ const SECURITY_EVENT_LABELS: Record<SecurityEventType, string> = {
   reminders_failed: 'Błąd wysyłki dziennych przypomnień o terminach',
   weekly_summary_sent: 'Wysłano podsumowanie tygodniowe dla kierowników projektów',
   weekly_summary_failed: 'Błąd wysyłki podsumowania tygodniowego',
+  tender_reminders_sent: 'Wysłano przypomnienia o terminach przetargów',
+  tender_reminders_failed: 'Błąd wysyłki przypomnień o przetargach',
   disk_low: 'Mało miejsca na dysku serwera',
   disk_recovered: 'Miejsce na dysku znów wystarczające',
   disk_write_failed: 'Błąd zapisu stanu (brak miejsca na dysku)',

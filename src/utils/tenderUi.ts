@@ -6,6 +6,8 @@ import type {
 } from '../types/index.js';
 import type {
   ComputedBidder,
+  TenderComponentMedianStats,
+  TenderComponentUnitStats,
   TenderDetail,
   TenderListItem,
   TenderSortKey,
@@ -21,6 +23,8 @@ import {
 
 export type {
   ComputedBidder,
+  TenderComponentMedianStats,
+  TenderComponentUnitStats,
   TenderDetail,
   TenderListItem,
   TenderSortKey,
@@ -314,6 +318,7 @@ export function exportTendersCsv(
     'Liczba ofert',
     'Wygrany przez nas',
     'Link',
+    'Składowe naszej oferty',
   ];
 
   const lines: string[] = [headers.map(formatTenderCsvCell).join(';')];
@@ -327,6 +332,14 @@ export function exportTendersCsv(
       : undefined;
     const ourCompanyLabel = ourCompany
       ? `${ourCompany.letter} - ${ourCompany.name}`
+      : '';
+    const ourComponentsLabel = Array.isArray(ourBidder?.components) && ourBidder.components.length > 0
+      ? ourBidder.components
+          .map(
+            (c) =>
+              `${c.name}: ${formatCsvDecimal(c.amount)} zł (${c.kind === 'subcontract' ? 'Podwykonawstwo' : 'Własne'})`
+          )
+          .join(' | ')
       : '';
 
     const cells = [
@@ -351,6 +364,7 @@ export function exportTendersCsv(
       String(item.biddersCount ?? 0),
       item.wonByUs ? 'Tak' : 'Nie',
       item.url || '',
+      ourComponentsLabel,
     ];
 
     lines.push(cells.map(formatTenderCsvCell).join(';'));

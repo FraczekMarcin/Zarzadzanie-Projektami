@@ -63,6 +63,7 @@ export interface User {
   calendarTokenCreatedAt?: string;
   emailReminders?: boolean; // Domyślnie true (undefined traktowane jako true)
   weeklySummary?: boolean; // Domyślnie true dla admin i project_manager
+  tenderReminders?: boolean; // Domyślnie true (undefined traktowane jako true)
   registeredAt?: string;
   groupIds?: string[];
   companyIds?: string[];
@@ -289,6 +290,8 @@ export interface Project {
   quotations?: QuotationItem[];
   costs?: CostItem[];
   paymentTranches?: PaymentTranche[];
+  // TODO: Docelowo składowe z przetargu będą tworzyć odbiory częściowe w module ekonomii projektu
+  valueComponents?: TenderPriceComponent[];
   isDemo?: boolean;
   // Powiązanie z przetargiem źródłowym (utworzenie projektu z wygranego przetargu)
   sourceTenderId?: string;
@@ -304,6 +307,19 @@ export type TenderStatus = 'announced' | 'resolved' | 'cancelled';
 
 export type TenderPriceBasis = 'net' | 'gross';
 
+export type TenderPriceComponentKind = 'own' | 'subcontract';
+
+export interface TenderPriceComponent {
+  id: string;
+  name: string;
+  amount: number;
+  subtypeId?: string;
+  kind: TenderPriceComponentKind;
+  // TODO: Pole contractorId zostanie powiązane z bazą kontrahentów po wdrożeniu modułu kontrahentów
+  contractorId?: string;
+  notes?: string;
+}
+
 export interface Bidder {
   id: string;
   name: string;
@@ -312,6 +328,7 @@ export interface Bidder {
   companyId?: string;
   isDisqualified?: boolean;
   notes?: string;
+  components?: TenderPriceComponent[];
 }
 
 export interface Tender {

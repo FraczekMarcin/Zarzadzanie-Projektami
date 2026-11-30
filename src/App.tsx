@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, Suspense, lazy } from 'react';
 import { Task, Project, ProjectDeliverable, ActivityLog, Comment, ProjectTemplate, Company, ProjectNumberingSettings, Client } from './types';
 import { INITIAL_PROJECTS, INITIAL_TASKS, INITIAL_ACTIVITY } from './data/initialData';
 import type { SettingsTab } from './components/SettingsModal';
@@ -258,6 +258,8 @@ export default function App() {
   } | null>(null);
   const [trashRetentionDays, setTrashRetentionDays] = useState<number>(30);
   const [pendingDetailProjectId, setPendingDetailProjectId] = useState<string | null>(null);
+  const [pendingTenderDetailId, setPendingTenderDetailId] = useState<string | null>(null);
+  const [tendersUpcoming7dCount, setTendersUpcoming7dCount] = useState<number>(0);
   const [smtpConfigured, setSmtpConfigured] = useState<boolean | null>(null);
   const [isSmtpBannerDismissed, setIsSmtpBannerDismissed] = useState<boolean>(() => {
     try {
@@ -390,6 +392,25 @@ export default function App() {
     const timerId = window.setTimeout(preloadRemainingViews, 1500);
     return () => window.clearTimeout(timerId);
   }, [isAuthenticated, canViewEconomy, canViewTenders]);
+
+  const refreshUpcomingTendersCount = useCallback(async () => {
+    if (!isAuthenticated || !canViewTenders) {
+      setTendersUpcoming7dCount(0);
+      return;
+    }
+    try {
+      const res = await fetch('/api/tenders/upcoming', { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data && typeof data.badgeCount7d === 'number') {
+        setTendersUpcoming7dCount(data.badgeCount7d);
+      }
+    } catch {}
+  }, [isAuthenticated, canViewTenders]);
+
+  useEffect(() => {
+    refreshUpcomingTendersCount();
+  }, [refreshUpcomingTendersCount]);
 
   // Automatyczna weryfikacja aktualizacji przez serwerowy endpoint /api/system/check-update (wyłącznie po zalogowaniu)
   useEffect(() => {
@@ -695,9 +716,12 @@ export default function App() {
         });
       }
     },
-    onOpenTenders: () => {
+    onOpenTenders: (tenderId) => {
       if (canViewTenders) {
         setActiveView('tenders');
+        if (tenderId) {
+          setPendingTenderDetailId(tenderId);
+        }
       } else {
         setNotificationToast({
           message: 'Brak uprawnienia: tenders.view. Poproś administratora.',
@@ -1217,6 +1241,15 @@ export default function App() {
             >
               <Gavel className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Przetargi</span>
+              {tendersUpcoming7dCount > 0 && (
+                <span
+                  data-testid="tenders-nav-badge"
+                  aria-label={`${tendersUpcoming7dCount} przetargów z terminem do 7 dni`}
+                  className="ml-0.5 inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold leading-none tabular-nums"
+                >
+                  {tendersUpcoming7dCount}
+                </span>
+              )}
             </button>
           )}
 
@@ -1645,11 +1678,20 @@ export default function App() {
                 onClick={() => setActiveView('tenders')}
                 onMouseEnter={() => preloadView('tenders')}
                 onFocus={() => preloadView('tenders')}
-                className={`px-2 py-1 text-[11px] font-medium rounded ${
+                className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded ${
                   activeView === 'tenders' ? 'bg-white dark:bg-slate-700 shadow-xs font-bold text-sky-700 dark:text-sky-300' : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Przetargi
+                <span>Przetargi</span>
+                {tendersUpcoming7dCount > 0 && (
+                  <span
+                    data-testid="tenders-nav-badge-mobile"
+                    aria-label={`${tendersUpcoming7dCount} przetargów z terminem do 7 dni`}
+                    className="inline-flex items-center justify-center min-w-[15px] h-3.5 px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold leading-none tabular-nums"
+                  >
+                    {tendersUpcoming7dCount}
+                  </span>
+                )}
               </button>
             )}
             {canViewTrash && (
@@ -1863,6 +1905,9 @@ export default function App() {
               onClientCreated={handleClientCreated}
               projects={projectsWithProgress}
               currentUser={currentUser}
+              pendingDetailTenderId={pendingTenderDetailId}
+              onConsumePendingDetailTender={() => setPendingTenderDetailId(null)}
+              onTendersChanged={refreshUpcomingTendersCount}
               onProjectCreated={handleProjectCreatedFromTender}
               onOpenProject={(projectId) => {
                 setSelectedProjectId(projectId);

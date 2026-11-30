@@ -34,6 +34,8 @@ export type SecurityEventType =
   | 'reminders_failed'
   | 'weekly_summary_sent'
   | 'weekly_summary_failed'
+  | 'tender_reminders_sent'
+  | 'tender_reminders_failed'
   | 'disk_low'
   | 'disk_recovered'
   | 'disk_write_failed'
@@ -216,6 +218,8 @@ export const SECURITY_EVENT_LABELS: Record<SecurityEventType, string> = {
   tender_updated: 'Aktualizacja przetargu',
   tender_deleted: 'Usunięcie przetargu',
   tender_project_created: 'Utworzenie projektu z przetargu',
+  tender_reminders_sent: 'Wysłano przypomnienia o terminach przetargów',
+  tender_reminders_failed: 'Błąd wysyłki przypomnień o terminach przetargów',
   template_created: 'Utworzenie szablonu projektu',
   template_updated: 'Aktualizacja szablonu projektu',
   template_deleted: 'Usunięcie szablonu projektu',

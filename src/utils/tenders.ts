@@ -11,6 +11,8 @@ import type {
   TemplateDeliverableBlueprint,
   Tender,
   TenderPriceBasis,
+  TenderPriceComponent,
+  TenderPriceComponentKind,
   TenderStatus,
   TrashEntry,
 } from '../types/index.js';
@@ -42,6 +44,8 @@ import type { VatRateOption } from './variablesSchema.js';
 
 export const MAX_TENDERS = 5000;
 export const MAX_BIDDERS_PER_TENDER = 50;
+export const MAX_TENDER_COMPONENTS = 30;
+export const COMPONENT_SUM_TOLERANCE_GROSZE = 5;
 export const TENDER_MONEY_MAX = 999_999_999.99;
 
 export const TENDER_STRING_LIMITS = {
@@ -55,6 +59,11 @@ export const TENDER_STRING_LIMITS = {
   bidderId: 100,
   bidderName: 200,
   bidderNotes: 500,
+  componentId: 100,
+  componentName: 100,
+  componentSubtypeId: 50,
+  componentContractorId: 100,
+  componentNotes: 500,
 } as const;
 
 export const COMMON_SCOPE_UNITS = ['km', 'm', 'm2', 'm3', 'ha', 'szt.', 'kpl.'] as const;
@@ -113,7 +122,20 @@ export const BIDDER_ALLOWED_KEYS = new Set<string>([
   'companyId',
   'isDisqualified',
   'notes',
+  'components',
 ]);
+
+export const TENDER_COMPONENT_ALLOWED_KEYS = new Set<string>([
+  'id',
+  'name',
+  'amount',
+  'subtypeId',
+  'kind',
+  'contractorId',
+  'notes',
+]);
+
+export const TENDER_PRICE_COMPONENT_KINDS: readonly TenderPriceComponentKind[] = ['own', 'subcontract'];
 
 export const CREATE_PROJECT_ALLOWED_KEYS = new Set<string>([
   'startDate',
@@ -163,6 +185,24 @@ export interface UnitPriceStats {
   max: number;
 }
 
+export interface TenderComponentUnitStats {
+  unit: string;
+  count: number;
+  min: number;
+  median: number;
+  max: number;
+}
+
+export interface TenderComponentMedianStats {
+  name: string;
+  count: number;
+  minAmount: number;
+  medianAmount: number;
+  maxAmount: number;
+  unitStats: Record<string, TenderComponentUnitStats>;
+  primaryUnitStats: TenderComponentUnitStats | null;
+}
+
 export interface TenderSummary {
   totalCount: number;
   withScopeCount: number;
@@ -171,6 +211,7 @@ export interface TenderSummary {
   commonScopeUnit: string | null;
   winnerPricePerUnit: UnitPriceStats | null;
   winnerPricePerUnitByUnit: Record<string, UnitPriceStats>;
+  componentMedians: TenderComponentMedianStats[];
 }
 
 export interface TenderListQuery {
@@ -280,10 +321,230 @@ function validateOptionalString(
   return { ok: true, value: trimmed, cleared: false };
 }
 
+function validateComponentsArray(
+  rawComponents: unknown,
+  bidderIndex: number,
+  bidderIsOurs: boolean,
+  bidderPrice: number | undefined,
+  idFactory: () => string,
+  validSubtypeIds: Set<string> | null
+):
+  | { ok: true; components: TenderPriceComponent[] | undefined }
+  | { ok: false; error: string; field: string } {
+  const fieldBase = `bidders[${bidderIndex}].components`;
+  if (rawComponents === undefined || rawComponents === null) {
+    return { ok: true, components: undefined };
+  }
+  if (!Array.isArray(rawComponents)) {
+    return {
+      ok: false,
+      error: 'Lista składowych ceny (components) musi być tablicą.',
+      field: fieldBase,
+    };
+  }
+  if (rawComponents.length === 0) {
+    return { ok: true, components: undefined };
+  }
+  if (!bidderIsOurs) {
+    return {
+      ok: false,
+      error: 'Składowe ceny mogą być dodawane wyłącznie do naszej oferty (isOurs: true).',
+      field: fieldBase,
+    };
+  }
+  if (rawComponents.length > MAX_TENDER_COMPONENTS) {
+    return {
+      ok: false,
+      error: `Oferta może zawierać maksymalnie ${MAX_TENDER_COMPONENTS} składowych ceny.`,
+      field: fieldBase,
+    };
+  }
+
+  const seenIds = new Set<string>();
+  const normalized: TenderPriceComponent[] = [];
+  let sumGrosze = 0;
+
+  for (let j = 0; j < rawComponents.length; j++) {
+    const rawComp = rawComponents[j];
+    const compField = `${fieldBase}[${j}]`;
+    if (!isPlainObject(rawComp) || hasForbiddenKeys(rawComp)) {
+      return {
+        ok: false,
+        error: `Nieprawidłowa struktura składowej ceny na pozycji ${j + 1}.`,
+        field: compField,
+      };
+    }
+
+    for (const key of Object.keys(rawComp)) {
+      if (!TENDER_COMPONENT_ALLOWED_KEYS.has(key)) {
+        return {
+          ok: false,
+          error: `Nieznane pole "${key}" w składowej ceny.`,
+          field: `${compField}.${key}`,
+        };
+      }
+    }
+
+    let compId: string;
+    if (rawComp.id === undefined || rawComp.id === null) {
+      compId = idFactory();
+    } else if (typeof rawComp.id !== 'string' || !rawComp.id.trim()) {
+      return {
+        ok: false,
+        error: `Nieprawidłowy identyfikator składowej ceny na pozycji ${j + 1}.`,
+        field: `${compField}.id`,
+      };
+    } else {
+      compId = rawComp.id.trim();
+      if (compId.length > TENDER_STRING_LIMITS.componentId) {
+        return {
+          ok: false,
+          error: `Identyfikator składowej ceny przekracza limit ${TENDER_STRING_LIMITS.componentId} znaków.`,
+          field: `${compField}.id`,
+        };
+      }
+    }
+    if (seenIds.has(compId)) {
+      return {
+        ok: false,
+        error: `Duplikat identyfikatora składowej ceny "${compId}".`,
+        field: `${compField}.id`,
+      };
+    }
+    seenIds.add(compId);
+
+    if (typeof rawComp.name !== 'string' || !rawComp.name.trim()) {
+      return {
+        ok: false,
+        error: `Składowa ceny na pozycji ${j + 1} musi posiadać nazwę.`,
+        field: `${compField}.name`,
+      };
+    }
+    const compName = rawComp.name.trim();
+    if (compName.length > TENDER_STRING_LIMITS.componentName) {
+      return {
+        ok: false,
+        error: `Nazwa składowej ceny może mieć maksymalnie ${TENDER_STRING_LIMITS.componentName} znaków.`,
+        field: `${compField}.name`,
+      };
+    }
+
+    if (!isValidTenderMoney(rawComp.amount)) {
+      return {
+        ok: false,
+        error: `${MONEY_PRECISION_ERROR} (maks. ${TENDER_MONEY_MAX}).`,
+        field: `${compField}.amount`,
+      };
+    }
+    const amount = roundMoney(rawComp.amount);
+    sumGrosze += Math.round(amount * 100);
+
+    let kind: TenderPriceComponentKind = 'own';
+    if (rawComp.kind !== undefined && rawComp.kind !== null) {
+      if (
+        typeof rawComp.kind !== 'string' ||
+        !TENDER_PRICE_COMPONENT_KINDS.includes(rawComp.kind as TenderPriceComponentKind)
+      ) {
+        return {
+          ok: false,
+          error: 'Typ składowej ceny (kind) musi mieć wartość "own" lub "subcontract".',
+          field: `${compField}.kind`,
+        };
+      }
+      kind = rawComp.kind as TenderPriceComponentKind;
+    }
+
+    let subtypeId: string | undefined;
+    if (rawComp.subtypeId !== undefined && rawComp.subtypeId !== null && rawComp.subtypeId !== '') {
+      if (typeof rawComp.subtypeId !== 'string') {
+        return {
+          ok: false,
+          error: 'Pole "subtypeId" składowej musi być tekstem.',
+          field: `${compField}.subtypeId`,
+        };
+      }
+      const trimmedSub = rawComp.subtypeId.trim();
+      if (trimmedSub.length > TENDER_STRING_LIMITS.componentSubtypeId) {
+        return {
+          ok: false,
+          error: `Identyfikator podrodzaju przekracza limit ${TENDER_STRING_LIMITS.componentSubtypeId} znaków.`,
+          field: `${compField}.subtypeId`,
+        };
+      }
+      if (trimmedSub) {
+        if (validSubtypeIds && !validSubtypeIds.has(trimmedSub)) {
+          return {
+            ok: false,
+            error: `Wybrany podrodzaj projektu "${trimmedSub}" nie istnieje w ustawieniach.`,
+            field: `${compField}.subtypeId`,
+          };
+        }
+        subtypeId = trimmedSub;
+      }
+    }
+
+    // TODO: Pole contractorId zostanie powiązane z bazą kontrahentów po wdrożeniu modułu kontrahentów — do tego czasu ignorujemy je przy zapisie
+    if (rawComp.contractorId !== undefined && rawComp.contractorId !== null && rawComp.contractorId !== '') {
+      if (typeof rawComp.contractorId !== 'string') {
+        return {
+          ok: false,
+          error: 'Pole "contractorId" składowej musi być tekstem.',
+          field: `${compField}.contractorId`,
+        };
+      }
+      if (rawComp.contractorId.trim().length > TENDER_STRING_LIMITS.componentContractorId) {
+        return {
+          ok: false,
+          error: `Identyfikator kontrahenta przekracza limit ${TENDER_STRING_LIMITS.componentContractorId} znaków.`,
+          field: `${compField}.contractorId`,
+        };
+      }
+    }
+
+    const compNotesRes = validateOptionalString(
+      rawComp.notes,
+      `${compField}.notes`,
+      TENDER_STRING_LIMITS.componentNotes
+    );
+    if (!compNotesRes.ok) {
+      return compNotesRes;
+    }
+
+    normalized.push({
+      id: compId,
+      name: compName,
+      amount,
+      ...(subtypeId ? { subtypeId } : {}),
+      kind,
+      ...(compNotesRes.value ? { notes: compNotesRes.value } : {}),
+    });
+  }
+
+  if (bidderPrice === undefined || !Number.isFinite(bidderPrice)) {
+    return {
+      ok: false,
+      error: 'Nasza oferta posiadająca składowe ceny musi mieć podaną łączną cenę.',
+      field: `bidders[${bidderIndex}].price`,
+    };
+  }
+
+  const bidderPriceGrosze = Math.round(bidderPrice * 100);
+  if (Math.abs(sumGrosze - bidderPriceGrosze) > COMPONENT_SUM_TOLERANCE_GROSZE) {
+    return {
+      ok: false,
+      error: 'Suma składowych ceny naszej oferty musi równać się cenie oferty (tolerancja 0,05 zł).',
+      field: fieldBase,
+    };
+  }
+
+  return { ok: true, components: normalized };
+}
+
 function validateBiddersArray(
   rawBidders: unknown,
   companies: Company[],
-  idFactory: () => string
+  idFactory: () => string,
+  validSubtypeIds: Set<string> | null
 ): { ok: true; bidders: Bidder[] } | { ok: false; error: string; field: string } {
   if (!Array.isArray(rawBidders)) {
     return { ok: false, error: 'Lista oferentów (bidders) musi być tablicą.', field: 'bidders' };
@@ -455,6 +716,18 @@ function validateBiddersArray(
       return notesRes;
     }
 
+    const componentsRes = validateComponentsArray(
+      item.components,
+      i,
+      isOurs,
+      price,
+      idFactory,
+      validSubtypeIds
+    );
+    if (!componentsRes.ok) {
+      return componentsRes;
+    }
+
     const bidder: Bidder = {
       id: bidderId,
       name: bidderName,
@@ -463,6 +736,7 @@ function validateBiddersArray(
       ...(companyId ? { companyId } : {}),
       ...(isDisqualified ? { isDisqualified: true } : {}),
       ...(notesRes.value ? { notes: notesRes.value } : {}),
+      ...(componentsRes.components ? { components: componentsRes.components } : {}),
     };
     normalized.push(bidder);
   }
@@ -475,6 +749,7 @@ export interface ValidateTenderWriteOptions {
   existingTender?: Tender;
   companies?: Company[];
   clients?: Client[];
+  projectTypes?: ProjectTypeOption[];
   callerId: string;
   nowIso?: string;
   idFactory?: () => string;
@@ -762,15 +1037,33 @@ export function validateTenderWritePayload(
   }
 
   // bidders
+  let validSubtypeIds: Set<string> | null = null;
+  if (Array.isArray(options.projectTypes)) {
+    validSubtypeIds = new Set<string>();
+    for (const pt of normalizeProjectTypes(options.projectTypes)) {
+      for (const st of pt.subtypes || []) {
+        if (st && st.id) validSubtypeIds.add(st.id);
+      }
+    }
+  }
+
   let bidders: Bidder[];
   if (rawInput.bidders !== undefined) {
-    const biddersRes = validateBiddersArray(rawInput.bidders, companies, idFactory);
+    const biddersRes = validateBiddersArray(rawInput.bidders, companies, idFactory, validSubtypeIds);
     if (!biddersRes.ok) {
       return biddersRes;
     }
     bidders = biddersRes.bidders;
   } else {
-    bidders = options.mode === 'create' ? [] : existing!.bidders.map((b) => ({ ...b }));
+    bidders =
+      options.mode === 'create'
+        ? []
+        : existing!.bidders.map((b) => ({
+            ...b,
+            ...(Array.isArray(b.components)
+              ? { components: b.components.map((c) => ({ ...c })) }
+              : {}),
+          }));
   }
 
   // winnerBidderId
@@ -1029,7 +1322,14 @@ export function filterTenders(tenders: Tender[], query: TenderListQuery): Tender
         tender.name,
         tender.contractingAuthority,
         tender.referenceNumber || '',
-        ...(Array.isArray(tender.bidders) ? tender.bidders.map((b) => b.name) : []),
+        ...(Array.isArray(tender.bidders)
+          ? tender.bidders.flatMap((b) => [
+              b.name,
+              ...(b.isOurs && Array.isArray(b.components)
+                ? b.components.flatMap((c) => [c.name, c.notes || ''])
+                : []),
+            ])
+          : []),
       ];
       const matchesQ = haystacks.some((text) => normalizeTenderSearchText(text).includes(qNorm));
       if (!matchesQ) continue;
@@ -1133,6 +1433,14 @@ export function computeTenderSummary(items: TenderListItem[]): TenderSummary {
   let wonCount = 0;
 
   const groupedByUnitKey = new Map<string, { displayUnit: string; values: number[] }>();
+  const componentGroups = new Map<
+    string,
+    {
+      displayName: string;
+      amounts: number[];
+      byUnit: Map<string, { displayUnit: string; values: number[] }>;
+    }
+  >();
 
   for (const item of items) {
     if (typeof item.scopeQuantity === 'number' && item.scopeQuantity > 0) {
@@ -1155,6 +1463,48 @@ export function computeTenderSummary(items: TenderListItem[]): TenderSummary {
           displayUnit,
           values: [item.winnerPricePerUnit],
         });
+      }
+    }
+
+    const ourBidder = Array.isArray(item.bidders) ? item.bidders.find((b) => b && b.isOurs) : undefined;
+    if (ourBidder && Array.isArray(ourBidder.components) && ourBidder.components.length > 0) {
+      const hasScope = typeof item.scopeQuantity === 'number' && item.scopeQuantity > 0;
+      const unitKey = normalizeScopeUnitKey(item.scopeUnit);
+      const displayUnit =
+        typeof item.scopeUnit === 'string' && item.scopeUnit.trim()
+          ? item.scopeUnit.trim()
+          : 'brak';
+
+      for (const comp of ourBidder.components) {
+        if (!comp || typeof comp.name !== 'string' || typeof comp.amount !== 'number' || !Number.isFinite(comp.amount)) {
+          continue;
+        }
+        const nameKey = normalizeTenderSearchText(comp.name).replace(/\s+/g, ' ');
+        if (!nameKey) continue;
+
+        let compGroup = componentGroups.get(nameKey);
+        if (!compGroup) {
+          compGroup = {
+            displayName: comp.name.trim(),
+            amounts: [],
+            byUnit: new Map(),
+          };
+          componentGroups.set(nameKey, compGroup);
+        }
+        compGroup.amounts.push(roundMoney(comp.amount));
+
+        if (hasScope) {
+          const perUnitVal = roundMoney(comp.amount / (item.scopeQuantity as number));
+          const uGroup = compGroup.byUnit.get(unitKey);
+          if (uGroup) {
+            uGroup.values.push(perUnitVal);
+          } else {
+            compGroup.byUnit.set(unitKey, {
+              displayUnit,
+              values: [perUnitVal],
+            });
+          }
+        }
       }
     }
   }
@@ -1182,6 +1532,38 @@ export function computeTenderSummary(items: TenderListItem[]): TenderSummary {
     winnerPricePerUnit = winnerPricePerUnitByUnit[onlyGroup.displayUnit];
   }
 
+  const componentMedians: TenderComponentMedianStats[] = [];
+  for (const [, group] of componentGroups.entries()) {
+    const sortedAmounts = [...group.amounts].sort((a, b) => a - b);
+    const unitStats: Record<string, TenderComponentUnitStats> = {};
+    for (const [, uGroup] of group.byUnit.entries()) {
+      const sortedVals = [...uGroup.values].sort((a, b) => a - b);
+      unitStats[uGroup.displayUnit] = {
+        unit: uGroup.displayUnit,
+        count: sortedVals.length,
+        min: sortedVals[0],
+        median: calcMedian(sortedVals),
+        max: sortedVals[sortedVals.length - 1],
+      };
+    }
+    const unitStatKeys = Object.keys(unitStats);
+    const primaryUnitStats = unitStatKeys.length === 1 ? unitStats[unitStatKeys[0]] : null;
+
+    componentMedians.push({
+      name: group.displayName,
+      count: sortedAmounts.length,
+      minAmount: sortedAmounts[0],
+      medianAmount: calcMedian(sortedAmounts),
+      maxAmount: sortedAmounts[sortedAmounts.length - 1],
+      unitStats,
+      primaryUnitStats,
+    });
+  }
+  componentMedians.sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    return a.name.localeCompare(b.name, 'pl', { sensitivity: 'base' });
+  });
+
   const wonPercent = totalCount > 0 ? roundMoney((wonCount / totalCount) * 100) : 0;
 
   return {
@@ -1192,6 +1574,7 @@ export function computeTenderSummary(items: TenderListItem[]): TenderSummary {
     commonScopeUnit,
     winnerPricePerUnit,
     winnerPricePerUnitByUnit,
+    componentMedians,
   };
 }
 
@@ -1382,19 +1765,36 @@ export function buildProjectFromTender(
   const defaultVatRate = resolveDefaultVatRate(opts.vatRates);
   const effectiveVatRate = isVatExempt ? 0 : (requestedVatRate ?? defaultVatRate);
 
+  const copiedValueComponents: TenderPriceComponent[] | undefined =
+    Array.isArray(winner.components) && winner.components.length > 0
+      ? winner.components.map((c) => ({
+          id: c.id,
+          name: c.name,
+          amount: roundMoney(c.amount),
+          ...(c.subtypeId ? { subtypeId: c.subtypeId } : {}),
+          kind: c.kind === 'subcontract' ? 'subcontract' : 'own',
+          ...(c.notes ? { notes: c.notes } : {}),
+        }))
+      : undefined;
+
   let projectValue: number | undefined;
   let projectValueGross: number | undefined;
-  if (typeof winner.price === 'number' && Number.isFinite(winner.price)) {
-    const rawPrice = roundMoney(winner.price);
+  const sourceBaseAmount = copiedValueComponents
+    ? roundMoney(copiedValueComponents.reduce((sum, c) => sum + c.amount, 0))
+    : typeof winner.price === 'number' && Number.isFinite(winner.price)
+      ? roundMoney(winner.price)
+      : undefined;
+
+  if (sourceBaseAmount !== undefined) {
     if (isVatExempt) {
-      projectValue = rawPrice;
-      projectValueGross = rawPrice;
+      projectValue = sourceBaseAmount;
+      projectValueGross = sourceBaseAmount;
     } else if (tender.priceBasis === 'net') {
-      projectValue = rawPrice;
-      projectValueGross = calcGrossFromNet(rawPrice, effectiveVatRate);
+      projectValue = sourceBaseAmount;
+      projectValueGross = calcGrossFromNet(sourceBaseAmount, effectiveVatRate);
     } else {
-      projectValueGross = rawPrice;
-      projectValue = calcNetFromGross(rawPrice, effectiveVatRate);
+      projectValueGross = sourceBaseAmount;
+      projectValue = calcNetFromGross(sourceBaseAmount, effectiveVatRate);
     }
   }
 
@@ -1519,6 +1919,10 @@ export function buildProjectFromTender(
     clientName: linkedClient ? linkedClient.name : tender.contractingAuthority,
     sourceTenderId: tender.id,
     ...(copiedDeliverables.length > 0 ? { deliverables: copiedDeliverables } : {}),
+    // TODO: Docelowo składowe z przetargu będą tworzyć odbiory częściowe w module ekonomii projektu
+    ...(copiedValueComponents && copiedValueComponents.length > 0
+      ? { valueComponents: copiedValueComponents }
+      : {}),
     revision: 1,
   };
 

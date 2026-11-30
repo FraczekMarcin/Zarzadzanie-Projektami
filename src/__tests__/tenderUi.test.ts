@@ -168,5 +168,54 @@ describe('Eksport CSV przetargów i ochrona przed wstrzyknięciem formuł', () =
     expect(rowCols[15]).toBe('20000,00');
     expect(rowCols[17]).toBe('82,00');
     expect(rowCols[19]).toBe('Tak');
+    expect(lines[0]).toContain(';Składowe naszej oferty');
+    expect(rowCols[21]).toBe('');
+  });
+
+  it('eksportuje składowe naszej oferty w dedykowanej kolumnie CSV z ochroną przed CSV injection', () => {
+    const items: TenderListItem[] = [
+      {
+        id: 'tnd-comp',
+        name: 'Przetarg ze składowymi',
+        contractingAuthority: 'Gmina Alfa',
+        resolutionDate: '2026-03-01',
+        status: 'resolved',
+        priceBasis: 'net',
+        bidders: [
+          {
+            id: 'b-our',
+            name: 'Nasza',
+            price: 100000,
+            isOurs: true,
+            components: [
+              { id: 'c1', name: '=Mapa', amount: 30000, kind: 'own' },
+              { id: 'c2', name: 'Geologia', amount: 70000, kind: 'subcontract' },
+            ],
+          },
+        ],
+        createdAt: '2026-03-01T10:00:00.000Z',
+        createdBy: 'usr-1',
+        updatedAt: '2026-03-01T10:00:00.000Z',
+        revision: 1,
+        biddersCount: 1,
+        lowestPrice: 100000,
+        winnerPrice: null,
+        ourPrice: 100000,
+        ourRank: 1,
+        authorityBudgetPerUnit: null,
+        winnerPricePerUnit: null,
+        ourPricePerUnit: null,
+        winnerToBudgetPct: null,
+        ourToBudgetPct: null,
+        differenceOurVsWinner: null,
+        wonByUs: false,
+      },
+    ];
+
+    const csv = exportTendersCsv(items, []);
+    const lines = csv.slice(1).split('\r\n');
+    const cols = lines[1].split(';');
+    expect(cols).toHaveLength(22);
+    expect(cols[21]).toBe("'=Mapa: 30000,00 zł (Własne) | Geologia: 70000,00 zł (Podwykonawstwo)");
   });
 });

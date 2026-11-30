@@ -119,9 +119,26 @@ describe('sessionStorage TTL dla oczekującego deep linka (10 minut)', () => {
 
   it('usuwa parametry ?task, ?project oraz ?view=economy/?view=tenders z URL zachowując pozostałe parametry', () => {
     expect(parseDeepLink('?view=tenders')).toEqual({ type: 'view', id: 'tenders' });
+    expect(parseDeepLink('?view=tenders&tender=tnd-123')).toEqual({
+      type: 'view',
+      id: 'tenders',
+      tenderId: 'tnd-123',
+    });
+    expect(parseDeepLink('?view=tenders&tender=%3Cscript%3E')).toEqual({
+      type: 'view',
+      id: 'tenders',
+    });
     expect(parseDeepLink('?view=economy')).toEqual({ type: 'view', id: 'economy' });
+    const storage = createMemoryStorage();
+    savePendingDeepLink({ type: 'view', id: 'tenders', tenderId: 'tnd-999' }, Date.now(), storage);
+    expect(readPendingDeepLink(Date.now(), storage)).toEqual({
+      type: 'view',
+      id: 'tenders',
+      tenderId: 'tnd-999',
+    });
     expect(buildUrlWithoutDeepLinkParams('http://localhost:3000/?task=tsk-1')).toBe('/');
     expect(buildUrlWithoutDeepLinkParams('http://localhost:3000/?view=tenders')).toBe('/');
+    expect(buildUrlWithoutDeepLinkParams('http://localhost:3000/?view=tenders&tender=tnd-1')).toBe('/');
     expect(buildUrlWithoutDeepLinkParams('http://localhost:3000/app?foo=1&task=tsk-1&project=prj-2#sec')).toBe(
       '/app?foo=1#sec'
     );

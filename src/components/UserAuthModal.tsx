@@ -33,6 +33,7 @@ import {
   parseApiErrorResponse,
   useFormSubmit,
 } from '../hooks/useFormSubmit';
+import { canAccessTenders } from '../utils/tenderUi';
 
 interface UserAuthModalProps {
   isOpen: boolean;
@@ -105,6 +106,9 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
   const [isUpdatingWeeklyPref, setIsUpdatingWeeklyPref] = useState(false);
   const [weeklyPrefStatus, setWeeklyPrefStatus] = useState<string | null>(null);
   const [weeklyPrefError, setWeeklyPrefError] = useState<string | null>(null);
+  const [isUpdatingTenderPref, setIsUpdatingTenderPref] = useState(false);
+  const [tenderPrefStatus, setTenderPrefStatus] = useState<string | null>(null);
+  const [tenderPrefError, setTenderPrefError] = useState<string | null>(null);
   const modalRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const deleteModalRef = useRef<HTMLDivElement>(null);
@@ -377,6 +381,43 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
     }
   };
 
+  const handleToggleTenderReminders = async (nextVal: boolean) => {
+    if (!currentUser || !currentUser.id || isUpdatingTenderPref) return;
+    setIsUpdatingTenderPref(true);
+    setTenderPrefError(null);
+    setTenderPrefStatus(null);
+    try {
+      const res = await fetch('/api/auth/preferences', {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tenderReminders: nextVal }),
+      });
+      if (!res.ok) {
+        const parsed = await parseApiErrorResponse(
+          res,
+          'Nie udało się zapisać preferencji przypomnień o przetargach.'
+        );
+        setTenderPrefError(parsed.error);
+        return;
+      }
+      const json = await res.json().catch(() => ({}));
+      onUserUpdated?.({
+        tenderReminders:
+          typeof json.user?.tenderReminders === 'boolean' ? json.user.tenderReminders : nextVal,
+      });
+      setTenderPrefStatus(
+        nextVal
+          ? 'Włączono przypomnienia e-mail o terminach przetargów.'
+          : 'Wyłączono przypomnienia e-mail o terminach przetargów.'
+      );
+    } catch {
+      setTenderPrefError('Błąd połączenia z serwerem podczas zapisu preferencji.');
+    } finally {
+      setIsUpdatingTenderPref(false);
+    }
+  };
+
   const getRoleBadge = (role: UserRole) => {
     switch (role) {
       case 'admin':
@@ -642,6 +683,41 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                     {weeklyPrefStatus && (
                       <p role="status" className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
                         {weeklyPrefStatus}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {canAccessTenders(currentUser) && (
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                    <div className="flex items-start justify-between gap-3">
+                      <label className="flex items-start gap-2.5 cursor-pointer select-none flex-1">
+                        <input
+                          id={`${baseId}-tender-reminders`}
+                          type="checkbox"
+                          checked={currentUser.tenderReminders !== false}
+                          disabled={isUpdatingTenderPref}
+                          onChange={(e) => handleToggleTenderReminders(e.target.checked)}
+                          className="mt-0.5 rounded border-slate-300 dark:border-slate-600 text-sky-700 focus:ring-sky-600"
+                        />
+                        <span>
+                          <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
+                            <span>Przypomnienia e-mail o terminach przetargów</span>
+                          </span>
+                          <span className="block text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                            Otrzymuj zbiorcze powiadomienia o nadchodzących terminach składania ofert przetargowych na adres {currentUser.email}.
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+                    {tenderPrefError && (
+                      <p role="alert" className="text-[11px] text-rose-700 dark:text-rose-400 font-medium">
+                        {tenderPrefError}
+                      </p>
+                    )}
+                    {tenderPrefStatus && (
+                      <p role="status" className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
+                        {tenderPrefStatus}
                       </p>
                     )}
                   </div>

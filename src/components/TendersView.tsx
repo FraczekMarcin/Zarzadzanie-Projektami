@@ -14,6 +14,10 @@ import { getProjectDisplayName } from '../utils/projectMeta';
 import { ProjectNameLabel } from './ProjectNameLabel';
 import { ClientCombobox } from './ClientCombobox';
 import { getTodayIso } from '../utils/today';
+import { useAppTimezone, useVariables } from '../hooks/useVariables';
+import { useDeadlineBlinkPreference, usePrefersReducedMotion } from '../hooks/useDeadlines';
+import { evaluateProjectDeadline } from '../utils/deadlines';
+import type { TenderUpcomingItem, TenderUpcomingSummary } from '../utils/tenderReminders';
 import {
   buildTenderQueryParams,
   canEditTender,
@@ -81,6 +85,9 @@ interface TendersViewProps {
     type?: NotificationToast['type'],
     action?: NotificationToast['action']
   ) => void;
+  pendingDetailTenderId?: string | null;
+  onConsumePendingDetailTender?: () => void;
+  onTendersChanged?: () => void;
 }
 
 const EMPTY_SUMMARY: TenderSummary = {
@@ -91,6 +98,7 @@ const EMPTY_SUMMARY: TenderSummary = {
   commonScopeUnit: null,
   winnerPricePerUnit: null,
   winnerPricePerUnitByUnit: {},
+  componentMedians: [],
 };
 
 export const TendersView: React.FC<TendersViewProps> = ({
@@ -102,6 +110,9 @@ export const TendersView: React.FC<TendersViewProps> = ({
   onProjectCreated,
   onOpenProject,
   onNotify,
+  pendingDetailTenderId,
+  onConsumePendingDetailTender,
+  onTendersChanged,
 }) => {
   const uid = useId();
 
@@ -128,6 +139,12 @@ export const TendersView: React.FC<TendersViewProps> = ({
     editingTender: TenderDetail | null;
   }>({ isOpen: false, editingTender: null });
   const [copyTargetTender, setCopyTargetTender] = useState<TenderDetail | null>(null);
+  const { projectDeadline } = useVariables();
+  const appTimezone = useAppTimezone();
+  const [userBlinkEnabled] = useDeadlineBlinkPreference();
+  const reducedMotion = usePrefersReducedMotion();
+
+  const [upcoming30d, setUpcoming30d] = useState<TenderUpcomingItem[]>([]);
   const [createdProjectBanner, setCreatedProjectBanner] = useState<Project | null>(null);
 
   const fetchSeqRef = useRef(0);
@@ -173,12 +190,27 @@ export const TendersView: React.FC<TendersViewProps> = ({
     }
   }, [filters, sortKey, sortOrder, page, pageSize]);
 
+  const loadUpcoming = useCallback(async () => {
+    try {
+      const res = await fetch('/api/tenders/upcoming', { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => null)) as Partial<TenderUpcomingSummary> | null;
+      if (data && Array.isArray(data.upcoming30d)) {
+        setUpcoming30d(data.upcoming30d);
+      }
+    } catch {}
+  }, []);
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       loadTenders();
     }, 120);
     return () => window.clearTimeout(timer);
   }, [loadTenders]);
+
+  useEffect(() => {
+    loadUpcoming();
+  }, [loadUpcoming]);
 
   const handleFilterChange = <K extends keyof TenderFilterState>(
     key: K,
@@ -234,7 +266,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
     );
   };
 
-  const handleOpenTenderDetail = async (tenderId: string) => {
+  const handleOpenTenderDetail = useCallback(async (tenderId: string) => {
     setIsDetailLoading(true);
     try {
       const res = await fetch(`/api/tenders/${tenderId}`, { credentials: 'same-origin' });
@@ -249,7 +281,13 @@ export const TendersView: React.FC<TendersViewProps> = ({
     } finally {
       setIsDetailLoading(false);
     }
-  };
+  }, [onNotify]);
+
+  useEffect(() => {
+    if (!pendingDetailTenderId) return;
+    handleOpenTenderDetail(pendingDetailTenderId);
+    onConsumePendingDetailTender?.();
+  }, [pendingDetailTenderId, handleOpenTenderDetail, onConsumePendingDetailTender]);
 
   const handleDeleteTender = async (tenderId: string) => {
     const res = await fetch(`/api/tenders/${tenderId}`, {
@@ -265,6 +303,8 @@ export const TendersView: React.FC<TendersViewProps> = ({
     setDetailTender(null);
     onNotify?.('Przetarg został usunięty.', 'success');
     loadTenders();
+    loadUpcoming();
+    onTendersChanged?.();
   };
 
   const handleTenderSaved = (saved: TenderDetail, isCreate: boolean) => {
@@ -278,6 +318,8 @@ export const TendersView: React.FC<TendersViewProps> = ({
       'success'
     );
     loadTenders();
+    loadUpcoming();
+    onTendersChanged?.();
   };
 
   const handleProjectCreatedFromModal = (result: {
@@ -304,6 +346,8 @@ export const TendersView: React.FC<TendersViewProps> = ({
       }
     );
     loadTenders();
+    loadUpcoming();
+    onTendersChanged?.();
   };
 
   const handleExportCsv = async () => {
@@ -506,6 +550,127 @@ export const TendersView: React.FC<TendersViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Karta: Nadchodzące terminy składania ofert (do 30 dni, maks. 5) */}
+      {upcoming30d.length > 0 && (
+        <section
+          aria-label="Nadchodzące terminy przetargów"
+          data-testid="tenders-upcoming-card"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 p-4 space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+              <span>Nadchodzące terminy</span>
+            </h2>
+            <span className="text-[11px] text-slate-600 dark:text-slate-400">
+              Najbliższe 30 dni (ogłoszone postępowania)
+            </span>
+          </div>
+
+          <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
+            {upcoming30d.map((item) => {
+              const dl = evaluateProjectDeadline(item.submissionDeadline, projectDeadline, {
+                timezone: appTimezone,
+                userBlinkEnabled,
+                reducedMotion,
+              });
+              const rowClass = dl.shouldBlink
+                ? 'deadline-critical-blink bg-rose-50/70 dark:bg-rose-950/30 border-l-4 border-l-rose-600'
+                : dl.showStaticCritical
+                  ? 'bg-rose-50/70 dark:bg-rose-950/30 border-l-4 border-l-rose-600'
+                  : dl.isRed
+                    ? 'bg-rose-50/35 dark:bg-rose-950/15'
+                    : 'bg-white dark:bg-slate-900';
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleOpenTenderDetail(item.id)}
+                  className={`w-full text-left px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors text-xs ${rowClass}`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-sky-800 dark:text-sky-300 truncate">
+                      {item.name}
+                    </div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
+                      {item.contractingAuthority}
+                      {item.referenceNumber ? ` · ${item.referenceNumber}` : ''}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 font-mono tabular-nums whitespace-nowrap">
+                    {dl.isRed && (
+                      <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
+                    )}
+                    <span
+                      className={
+                        dl.isRed
+                          ? 'font-bold text-rose-700 dark:text-rose-300'
+                          : 'font-semibold text-slate-800 dark:text-slate-200'
+                      }
+                    >
+                      {item.submissionDeadline}
+                    </span>
+                    {dl.text && (
+                      <span
+                        className={
+                          dl.isRed
+                            ? 'text-[11px] font-semibold text-rose-700 dark:text-rose-300'
+                            : 'text-[11px] text-slate-600 dark:text-slate-400'
+                        }
+                      >
+                        ({dl.text})
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Mediana składowych naszej oferty */}
+      {summary.componentMedians && summary.componentMedians.length > 0 && (
+        <section
+          aria-label="Mediana składowych naszej oferty"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 p-4 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+              Mediana składowych naszej oferty
+            </h2>
+            <span className="text-[11px] text-slate-600 dark:text-slate-400">
+              Statystyki wg nazwy pozycji
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+            {summary.componentMedians.slice(0, 9).map((compStat) => (
+              <div
+                key={compStat.name}
+                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 px-3 py-2 space-y-0.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-white truncate">
+                    {compStat.name}
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-600 dark:text-slate-400 shrink-0">
+                    n={compStat.count}
+                  </span>
+                </div>
+                <div className="font-mono tabular-nums font-bold text-sky-800 dark:text-sky-300">
+                  {formatTenderPln(compStat.medianAmount)}
+                </div>
+                {compStat.primaryUnitStats && (
+                  <div className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                    Na jedn.: {formatTenderPricePerUnit(compStat.primaryUnitStats.median, compStat.primaryUnitStats.unit)} (n={compStat.primaryUnitStats.count})
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Pasek filtrów */}
       <section

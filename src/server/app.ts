@@ -33,6 +33,8 @@ import { createReminderService } from './reminders.js';
 import { registerReminderRoutes } from './routes/reminders.js';
 import { createWeeklySummaryService } from './weeklySummary.js';
 import { registerWeeklySummaryRoutes } from './routes/weeklySummary.js';
+import { createTenderReminderService } from './tenderReminders.js';
+import { registerTenderReminderRoutes } from './routes/tenderReminders.js';
 import {
   reconcileLeafTasksConsistency,
   recomputeAllProjectsProgress,
@@ -121,16 +123,31 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     mailer,
     disableTimers: true, // Wspólny timer 10-minutowy z harmonogramem przypomnień
   });
+  const tenderReminderService = createTenderReminderService({
+    stateStore,
+    settingsService,
+    mailer,
+  });
+  const runWeeklySummaryOnTick = !options.weeklySummaryDisableTimers;
+  const runTenderRemindersOnTick = !(
+    options.tenderRemindersDisableTimers ?? options.remindersDisableTimers
+  );
   const reminderService = createReminderService({
     stateStore,
     settingsService,
     mailer,
     disableTimers: options.remindersDisableTimers,
-    onTick: options.weeklySummaryDisableTimers
-      ? undefined
-      : async () => {
-          await weeklySummaryService.tick();
-        },
+    onTick:
+      runWeeklySummaryOnTick || runTenderRemindersOnTick
+        ? async () => {
+            if (runWeeklySummaryOnTick) {
+              await weeklySummaryService.tick();
+            }
+            if (runTenderRemindersOnTick) {
+              await tenderReminderService.tick();
+            }
+          }
+        : undefined,
   });
 
   let closeStatic: (() => Promise<void>) | null = null;
@@ -141,6 +158,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     if (closed) return;
     closed = true;
 
+    tenderReminderService.stop();
     weeklySummaryService.stop();
     reminderService.stop();
     trustedDevicesService.stop();
@@ -194,7 +212,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     });
     registerTaskRoutes(app, { stateStore, sessionStore, settingsService });
     registerProjectRoutes(app, { stateStore, sessionStore, settingsService });
-    registerTenderRoutes(app, { stateStore, sessionStore, security });
+    registerTenderRoutes(app, { stateStore, sessionStore, security, settingsService });
     registerTemplateRoutes(app, { stateStore, sessionStore });
     registerCompanyRoutes(app, { stateStore, sessionStore });
     registerClientRoutes(app, { stateStore, sessionStore });
@@ -218,6 +236,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
       settingsService,
       mailer,
       weeklySummaryService,
+    });
+    registerTenderReminderRoutes(app, {
+      sessionStore,
+      security,
+      settingsService,
+      mailer,
+      tenderReminderService,
     });
     eventsHandle = registerEventRoutes(app, { stateStore, sessionStore });
     registerPermissionRoutes(app, {

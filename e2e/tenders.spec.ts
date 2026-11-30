@@ -328,4 +328,60 @@ test.describe.serial('Moduł Przetargi — interfejs E2E', () => {
     await expect(page.getByRole('button', { name: 'Wyloguj się z systemu' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Przetargi', exact: true })).toHaveCount(0);
   });
+
+  test('4) składowe oferty z Uzupełnij resztę, karta Nadchodzące terminy i licznik 7d w menu Przetargi', async ({ page }) => {
+    await loginThroughUi(page, baseUrl, ADMIN_EMAIL, ADMIN_PASS);
+
+    const nav = page.getByRole('navigation', { name: 'Główna nawigacja' });
+    // Bez nadchodzących przetargów brak licznika (przycisk nadal nazywa się dokładnie "Przetargi")
+    await expect(page.getByTestId('tenders-nav-badge')).toHaveCount(0);
+    await nav.getByRole('button', { name: 'Przetargi', exact: true }).click();
+
+    await page.getByRole('button', { name: 'Dodaj przetarg' }).click();
+    const dlg = page.getByRole('dialog', { name: 'Nowy przetarg' });
+    await expect(dlg).toBeVisible();
+
+    const tomorrow = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    await dlg.getByLabel(/Nazwa przetargu/i).fill('Przetarg ze składowymi E2E');
+    await dlg.getByRole('combobox', { name: /Zamawiający/i }).fill('Zarząd Dróg Wojewódzkich');
+    await dlg.getByRole('option', { name: /Zarząd Dróg Wojewódzkich/i }).click();
+    await dlg.getByLabel(/Status postępowania/i).selectOption('announced');
+    await dlg.getByLabel(/Termin składania ofert/i).fill(tomorrow);
+    await dlg.getByLabel(/Data rozstrzygnięcia/i).fill(tomorrow);
+
+    await dlg.getByRole('button', { name: 'Dodaj oferenta' }).click();
+    await dlg.getByPlaceholder('Nazwa wykonawcy').nth(0).fill('Alfa Pracownia Sp. z o.o.');
+    await dlg.getByPlaceholder('np. 215 000,00').nth(0).fill('100000');
+    await dlg.getByLabel('To nasza oferta').nth(0).check();
+
+    // Dodaj składową "Mapa" na 40 000 zł, a resztę uzupełnij przyciskiem "Uzupełnij resztę"
+    await dlg.getByRole('button', { name: 'Dodaj składową' }).click();
+    await dlg.getByPlaceholder('np. Mapa, Geologia, Projekt').fill('Mapa');
+    await dlg.getByPlaceholder('0,00').fill('40000');
+    await dlg.getByRole('button', { name: 'Uzupełnij resztę' }).click();
+
+    await expect(dlg.getByPlaceholder('np. Mapa, Geologia, Projekt').nth(1)).toHaveValue('Pozostała część (własne)');
+    await expect(dlg.getByText('Zgodne z ceną oferty')).toBeVisible();
+
+    const createRes = page.waitForResponse(
+      (res) => res.url().includes('/api/tenders') && res.request().method() === 'POST'
+    );
+    await dlg.getByRole('button', { name: 'Zapisz' }).click();
+    expect((await createRes).status()).toBe(201);
+    await expect(dlg).toHaveCount(0);
+
+    // Karta "Nadchodzące terminy" oraz licznik w menu
+    const upcomingCard = page.getByTestId('tenders-upcoming-card');
+    await expect(upcomingCard).toBeVisible();
+    await expect(upcomingCard).toContainText('Przetarg ze składowymi E2E');
+    await expect(page.getByTestId('tenders-nav-badge')).toHaveText('1');
+
+    // Kliknięcie w karcie otwiera szczegóły ze składowymi i procentem ceny
+    await upcomingCard.getByRole('button', { name: /Przetarg ze składowymi E2E/i }).click();
+    const detail = page.getByRole('dialog', { name: 'Przetarg ze składowymi E2E' });
+    await expect(detail).toBeVisible();
+    await expect(detail.getByText('Składowe ceny naszej oferty (2)')).toBeVisible();
+    await expect(detail.getByText('40,00%')).toBeVisible();
+    await expect(detail.getByText('60,00%')).toBeVisible();
+  });
 });

@@ -1,17 +1,27 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { Client, Company, TenderPriceBasis, TenderStatus, User } from '../types';
+import type {
+  Client,
+  Company,
+  TenderPriceBasis,
+  TenderPriceComponentKind,
+  TenderStatus,
+  User,
+} from '../types';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { useFocusTrap } from '../utils/useFocusTrap';
+import { useVariables } from '../hooks/useVariables';
 import { parseApiErrorResponse, useFormSubmit } from '../hooks/useFormSubmit';
 import { DiscardChangesModal } from './DiscardChangesModal';
 import { FormError } from './FormError';
 import { ClientCombobox } from './ClientCombobox';
 import {
+  formatMoney,
   formatQuantity,
   MONEY_PRECISION_ERROR,
   parseMoney,
   parseQuantity,
   QUANTITY_PRECISION_ERROR,
+  roundMoney,
 } from '../utils/money';
 import { getTodayIso } from '../utils/today';
 import {
@@ -26,6 +36,15 @@ import {
 } from '../utils/tenderUi';
 import { Plus, RefreshCw, Trash2, Trophy, X } from 'lucide-react';
 
+interface ComponentFormRow {
+  id: string;
+  name: string;
+  amountText: string;
+  subtypeId: string;
+  kind: TenderPriceComponentKind;
+  notes: string;
+}
+
 interface BidderFormRow {
   id: string;
   name: string;
@@ -34,6 +53,7 @@ interface BidderFormRow {
   companyId: string;
   isDisqualified: boolean;
   notes: string;
+  components: ComponentFormRow[];
 }
 
 interface TenderFormState {
@@ -130,6 +150,16 @@ function createInitialFormState(tender: TenderDetail | null): TenderFormState {
       companyId: b.companyId || '',
       isDisqualified: Boolean(b.isDisqualified),
       notes: b.notes || '',
+      components: b.isOurs && Array.isArray(b.components)
+        ? b.components.map((c) => ({
+            id: c.id || createBidderRowId(),
+            name: c.name || '',
+            amountText: toInputDecimal(c.amount),
+            subtypeId: c.subtypeId || '',
+            kind: c.kind === 'subcontract' ? 'subcontract' : 'own',
+            notes: c.notes || '',
+          }))
+        : [],
     })),
   };
 }
@@ -150,6 +180,7 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
   const uid = useId();
   const unitListId = `${uid}-units`;
 
+  const { projectTypes } = useVariables();
   const [form, setForm] = useState<TenderFormState>(() => createInitialFormState(initialTender));
   const [baselineSnapshot, setBaselineSnapshot] = useState<string>('');
   const [tenderRevision, setTenderRevision] = useState<number>(initialTender?.revision || 1);
@@ -250,6 +281,7 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
           companyId: '',
           isDisqualified: false,
           notes: '',
+          components: [],
         },
       ],
     }));
@@ -270,7 +302,7 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
       let finalBidders = nextBidders;
       if (changed?.isOurs) {
         finalBidders = nextBidders.map((b) =>
-          b.id === bidderId ? b : { ...b, isOurs: false, companyId: '' }
+          b.id === bidderId ? b : { ...b, isOurs: false, companyId: '', components: [] }
         );
       }
       const nextWinner =
@@ -281,6 +313,71 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
         winnerBidderId: nextWinner,
       };
     });
+  };
+
+  const handleAddComponent = (bidderId: string) => {
+    setForm((prev) => ({
+      ...prev,
+      bidders: prev.bidders.map((b) => {
+        if (b.id !== bidderId || b.components.length >= 30) return b;
+        return {
+          ...b,
+          components: [
+            ...b.components,
+            {
+              id: createBidderRowId(),
+              name: '',
+              amountText: '',
+              subtypeId: '',
+              kind: 'own',
+              notes: '',
+            },
+          ],
+        };
+      }),
+    }));
+  };
+
+  const handleFillRemainderComponent = (bidderId: string, diff: number) => {
+    if (!Number.isFinite(diff) || diff <= 0) return;
+    setForm((prev) => ({
+      ...prev,
+      bidders: prev.bidders.map((b) => {
+        if (b.id !== bidderId || b.components.length >= 30) return b;
+        return {
+          ...b,
+          components: [
+            ...b.components,
+            {
+              id: createBidderRowId(),
+              name: 'Pozostała część (własne)',
+              amountText: toInputDecimal(roundMoney(diff)),
+              subtypeId: '',
+              kind: 'own',
+              notes: '',
+            },
+          ],
+        };
+      }),
+    }));
+  };
+
+  const handleRemoveComponent = (bidderId: string, compId: string) => {
+    updateBidderRow(bidderId, (b) => ({
+      ...b,
+      components: b.components.filter((c) => c.id !== compId),
+    }));
+  };
+
+  const updateComponentRow = (
+    bidderId: string,
+    compId: string,
+    updater: (row: ComponentFormRow) => ComponentFormRow
+  ) => {
+    updateBidderRow(bidderId, (b) => ({
+      ...b,
+      components: b.components.map((c) => (c.id === compId ? updater(c) : c)),
+    }));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -341,6 +438,14 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
       companyId?: string;
       isDisqualified?: boolean;
       notes?: string;
+      components?: Array<{
+        id: string;
+        name: string;
+        amount: number;
+        subtypeId?: string;
+        kind: TenderPriceComponentKind;
+        notes?: string;
+      }>;
     }> = [];
 
     for (let i = 0; i < form.bidders.length; i++) {
@@ -362,6 +467,70 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
         }
       }
 
+      const validatedComponents: Array<{
+        id: string;
+        name: string;
+        amount: number;
+        subtypeId?: string;
+        kind: TenderPriceComponentKind;
+        notes?: string;
+      }> = [];
+
+      if (row.isOurs && row.components.length > 0) {
+        if (row.components.length > 30) {
+          errors[`bidder_components_${row.id}`] =
+            'Oferta może zawierać maksymalnie 30 składowych ceny.';
+        }
+
+        let compSumGrosze = 0;
+        let hasInvalidCompAmount = false;
+
+        for (let j = 0; j < row.components.length; j++) {
+          const comp = row.components[j];
+          const compName = comp.name.trim();
+          if (!compName) {
+            errors[`comp_name_${comp.id}`] = `Podaj nazwę składowej nr ${j + 1}.`;
+          } else if (compName.length > 100) {
+            errors[`comp_name_${comp.id}`] = 'Nazwa składowej może mieć maksymalnie 100 znaków.';
+          }
+
+          const parsedCompAmount = comp.amountText.trim()
+            ? parseMoney(comp.amountText)
+            : null;
+          if (parsedCompAmount === null || parsedCompAmount > 999_999_999.99) {
+            errors[`comp_amount_${comp.id}`] = MONEY_PRECISION_ERROR;
+            hasInvalidCompAmount = true;
+          } else {
+            compSumGrosze += Math.round(parsedCompAmount * 100);
+          }
+
+          const compNotes = comp.notes.trim();
+          if (compNotes.length > 500) {
+            errors[`comp_notes_${comp.id}`] = 'Notatka składowej może mieć maksymalnie 500 znaków.';
+          }
+
+          validatedComponents.push({
+            id: comp.id,
+            name: compName,
+            amount: parsedCompAmount ?? 0,
+            ...(comp.subtypeId ? { subtypeId: comp.subtypeId } : {}),
+            kind: comp.kind === 'subcontract' ? 'subcontract' : 'own',
+            ...(compNotes ? { notes: compNotes } : {}),
+          });
+        }
+
+        if (price === undefined) {
+          errors[`bidder_components_${row.id}`] =
+            'Podaj cenę naszej oferty przed zdefiniowaniem jej składowych.';
+        } else if (!hasInvalidCompAmount) {
+          const bidderGrosze = Math.round(price * 100);
+          if (Math.abs(compSumGrosze - bidderGrosze) > 5) {
+            errors[`bidder_components_${row.id}`] =
+              'Suma składowych musi równać się cenie oferty (dopuszczalna tolerancja 0,05 zł).';
+          }
+        }
+      }
+
       validatedBidders.push({
         id: row.id,
         name: bName,
@@ -370,6 +539,9 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
         ...(row.isOurs && row.companyId ? { companyId: row.companyId } : {}),
         ...(row.isDisqualified ? { isDisqualified: true } : {}),
         ...(row.notes.trim() ? { notes: row.notes.trim() } : {}),
+        ...(row.isOurs && validatedComponents.length > 0
+          ? { components: validatedComponents }
+          : {}),
       });
     }
 
@@ -920,6 +1092,7 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
                                   ...r,
                                   isOurs: checked,
                                   companyId: checked ? r.companyId : '',
+                                  components: checked ? r.components : [],
                                 }));
                               }}
                               className="rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500"
@@ -1021,6 +1194,258 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
                           </span>
                         </div>
                       </div>
+
+                      {row.isOurs && (() => {
+                        const componentsSum = roundMoney(
+                          row.components.reduce((acc, c) => {
+                            const val = c.amountText.trim() ? parseMoney(c.amountText) : null;
+                            return acc + (val !== null ? val : 0);
+                          }, 0)
+                        );
+                        const diff =
+                          parsedPrice !== null ? roundMoney(parsedPrice - componentsSum) : null;
+                        const diffMatches =
+                          diff !== null &&
+                          Math.abs(Math.round(componentsSum * 100) - Math.round(parsedPrice! * 100)) <= 5;
+                        const canFillRemainder =
+                          diff !== null && diff > 0.004 && row.components.length < 30;
+
+                        return (
+                          <div className="mt-2 pt-2.5 border-t border-sky-200/80 dark:border-sky-800/60 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <h4 className="text-[11px] font-bold text-slate-900 dark:text-white">
+                                  Składowe ceny naszej oferty ({row.components.length}/30)
+                                </h4>
+                                <p className="text-[10px] text-slate-600 dark:text-slate-400">
+                                  Podział na branże / pozycje w podstawie {TENDER_PRICE_BASIS_LABELS[form.priceBasis].toLowerCase()}. Suma musi być równa cenie oferty (±0,05 zł).
+                                </p>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={!canFillRemainder}
+                                  onClick={() => {
+                                    if (diff !== null) {
+                                      handleFillRemainderComponent(row.id, diff);
+                                    }
+                                  }}
+                                  className="px-2.5 py-1 rounded border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 text-sky-800 dark:text-sky-200 hover:bg-sky-50 dark:hover:bg-sky-950/60 disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold transition-colors"
+                                >
+                                  Uzupełnij resztę
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={row.components.length >= 30}
+                                  onClick={() => handleAddComponent(row.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-700 hover:bg-sky-800 disabled:opacity-40 disabled:cursor-not-allowed text-white text-[11px] font-semibold transition-colors"
+                                >
+                                  <Plus className="w-3 h-3" aria-hidden="true" />
+                                  <span>Dodaj składową</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {row.components.length > 0 && (
+                              <>
+                                <div className="space-y-1.5">
+                                  {row.components.map((comp, cIdx) => (
+                                    <div
+                                      key={comp.id}
+                                      className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/80 p-2 space-y-1.5"
+                                    >
+                                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-start">
+                                        <div className="sm:col-span-3">
+                                          <label
+                                            htmlFor={`${uid}-cname-${comp.id}`}
+                                            className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5"
+                                          >
+                                            Składowa #{cIdx + 1} *
+                                          </label>
+                                          <input
+                                            id={`${uid}-cname-${comp.id}`}
+                                            type="text"
+                                            maxLength={100}
+                                            value={comp.name}
+                                            onChange={(e) =>
+                                              updateComponentRow(row.id, comp.id, (c) => ({
+                                                ...c,
+                                                name: e.target.value,
+                                              }))
+                                            }
+                                            placeholder="np. Mapa, Geologia, Projekt"
+                                            className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2 py-1 text-[11px]"
+                                          />
+                                          {fieldErrors[`comp_name_${comp.id}`] && (
+                                            <p className="mt-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+                                              {fieldErrors[`comp_name_${comp.id}`]}
+                                            </p>
+                                          )}
+                                        </div>
+
+                                        <div className="sm:col-span-2">
+                                          <label
+                                            htmlFor={`${uid}-camount-${comp.id}`}
+                                            className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5"
+                                          >
+                                            Kwota (zł) *
+                                          </label>
+                                          <input
+                                            id={`${uid}-camount-${comp.id}`}
+                                            type="text"
+                                            inputMode="decimal"
+                                            value={comp.amountText}
+                                            onChange={(e) =>
+                                              updateComponentRow(row.id, comp.id, (c) => ({
+                                                ...c,
+                                                amountText: e.target.value,
+                                              }))
+                                            }
+                                            placeholder="0,00"
+                                            className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2 py-1 text-[11px] font-mono tabular-nums"
+                                          />
+                                          {fieldErrors[`comp_amount_${comp.id}`] && (
+                                            <p className="mt-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+                                              {fieldErrors[`comp_amount_${comp.id}`]}
+                                            </p>
+                                          )}
+                                        </div>
+
+                                        <div className="sm:col-span-2">
+                                          <label
+                                            htmlFor={`${uid}-ckind-${comp.id}`}
+                                            className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5"
+                                          >
+                                            Wykonanie
+                                          </label>
+                                          <select
+                                            id={`${uid}-ckind-${comp.id}`}
+                                            value={comp.kind}
+                                            onChange={(e) =>
+                                              updateComponentRow(row.id, comp.id, (c) => ({
+                                                ...c,
+                                                kind: e.target.value === 'subcontract' ? 'subcontract' : 'own',
+                                              }))
+                                            }
+                                            className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2 py-1 text-[11px]"
+                                          >
+                                            <option value="own">Własne</option>
+                                            <option value="subcontract">Podwykonawstwo</option>
+                                          </select>
+                                        </div>
+
+                                        <div className="sm:col-span-3">
+                                          <label
+                                            htmlFor={`${uid}-csubtype-${comp.id}`}
+                                            className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5"
+                                          >
+                                            Podrodzaj projektu
+                                          </label>
+                                          <select
+                                            id={`${uid}-csubtype-${comp.id}`}
+                                            value={comp.subtypeId}
+                                            onChange={(e) =>
+                                              updateComponentRow(row.id, comp.id, (c) => ({
+                                                ...c,
+                                                subtypeId: e.target.value,
+                                              }))
+                                            }
+                                            className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2 py-1 text-[11px]"
+                                          >
+                                            <option value="">— Brak / ogólny —</option>
+                                            {(projectTypes || []).map((pt) => {
+                                              const matchingSubs = (pt.subtypes || []).filter(
+                                                (st) => st.isActive || st.id === comp.subtypeId
+                                              );
+                                              if (matchingSubs.length === 0) return null;
+                                              return (
+                                                <optgroup key={pt.id} label={pt.label}>
+                                                  {matchingSubs.map((st) => (
+                                                    <option key={st.id} value={st.id}>
+                                                      {st.label}
+                                                      {!st.isActive ? ' (nieaktywny)' : ''}
+                                                    </option>
+                                                  ))}
+                                                </optgroup>
+                                              );
+                                            })}
+                                          </select>
+                                        </div>
+
+                                        <div className="sm:col-span-2 flex items-end justify-end sm:pt-4">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleRemoveComponent(row.id, comp.id)}
+                                            aria-label={`Usuń składową ${cIdx + 1}`}
+                                            className="p-1 rounded text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                          </button>
+                                        </div>
+                                      </div>
+
+                                      <div>
+                                        <input
+                                          id={`${uid}-cnotes-${comp.id}`}
+                                          type="text"
+                                          maxLength={500}
+                                          value={comp.notes}
+                                          aria-label={`Notatki do składowej ${cIdx + 1}`}
+                                          onChange={(e) =>
+                                            updateComponentRow(row.id, comp.id, (c) => ({
+                                              ...c,
+                                              notes: e.target.value,
+                                            }))
+                                          }
+                                          placeholder="Opcjonalne uwagi do składowej..."
+                                          className="w-full rounded border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-950/60 text-slate-800 dark:text-slate-200 px-2 py-1 text-[10px]"
+                                        />
+                                        {fieldErrors[`comp_notes_${comp.id}`] && (
+                                          <p className="mt-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+                                            {fieldErrors[`comp_notes_${comp.id}`]}
+                                          </p>
+                                        )}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums px-2 py-1.5 rounded bg-white/80 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800">
+                                  <span>
+                                    Suma składowych:{' '}
+                                    <strong className="text-slate-900 dark:text-white">
+                                      {formatMoney(componentsSum)} zł
+                                    </strong>
+                                  </span>
+                                  <span>
+                                    {diff === null ? (
+                                      <span className="text-amber-700 dark:text-amber-300">
+                                        Podaj cenę oferty, aby zweryfikować sumę
+                                      </span>
+                                    ) : diffMatches ? (
+                                      <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                                        Zgodne z ceną oferty (różnica: {formatMoney(diff)} zł)
+                                      </span>
+                                    ) : (
+                                      <span className="text-rose-700 dark:text-rose-400 font-semibold">
+                                        Różnica względem ceny oferty: {diff > 0 ? '+' : ''}
+                                        {formatMoney(diff)} zł
+                                      </span>
+                                    )}
+                                  </span>
+                                </div>
+                              </>
+                            )}
+
+                            {fieldErrors[`bidder_components_${row.id}`] && (
+                              <p className="text-[11px] text-rose-700 dark:text-rose-300 font-medium">
+                                {fieldErrors[`bidder_components_${row.id}`]}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}

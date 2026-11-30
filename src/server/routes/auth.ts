@@ -824,7 +824,7 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
         return res.status(400).json({ error: 'Nieprawidłowy format danych preferencji.' });
       }
 
-      const ALLOWED_PREFERENCE_KEYS = new Set(['emailReminders', 'weeklySummary']);
+      const ALLOWED_PREFERENCE_KEYS = new Set(['emailReminders', 'weeklySummary', 'tenderReminders']);
       const keys = Object.keys(body);
       const unknownKeys = keys.filter((key) => !ALLOWED_PREFERENCE_KEYS.has(key));
       if (keys.length === 0 || unknownKeys.length > 0) {
@@ -846,6 +846,11 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
           error: 'Pole weeklySummary musi być wartością logiczną (true lub false).',
         });
       }
+      if (body.tenderReminders !== undefined && typeof body.tenderReminders !== 'boolean') {
+        return res.status(400).json({
+          error: 'Pole tenderReminders musi być wartością logiczną (true lub false).',
+        });
+      }
 
       const users = stateStore.getUsers() || [];
       const targetUser = users.find((u) => u && u.id === caller.id);
@@ -858,6 +863,9 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
       }
       if (typeof body.weeklySummary === 'boolean') {
         targetUser.weeklySummary = body.weeklySummary;
+      }
+      if (typeof body.tenderReminders === 'boolean') {
+        targetUser.tenderReminders = body.tenderReminders;
       }
       const appState = stateStore.ensureStateStructure();
       appState.users = users;

@@ -269,10 +269,35 @@ export const TenderCopyToProjectModal: React.FC<TenderCopyToProjectModalProps> =
             <div className="text-[11px] text-slate-600 dark:text-slate-300">
               Zamawiający: {tender.contractingAuthority}
             </div>
-            <div className="text-[11px] text-slate-700 dark:text-slate-200 font-mono tabular-nums">
-              Nasza wygrana oferta: <strong>{formatTenderPln(tender.winnerPrice)}</strong> (
-              {TENDER_PRICE_BASIS_LABELS[tender.priceBasis].toLowerCase()})
-            </div>
+            {(() => {
+              const winningBidder =
+                tender.bidders?.find((b) => tender.winnerBidderId && b.id === tender.winnerBidderId) ||
+                tender.bidders?.find((b) => b.isOurs) ||
+                null;
+              const comps =
+                winningBidder?.isOurs && Array.isArray(winningBidder.components)
+                  ? winningBidder.components
+                  : [];
+              const compSum =
+                comps.length > 0
+                  ? Math.round(comps.reduce((acc, c) => acc + (Number(c.amount) || 0), 0) * 100) / 100
+                  : null;
+              return (
+                <>
+                  <div className="text-[11px] text-slate-700 dark:text-slate-200 font-mono tabular-nums">
+                    Nasza wygrana oferta:{' '}
+                    <strong>{formatTenderPln(compSum !== null ? compSum : tender.winnerPrice)}</strong> (
+                    {TENDER_PRICE_BASIS_LABELS[tender.priceBasis].toLowerCase()})
+                  </div>
+                  {comps.length > 0 && compSum !== null && (
+                    <div className="text-[11px] text-sky-800 dark:text-sky-300">
+                      Składowe oferty ({comps.length} poz., suma{' '}
+                      <span className="font-mono font-semibold">{formatMoney(compSum)} zł</span>) zostaną przeniesione do ekonomii projektu.
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
 
           {existingLinkedProject && !duplicateConflict && (

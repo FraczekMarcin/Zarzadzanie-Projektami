@@ -7,6 +7,8 @@ import { createApp, CreateAppOptions } from '../../server.js';
 import type { Company, Tender } from '../types/index.js';
 import { DEFAULT_PROJECT_TEMPLATES } from '../data/defaultTemplates.js';
 import { normalizeStateStructure } from '../utils/stateStore.js';
+import { filterProjectForUser } from '../utils/access.js';
+import { findProjectSubtypeUsage } from '../utils/projectMeta.js';
 import {
   buildProjectFromTender,
   computeTenderSummary,
@@ -1071,5 +1073,192 @@ describe('Integracyjne testy API /api/tenders', () => {
     });
     expect(blocked.status).toBe(429);
     expect(blocked.headers.get('retry-after')).toBeTruthy();
+  });
+
+  it('obsługuje składowe ceny naszej oferty: walidacja sumy (0,05 zł), subtypeId, contractorId TODO, mediany, wyszukiwanie i kopiowanie do projektu', () => {
+    const projectTypes = [
+      {
+        id: 'pt-1',
+        label: 'Drogi',
+        color: 'sky' as const,
+        order: 1,
+        isActive: true,
+        subtypes: [{ id: 'st-mapa', label: 'Mapa do celów projektowych', order: 1, isActive: true }],
+      },
+    ];
+
+    // Składowe dla obcej oferty (isOurs: false) są odrzucane
+    expect(
+      validateTenderWritePayload(
+        {
+          name: 'Test',
+          contractingAuthority: 'Gmina',
+          resolutionDate: '2026-11-15',
+          bidders: [
+            {
+              id: 'b1',
+              name: 'Obcy',
+              isOurs: false,
+              price: 1000,
+              components: [{ name: 'Mapa', amount: 1000, kind: 'own' }],
+            },
+          ],
+        },
+        { mode: 'create', callerId: 'u-1', projectTypes }
+      ).ok
+    ).toBe(false);
+
+    // Różnica 0,05 zł jest akceptowana, różnica 0,06 zł odrzucana
+    expect(
+      validateTenderWritePayload(
+        {
+          name: 'Test tolerancji OK',
+          contractingAuthority: 'Gmina',
+          resolutionDate: '2026-11-15',
+          bidders: [
+            {
+              id: 'b1',
+              name: 'Nasza',
+              isOurs: true,
+              price: 1000,
+              components: [
+                { name: 'Mapa', amount: 400, kind: 'own', subtypeId: 'st-mapa', contractorId: 'ignored-until-contractors' },
+                { name: 'Projekt', amount: 599.95, kind: 'subcontract' },
+              ],
+            },
+          ],
+        },
+        { mode: 'create', callerId: 'u-1', projectTypes }
+      ).ok
+    ).toBe(true);
+
+    expect(
+      validateTenderWritePayload(
+        {
+          name: 'Test tolerancji BŁĄD',
+          contractingAuthority: 'Gmina',
+          resolutionDate: '2026-11-15',
+          bidders: [
+            {
+              id: 'b1',
+              name: 'Nasza',
+              isOurs: true,
+              price: 1000,
+              components: [{ name: 'Mapa', amount: 999.94, kind: 'own' }],
+            },
+          ],
+        },
+        { mode: 'create', callerId: 'u-1', projectTypes }
+      ).ok
+    ).toBe(false);
+
+    // Nieznany subtypeId odrzucany
+    expect(
+      validateTenderWritePayload(
+        {
+          name: 'Test błędny subtype',
+          contractingAuthority: 'Gmina',
+          resolutionDate: '2026-11-15',
+          bidders: [
+            {
+              id: 'b1',
+              name: 'Nasza',
+              isOurs: true,
+              price: 1000,
+              components: [{ name: 'Mapa', amount: 1000, kind: 'own', subtypeId: 'non-existent' }],
+            },
+          ],
+        },
+        { mode: 'create', callerId: 'u-1', projectTypes }
+      ).ok
+    ).toBe(false);
+
+    // Wyszukiwanie po nazwie/notatce składowej i mediany składowych w summary
+    const tA = makeSampleTender({
+      id: 'ta',
+      scopeQuantity: 10,
+      scopeUnit: 'km',
+      bidders: [
+        {
+          id: 'our',
+          name: 'Nasza',
+          isOurs: true,
+          price: 50_000,
+          components: [
+            { id: 'c1', name: 'Mapa', amount: 10_000, kind: 'own', subtypeId: 'st-mapa', notes: 'Ortofotomapa' },
+            { id: 'c2', name: 'Geologia', amount: 40_000, kind: 'subcontract' },
+          ],
+        },
+      ],
+      winnerBidderId: 'our',
+    });
+    const tB = makeSampleTender({
+      id: 'tb',
+      scopeQuantity: 5,
+      scopeUnit: 'km',
+      bidders: [
+        {
+          id: 'our',
+          name: 'Nasza',
+          isOurs: true,
+          price: 30_000,
+          components: [
+            { id: 'c3', name: 'mapa', amount: 15_000, kind: 'own' },
+            { id: 'c4', name: 'Projekt', amount: 15_000, kind: 'own' },
+          ],
+        },
+      ],
+      winnerBidderId: 'our',
+    });
+
+    expect(filterTenders([tA, tB], { q: 'ortofotomapa' }).map((t) => t.id)).toEqual(['ta']);
+    const summary = computeTenderSummary([tA, tB].map(toTenderListItem));
+    const mapaStat = summary.componentMedians.find((m) => m.name.toLowerCase() === 'mapa');
+    expect(mapaStat).toBeDefined();
+    expect(mapaStat?.count).toBe(2);
+    expect(mapaStat?.medianAmount).toBe(12_500);
+    // na km: 10000/10 = 1000 i 15000/5 = 3000 -> mediana 2000 zł/km
+    expect(mapaStat?.primaryUnitStats?.median).toBe(2_000);
+
+    // Wykorzystanie podrodzaju w przetargach wykrywane przez findProjectSubtypeUsage
+    const usage = findProjectSubtypeUsage('pt-1', 'st-mapa', { projects: [], templates: [], tenders: [tA, tB] });
+    expect(usage.positionsCount).toBe(1);
+
+    // Kopiowanie do projektu kopiuje valueComponents i oblicza wartość z sumy składowych
+    const built = buildProjectFromTender({
+      tender: makeSampleTender({
+        id: 't-copy',
+        priceBasis: 'net',
+        status: 'resolved',
+        winnerBidderId: 'our',
+        bidders: [
+          {
+            id: 'our',
+            name: 'Nasza',
+            isOurs: true,
+            price: 50_000,
+            components: [
+              { id: 'c1', name: 'Mapa', amount: 10_000, kind: 'own', subtypeId: 'st-mapa' },
+              { id: 'c2', name: 'Geologia', amount: 40_000, kind: 'subcontract' },
+            ],
+          },
+        ],
+      }),
+      callerId: 'u-1',
+      projects: [],
+      companies: [],
+      body: { vatRate: 23 },
+      todayIso: '2026-11-22',
+    });
+    expect(built.ok).toBe(true);
+    if (built.ok) {
+      expect(built.project.valueComponents).toHaveLength(2);
+      expect(built.project.projectValue).toBe(50_000);
+      expect(built.project.projectValueGross).toBe(61_500);
+
+      // filterProjectForUser ukrywa valueComponents bez uprawnienia finance.view
+      const filtered = filterProjectForUser(built.project, { id: 'u-dev', role: 'developer' } as any);
+      expect(filtered.valueComponents).toBeUndefined();
+    }
   });
 });

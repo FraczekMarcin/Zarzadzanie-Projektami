@@ -17,7 +17,7 @@ interface UseDeepLinkParams {
   onOpenTask: (task: Task) => void;
   onOpenProject: (project: Project) => void;
   onOpenEconomy?: () => void;
-  onOpenTenders?: () => void;
+  onOpenTenders?: (tenderId?: string) => void;
   onNotifyMissing: (message: string) => void;
 }
 
@@ -97,7 +97,7 @@ export function useDeepLink({
     }
 
     if (target.type === 'view' && target.id === 'tenders') {
-      onOpenTenders?.();
+      onOpenTenders?.(target.tenderId);
     }
   }, [isAuthenticated, hasLoadedState, tasks, projects, onOpenTask, onOpenProject, onOpenEconomy, onOpenTenders, onNotifyMissing]);
 }

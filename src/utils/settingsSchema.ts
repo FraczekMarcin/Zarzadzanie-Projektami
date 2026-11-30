@@ -3,6 +3,10 @@ import {
   ALLOWED_REMINDER_DAYS,
   isValidIanaTimezone,
 } from './reminders.js';
+import {
+  ALLOWED_TENDER_REMINDER_DAYS,
+  DEFAULT_TENDER_REMINDER_DAYS,
+} from './tenderReminders.js';
 
 import {
   parseTimeHHMM,
@@ -27,6 +31,12 @@ export interface StoredWeeklySummarySettings {
   windowDays?: 7 | 14;
   includeAdmins?: boolean;
   maxItemsPerProject?: number;
+}
+
+export interface StoredTenderReminderSettings {
+  enabled?: boolean;
+  daysBefore?: number[];
+  includeResolution?: boolean;
 }
 
 export type SmtpEncryption = 'none' | 'starttls' | 'tls';
@@ -57,6 +67,7 @@ export interface StoredServerSettings {
   };
   reminders?: StoredReminderSettings;
   weeklySummary?: StoredWeeklySummarySettings;
+  tenderReminders?: StoredTenderReminderSettings;
   trustedDevices?: {
     enabled?: boolean;
     days?: number;
@@ -128,6 +139,11 @@ export interface AdminSettingsResponse {
     includeAdmins: SettingFieldState<boolean>;
     maxItemsPerProject: SettingFieldState<number>;
   };
+  tenderReminders: {
+    enabled: SettingFieldState<boolean>;
+    daysBefore: SettingFieldState<number[]>;
+    includeResolution: SettingFieldState<boolean>;
+  };
   trustedDevices: {
     enabled: SettingFieldState<boolean>;
     days: SettingFieldState<number>;
@@ -181,6 +197,11 @@ export interface AdminSettingsUpdateInput {
     includeAdmins?: unknown;
     maxItemsPerProject?: unknown;
   };
+  tenderReminders?: {
+    enabled?: unknown;
+    daysBefore?: unknown;
+    includeResolution?: unknown;
+  };
   trustedDevices?: {
     enabled?: unknown;
     days?: unknown;
@@ -228,6 +249,11 @@ export interface NormalizedSettingsPatch {
     windowDays?: 7 | 14;
     includeAdmins?: boolean;
     maxItemsPerProject?: number;
+  };
+  tenderReminders?: {
+    enabled?: boolean;
+    daysBefore?: number[];
+    includeResolution?: boolean;
   };
   trustedDevices?: {
     enabled?: boolean;
@@ -281,6 +307,11 @@ export const SERVER_SETTINGS_DEFAULTS = {
     windowDays: 7 as 7 | 14,
     includeAdmins: true,
     maxItemsPerProject: 15,
+  },
+  tenderReminders: {
+    enabled: true,
+    daysBefore: [...DEFAULT_TENDER_REMINDER_DAYS],
+    includeResolution: false,
   },
   trustedDevices: {
     enabled: true,
@@ -783,6 +814,68 @@ export function validateAdminSettingsUpdate(
 
       if (Object.keys(wsPatch).length > 0) {
         patch.weeklySummary = wsPatch;
+      }
+    }
+  }
+
+  // 6b. Sekcja Tender Reminders (przypomnienia o terminach przetargów)
+  if (body.tenderReminders !== undefined) {
+    if (
+      !body.tenderReminders ||
+      typeof body.tenderReminders !== 'object' ||
+      Array.isArray(body.tenderReminders) ||
+      hasForbiddenKeys(body.tenderReminders)
+    ) {
+      errors.push('Nieprawidłowy format sekcji przypomnień o przetargach.');
+    } else {
+      const trIn = body.tenderReminders;
+      const trPatch: NonNullable<NormalizedSettingsPatch['tenderReminders']> = {};
+
+      if (trIn.enabled !== undefined) {
+        if (typeof trIn.enabled !== 'boolean') {
+          errors.push('Opcja włączenia przypomnień o przetargach musi być wartością logiczną.');
+        } else {
+          trPatch.enabled = trIn.enabled;
+        }
+      }
+
+      if (trIn.daysBefore !== undefined) {
+        if (!Array.isArray(trIn.daysBefore)) {
+          errors.push('Lista dni przed terminem przetargu musi być tablicą liczb (podzbiór [30, 14, 7, 3, 1, 0]).');
+        } else {
+          const seen = new Set<number>();
+          let invalidDay = false;
+          for (const d of trIn.daysBefore) {
+            const num =
+              typeof d === 'number'
+                ? d
+                : typeof d === 'string' && d.trim() !== ''
+                ? Number(d.trim())
+                : NaN;
+            if (!Number.isInteger(num) || !ALLOWED_TENDER_REMINDER_DAYS.includes(num)) {
+              invalidDay = true;
+              break;
+            }
+            seen.add(num);
+          }
+          if (invalidDay) {
+            errors.push('Dozwolone wartości dni przed terminem przetargu to wyłącznie 30, 14, 7, 3, 1 oraz 0.');
+          } else {
+            trPatch.daysBefore = Array.from(seen).sort((a, b) => b - a);
+          }
+        }
+      }
+
+      if (trIn.includeResolution !== undefined) {
+        if (typeof trIn.includeResolution !== 'boolean') {
+          errors.push('Opcja przypomnień o dacie rozstrzygnięcia musi być wartością logiczną.');
+        } else {
+          trPatch.includeResolution = trIn.includeResolution;
+        }
+      }
+
+      if (Object.keys(trPatch).length > 0) {
+        patch.tenderReminders = trPatch;
       }
     }
   }
