@@ -3,7 +3,9 @@ import type {
   CostItem,
   PaymentTranche,
   Project,
+  ProjectMilestone,
   ProjectStatusOption,
+  ProjectTypeOption,
   QuotationItem,
   Task,
   User,
@@ -16,6 +18,7 @@ import {
   getProjectDisplayName,
   matchesProjectSearch,
   resolveProjectStatus,
+  resolveProjectTypeAndSubtype,
 } from './projectMeta.js';
 import { getTodayIso } from './today.js';
 
@@ -24,6 +27,7 @@ export type EconomyCompanyFilter = 'all' | 'none' | string;
 export type EconomySortKey =
   | 'key'
   | 'name'
+  | 'type'
   | 'clientName'
   | 'value'
   | 'costs'
@@ -86,6 +90,10 @@ export function formatSignedPln(amount: number): string {
 export interface EconomyProjectRow {
   project: Project;
   company: Company | null;
+  typeId?: string;
+  subtypeId?: string;
+  typeLabel: string;
+  subtypeLabel?: string;
   isVatExempt: boolean;
   year: number | null;
   summary: ProjectFinanceSummary;
@@ -112,6 +120,7 @@ export interface EconomyProjectRow {
 export interface EconomyFilterOptions {
   companyFilter: EconomyCompanyFilter;
   clientId?: string;
+  typeId?: string | 'all';
   year: number | 'all';
   status: Project['status'] | 'all';
   showArchived: boolean;
@@ -134,12 +143,28 @@ export interface EconomyTotals {
   expectedBalanceGross: number;
 }
 
+export interface EconomyTypeAggregationRow {
+  typeKey: string;
+  typeId?: string;
+  typeLabel: string;
+  count: number;
+  valueNet: number;
+  valueGross: number;
+  costsNet: number;
+  costsGross: number;
+  balanceNet: number;
+  balanceGross: number;
+  expectedBalanceNet: number;
+  expectedBalanceGross: number;
+}
+
 export function buildEconomyRows(
   projects: Project[],
   companies: Company[],
   currentUser: Pick<User, 'id' | 'role'> | null | undefined,
   todayIso: string = getTodayIso(),
-  projectStatuses?: ProjectStatusOption[] | null
+  projectStatuses?: ProjectStatusOption[] | null,
+  projectTypes?: ProjectTypeOption[] | null
 ): EconomyProjectRow[] {
   const companyMap = new Map<string, Company>();
   for (const comp of companies) {
@@ -164,10 +189,19 @@ export function buildEconomyRows(
       (q) => q && q.isSelected !== false && q.type !== 'koszt'
     );
     const hasProjectValue = hasBaseValue || hasRevenueQuotes;
+    const typeMeta = resolveProjectTypeAndSubtype(project.typeId, project.subtypeId, projectTypes);
 
     rows.push({
       project,
       company,
+      ...(typeMeta.type?.id ? { typeId: typeMeta.type.id } : project.typeId ? { typeId: project.typeId } : {}),
+      ...(typeMeta.subtype?.id
+        ? { subtypeId: typeMeta.subtype.id }
+        : project.subtypeId
+          ? { subtypeId: project.subtypeId }
+          : {}),
+      typeLabel: typeMeta.type?.label || 'Bez rodzaju',
+      ...(typeMeta.subtype?.label ? { subtypeLabel: typeMeta.subtype.label } : {}),
       isVatExempt: summary.isVatExempt,
       year: extractProjectYear(project),
       summary,
@@ -223,6 +257,13 @@ export function filterEconomyRows(
     if (filters.clientId && row.project.clientId !== filters.clientId) {
       return false;
     }
+    if (filters.typeId && filters.typeId !== 'all') {
+      if (filters.typeId === '__unassigned') {
+        if (row.project.typeId) return false;
+      } else if (row.project.typeId !== filters.typeId) {
+        return false;
+      }
+    }
     if (filters.year !== 'all' && row.year !== filters.year) {
       return false;
     }
@@ -252,6 +293,9 @@ export function sortEconomyRows(
         break;
       case 'name':
         cmp = compareProjectDisplayNames(a.project, b.project);
+        break;
+      case 'type':
+        cmp = a.typeLabel.localeCompare(b.typeLabel, 'pl');
         break;
       case 'clientName':
         cmp = a.clientNameDisplay.localeCompare(b.clientNameDisplay, 'pl');
@@ -327,7 +371,60 @@ export function computeEconomyTotals(rows: EconomyProjectRow[]): EconomyTotals {
   };
 }
 
-export type PaymentItemKind = 'cost' | 'tranche' | 'quotation';
+export function computeEconomyTypeAggregations(
+  rows: EconomyProjectRow[],
+  projectTypes?: readonly ProjectTypeOption[] | null
+): EconomyTypeAggregationRow[] {
+  const typeMap = new Map<string, ProjectTypeOption>();
+  for (const t of projectTypes || []) {
+    if (t && t.id) typeMap.set(t.id, t);
+  }
+
+  const buckets = new Map<string, EconomyTypeAggregationRow>();
+  for (const row of rows) {
+    const rawTypeId = row.project.typeId?.trim() || undefined;
+    const typeKey = rawTypeId || '__unassigned';
+    const typeOpt = rawTypeId ? typeMap.get(rawTypeId) : undefined;
+    const typeLabel = typeOpt?.label || row.typeLabel || 'Bez rodzaju';
+
+    let bucket = buckets.get(typeKey);
+    if (!bucket) {
+      bucket = {
+        typeKey,
+        ...(rawTypeId ? { typeId: rawTypeId } : {}),
+        typeLabel,
+        count: 0,
+        valueNet: 0,
+        valueGross: 0,
+        costsNet: 0,
+        costsGross: 0,
+        balanceNet: 0,
+        balanceGross: 0,
+        expectedBalanceNet: 0,
+        expectedBalanceGross: 0,
+      };
+      buckets.set(typeKey, bucket);
+    }
+
+    bucket.count += 1;
+    bucket.valueNet = addMoney(bucket.valueNet, row.valueNet);
+    bucket.valueGross = addMoney(bucket.valueGross, row.valueGross);
+    bucket.costsNet = addMoney(bucket.costsNet, row.costsNet);
+    bucket.costsGross = addMoney(bucket.costsGross, row.costsGross);
+    bucket.balanceNet = subtractMoney(bucket.valueNet, bucket.costsNet);
+    bucket.balanceGross = subtractMoney(bucket.valueGross, bucket.costsGross);
+    bucket.expectedBalanceNet = addMoney(bucket.expectedBalanceNet, row.expectedBalanceNet);
+    bucket.expectedBalanceGross = addMoney(bucket.expectedBalanceGross, row.expectedBalanceGross);
+  }
+
+  return Array.from(buckets.values()).sort((a, b) => {
+    if (a.typeKey === '__unassigned' && b.typeKey !== '__unassigned') return 1;
+    if (b.typeKey === '__unassigned' && a.typeKey !== '__unassigned') return -1;
+    return a.typeLabel.localeCompare(b.typeLabel, 'pl');
+  });
+}
+
+export type PaymentItemKind = 'cost' | 'tranche' | 'quotation' | 'milestone';
 
 export interface PaymentScheduleCandidate {
   projectId: string;
@@ -353,8 +450,15 @@ export function getProjectPaymentCandidates(
   const vatRate = project.projectVatRate !== undefined ? Number(project.projectVatRate) : 23;
   const result: PaymentScheduleCandidate[] = [];
 
+  const milestonesById = new Map<string, ProjectMilestone>();
+  for (const ms of project.milestones || []) {
+    if (ms && ms.id) milestonesById.set(ms.id, ms);
+  }
+
   for (const tranche of project.paymentTranches || []) {
-    const dueDate = tranche.dueDate?.trim() || '';
+    const linkedMs = tranche.milestoneId ? milestonesById.get(tranche.milestoneId) : undefined;
+    const dueDate =
+      tranche.dueDate?.trim() || linkedMs?.plannedAcceptanceDate?.trim() || '';
     if (!dueDate) continue;
     const validScheduledTaskId =
       tranche.scheduledTaskId && tasksById.has(tranche.scheduledTaskId)
@@ -377,6 +481,34 @@ export function getProjectPaymentCandidates(
       dueDate,
       direction: 'wpływ',
       isPaid: Boolean(tranche.isPaid),
+      scheduledTaskId: validScheduledTaskId,
+    });
+  }
+
+  for (const milestone of project.milestones || []) {
+    const dueDate = milestone.plannedAcceptanceDate?.trim() || '';
+    if (!dueDate) continue;
+    const validScheduledTaskId =
+      milestone.scheduledTaskId && tasksById.has(milestone.scheduledTaskId)
+        ? milestone.scheduledTaskId
+        : undefined;
+    const netAmount = milestone.amountNet || 0;
+    result.push({
+      projectId: project.id,
+      projectKey: project.key,
+      projectName: getProjectDisplayName(project),
+      kind: 'milestone',
+      itemId: milestone.id,
+      title: milestone.name,
+      amountNet: netAmount,
+      amountGross: isVatExempt
+        ? netAmount
+        : milestone.amountGross !== undefined
+          ? milestone.amountGross
+          : calcGrossFromNet(netAmount, vatRate),
+      dueDate,
+      direction: 'wpływ',
+      isPaid: Boolean(milestone.isAccepted),
       scheduledTaskId: validScheduledTaskId,
     });
   }
@@ -474,10 +606,14 @@ export function getUpcomingUnscheduledPayments(
 export function buildPaymentTaskTitle(
   itemTitle: string,
   amountPln: number,
-  direction: 'wydatek' | 'wpływ'
+  direction: 'wydatek' | 'wpływ',
+  kind: PaymentItemKind = 'tranche'
 ): string {
-  const suffix = ` (${formatPln(amountPln)}, ${direction})`;
-  const prefix = 'Płatność: ';
+  const prefix = kind === 'milestone' ? 'Odbiór: ' : 'Płatność: ';
+  const suffix =
+    kind === 'milestone'
+      ? ` (${formatPln(amountPln)})`
+      : ` (${formatPln(amountPln)}, ${direction})`;
   const maxNameLen = Math.max(10, FIELD_LIMITS.title - prefix.length - suffix.length);
   const cleanName = itemTitle.trim();
   const safeName =
@@ -492,10 +628,13 @@ export function buildPaymentTaskPayload(
   amountMode: EconomyAmountMode
 ): Record<string, any> {
   const amount = amountMode === 'gross' ? candidate.amountGross : candidate.amountNet;
+  const isMilestone = candidate.kind === 'milestone';
   return {
     projectId: project.id,
-    title: buildPaymentTaskTitle(candidate.title, amount, candidate.direction),
-    description: `Płatność w projekcie [${project.key}] ${getProjectDisplayName(project)}: ${candidate.title} (${formatPln(amount)}, ${candidate.direction}). Termin płatności: ${candidate.dueDate}.`,
+    title: buildPaymentTaskTitle(candidate.title, amount, candidate.direction, candidate.kind),
+    description: isMilestone
+      ? `Odbiór częściowy w projekcie [${project.key}] ${getProjectDisplayName(project)}: ${candidate.title} (${formatPln(amount)}). Planowana data odbioru: ${candidate.dueDate}.`
+      : `Płatność w projekcie [${project.key}] ${getProjectDisplayName(project)}: ${candidate.title} (${formatPln(amount)}, ${candidate.direction}). Termin płatności: ${candidate.dueDate}.`,
     startDate: candidate.dueDate,
     dueDate: candidate.dueDate,
     durationDays: 1,
@@ -504,7 +643,7 @@ export function buildPaymentTaskPayload(
     status: 'to_do',
     progress: 0,
     ...(project.ownerId ? { assigneeId: project.ownerId } : {}),
-    tags: ['płatność'],
+    tags: isMilestone ? ['odbiór'] : ['płatność'],
     ...(candidate.kind === 'cost' ? { costIds: [candidate.itemId] } : {}),
   };
 }
@@ -517,11 +656,13 @@ export function buildProjectPatchWithScheduledTask(
   const costUpdates = new Map<string, string>();
   const trancheUpdates = new Map<string, string>();
   const quoteUpdates = new Map<string, string>();
+  const milestoneUpdates = new Map<string, string>();
 
   for (const u of updates) {
     if (u.kind === 'cost') costUpdates.set(u.itemId, u.taskId);
     else if (u.kind === 'tranche') trancheUpdates.set(u.itemId, u.taskId);
     else if (u.kind === 'quotation') quoteUpdates.set(u.itemId, u.taskId);
+    else if (u.kind === 'milestone') milestoneUpdates.set(u.itemId, u.taskId);
   }
 
   if (costUpdates.size > 0) {
@@ -537,6 +678,11 @@ export function buildProjectPatchWithScheduledTask(
   if (quoteUpdates.size > 0) {
     patch.quotations = (project.quotations || []).map((q: QuotationItem) =>
       quoteUpdates.has(q.id) ? { ...q, scheduledTaskId: quoteUpdates.get(q.id) } : q
+    );
+  }
+  if (milestoneUpdates.size > 0) {
+    patch.milestones = (project.milestones || []).map((m: ProjectMilestone) =>
+      milestoneUpdates.has(m.id) ? { ...m, scheduledTaskId: milestoneUpdates.get(m.id) } : m
     );
   }
 
@@ -587,7 +733,9 @@ export async function schedulePaymentItemOnServer(params: {
       ? project.costs || []
       : candidate.kind === 'tranche'
         ? project.paymentTranches || []
-        : project.quotations || [];
+        : candidate.kind === 'milestone'
+          ? project.milestones || []
+          : project.quotations || [];
   const rawItem = rawList.find((it) => it.id === candidate.itemId);
   if (!rawItem) {
     return { ok: false, error: 'Nie znaleziono wskazanej pozycji finansowej w projekcie.' };
@@ -707,7 +855,8 @@ function formatCsvNumber(amount: number): string {
 export function exportEconomyCsv(
   rows: EconomyProjectRow[],
   amountMode: EconomyAmountMode,
-  projectStatuses?: ProjectStatusOption[] | null
+  projectStatuses?: ProjectStatusOption[] | null,
+  projectTypes?: ProjectTypeOption[] | null
 ): string {
   const modeLabel = amountMode === 'gross' ? 'brutto' : 'netto';
   const headers = [
@@ -723,6 +872,8 @@ export function exportEconomyCsv(
     `Przewidywane płatności (${modeLabel})`,
     'Najbliższy termin płatności',
     'Status',
+    'Rodzaj',
+    'Podrodzaj',
     'Status VAT firmy',
     'Podstawa wyliczeń',
   ];
@@ -741,6 +892,11 @@ export function exportEconomyCsv(
     const statusText = row.project.isArchived
       ? `${resolvedStatusLabel} (Archiwalny)`
       : resolvedStatusLabel;
+    const resolvedMeta = projectTypes
+      ? resolveProjectTypeAndSubtype(row.project.typeId, row.project.subtypeId, projectTypes)
+      : null;
+    const typeLabel = resolvedMeta?.type?.label || row.typeLabel || 'Bez rodzaju';
+    const subtypeLabel = resolvedMeta?.subtype?.label || row.subtypeLabel || '';
     const vatStatusLabel = row.isVatExempt ? 'Zwolniona z VAT' : 'Płatnik VAT';
     const calcBasis = row.isVatExempt
       ? row.company?.vatExemptionBasis
@@ -763,6 +919,8 @@ export function exportEconomyCsv(
       formatCsvNumber(expBal),
       row.nextPaymentDate || '',
       statusText,
+      typeLabel,
+      subtypeLabel,
       vatStatusLabel,
       calcBasis,
     ];

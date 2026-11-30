@@ -4,7 +4,9 @@ import type {
   CostItem,
   PaymentTranche,
   Project,
+  ProjectMilestone,
   ProjectStatusOption,
+  ProjectTypeOption,
   QuotationItem,
 } from '../types/index.js';
 import {
@@ -74,6 +76,12 @@ export interface ProjectFinanceSummary {
   economicExpectedOutflow: number;
   nextPaymentDate: string | null;
   costsByCategory: Record<CostCategory, number>;
+  milestonesTotalNet: number;
+  milestonesTotalGross: number;
+  milestonesAcceptedNet: number;
+  milestonesAcceptedGross: number;
+  milestonesDiffFromProjectValueNet: number;
+  milestonesMatchWarning: boolean;
 }
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -107,6 +115,7 @@ export function computeProjectFinance(
     | 'quotations'
     | 'costs'
     | 'paymentTranches'
+    | 'milestones'
   >,
   companyOrOptions?: ProjectFinanceCompanyInput | ComputeProjectFinanceOptions | null,
   maybeOptions?: ComputeProjectFinanceOptions
@@ -142,6 +151,9 @@ export function computeProjectFinance(
   const tranches: PaymentTranche[] = Array.isArray(project.paymentTranches)
     ? project.paymentTranches
     : [];
+  const milestones: ProjectMilestone[] = Array.isArray(project.milestones)
+    ? project.milestones
+    : [];
 
   const selectedQuotations = quotations.filter((q) => q.isSelected !== false);
   const revenueQuotes = selectedQuotations.filter((q) => q.type !== 'koszt');
@@ -174,8 +186,17 @@ export function computeProjectFinance(
         toGrosze(t.amountGross) !== toGrosze(t.amountNet || 0)
     );
 
+  const milestoneHasHistoricalVat =
+    isVatExempt &&
+    milestones.some(
+      (m) =>
+        m.amountGross !== undefined &&
+        toGrosze(m.amountGross) !== toGrosze(m.amountNet || 0)
+    );
+
   const hasHistoricalNonZeroRevenueVat =
-    isVatExempt && (baseHasHistoricalVat || quoteHasHistoricalVat || trancheHasHistoricalVat);
+    isVatExempt &&
+    (baseHasHistoricalVat || quoteHasHistoricalVat || trancheHasHistoricalVat || milestoneHasHistoricalVat);
 
   const totalQuotationNet = addMoney(...revenueQuotes.map((q) => q.totalNet || 0));
   const nominalTotalQuotationGross = addMoney(...revenueQuotes.map((q) => q.totalGross || 0));
@@ -259,9 +280,24 @@ export function computeProjectFinance(
     : paidCostsNet;
   const unpaidCostsNet = Math.max(0, subtractMoney(totalCostsNet, paidCostsNet));
 
-  // Oczekiwane wpływy: niezapłacone transze i wyceny przychodowe z terminem płatności
+  // Oczekiwane wpływy: niezapłacone transze (z uwzględnieniem terminu powiązanego odbioru) i wyceny przychodowe z terminem płatności
+  const milestoneById = new Map<string, ProjectMilestone>();
+  for (const m of milestones) {
+    if (m && m.id) milestoneById.set(m.id, m);
+  }
+  const resolveTrancheDueDate = (t: PaymentTranche): string => {
+    const direct = typeof t.dueDate === 'string' ? t.dueDate.trim() : '';
+    if (direct) return direct;
+    if (t.milestoneId) {
+      const ms = milestoneById.get(t.milestoneId);
+      const msDate = typeof ms?.plannedAcceptanceDate === 'string' ? ms.plannedAcceptanceDate.trim() : '';
+      if (msDate) return msDate;
+    }
+    return '';
+  };
+
   const datedUnpaidTranches = tranches.filter(
-    (t) => !t.isPaid && Boolean(t.dueDate && t.dueDate.trim())
+    (t) => !t.isPaid && Boolean(resolveTrancheDueDate(t))
   );
   const datedUnpaidRevenueQuotes = revenueQuotes.filter(
     (q) => !q.isPaid && Boolean(q.dueDate && q.dueDate.trim())
@@ -319,7 +355,8 @@ export function computeProjectFinance(
   // Najbliższy termin płatności (preferuje daty >= todayIso, w przeciwnym razie najwcześniejszy zaległy)
   const candidateDates: string[] = [];
   for (const t of datedUnpaidTranches) {
-    if (t.dueDate && ISO_DATE_RE.test(t.dueDate.trim())) candidateDates.push(t.dueDate.trim());
+    const due = resolveTrancheDueDate(t);
+    if (due && ISO_DATE_RE.test(due)) candidateDates.push(due);
   }
   for (const q of datedUnpaidRevenueQuotes) {
     if (q.dueDate && ISO_DATE_RE.test(q.dueDate.trim())) candidateDates.push(q.dueDate.trim());
@@ -347,6 +384,27 @@ export function computeProjectFinance(
     acc[c.category] = addMoney(acc[c.category] || 0, amount);
     return acc;
   }, {} as Record<CostCategory, number>);
+
+  const milestonesTotalNet = addMoney(...milestones.map((m) => m.amountNet || 0));
+  const milestonesTotalGross = isVatExempt
+    ? milestonesTotalNet
+    : addMoney(
+        ...milestones.map((m) =>
+          m.amountGross !== undefined ? m.amountGross : calcGrossFromNet(m.amountNet || 0, rawProjectVatRate)
+        )
+      );
+  const acceptedMilestones = milestones.filter((m) => m.isAccepted);
+  const milestonesAcceptedNet = addMoney(...acceptedMilestones.map((m) => m.amountNet || 0));
+  const milestonesAcceptedGross = isVatExempt
+    ? milestonesAcceptedNet
+    : addMoney(
+        ...acceptedMilestones.map((m) =>
+          m.amountGross !== undefined ? m.amountGross : calcGrossFromNet(m.amountNet || 0, rawProjectVatRate)
+        )
+      );
+  const milestonesDiffFromProjectValueNet = subtractMoney(milestonesTotalNet, baseProjectValueNet);
+  const milestonesMatchWarning =
+    milestones.length > 0 && Math.abs(toGrosze(milestonesDiffFromProjectValueNet)) > 5;
 
   return {
     isVatExempt,
@@ -395,7 +453,356 @@ export function computeProjectFinance(
     economicExpectedOutflow,
     nextPaymentDate,
     costsByCategory,
+    milestonesTotalNet,
+    milestonesTotalGross,
+    milestonesAcceptedNet,
+    milestonesAcceptedGross,
+    milestonesDiffFromProjectValueNet,
+    milestonesMatchWarning,
   };
+}
+
+export interface MilestonePaymentSummary {
+  milestone: ProjectMilestone;
+  linkedTranches: PaymentTranche[];
+  valueNet: number;
+  valueGross: number;
+  paidNet: number;
+  paidGross: number;
+  remainingNet: number;
+  remainingGross: number;
+  paymentState: 'paid' | 'partial' | 'unpaid';
+}
+
+export function computeMilestonePaymentSummaries(
+  project: Pick<Project, 'milestones' | 'paymentTranches' | 'projectVatRate'>,
+  company?: ProjectFinanceCompanyInput | null
+): MilestonePaymentSummary[] {
+  const isVatExempt = company?.vatPayer === false;
+  const rawVatRate = project.projectVatRate !== undefined ? Number(project.projectVatRate) : 23;
+  const milestones: ProjectMilestone[] = Array.isArray(project.milestones) ? project.milestones : [];
+  const tranches: PaymentTranche[] = Array.isArray(project.paymentTranches)
+    ? project.paymentTranches
+    : [];
+
+  return milestones.map((m) => {
+    const valueNet = roundMoney(Number(m.amountNet || 0));
+    const valueGross = isVatExempt
+      ? valueNet
+      : m.amountGross !== undefined
+        ? roundMoney(Number(m.amountGross))
+        : calcGrossFromNet(valueNet, rawVatRate);
+    const linkedTranches = tranches.filter((t) => t && t.milestoneId === m.id);
+    const paidNet = addMoney(
+      ...linkedTranches
+        .filter((t) => t.isPaid)
+        .map((t) => (t.paidAmount !== undefined ? t.paidAmount : t.amountNet || 0))
+    );
+    const paidGross = isVatExempt
+      ? paidNet
+      : addMoney(
+          ...linkedTranches
+            .filter((t) => t.isPaid)
+            .map((t) => {
+              if (t.paidAmount !== undefined && t.paidAmount !== t.amountNet) {
+                return calcGrossFromNet(t.paidAmount, rawVatRate);
+              }
+              return t.amountGross !== undefined
+                ? t.amountGross
+                : calcGrossFromNet(t.amountNet || 0, rawVatRate);
+            })
+        );
+    const remainingNet = Math.max(0, subtractMoney(valueNet, paidNet));
+    const remainingGross = Math.max(0, subtractMoney(valueGross, paidGross));
+    const paymentState: 'paid' | 'partial' | 'unpaid' =
+      toGrosze(valueNet) > 0 && toGrosze(remainingNet) <= 0
+        ? 'paid'
+        : toGrosze(paidNet) > 0
+          ? 'partial'
+          : 'unpaid';
+
+    return {
+      milestone: m,
+      linkedTranches,
+      valueNet,
+      valueGross,
+      paidNet,
+      paidGross,
+      remainingNet,
+      remainingGross,
+      paymentState,
+    };
+  });
+}
+
+export interface ProjectTypeBreakdownSubtypeRow {
+  key: string;
+  typeId?: string;
+  subtypeId?: string;
+  typeLabel: string;
+  subtypeLabel?: string;
+  elementNames: string[];
+  elementsCount: number;
+  valueNet: number;
+  valueGross: number;
+  acceptedNet: number;
+  acceptedGross: number;
+  paidNet: number;
+  paidGross: number;
+  remainingNet: number;
+  remainingGross: number;
+  costsNet: number;
+  costsGross: number;
+  costsEconomic: number;
+  balanceNet: number;
+  balanceGross: number;
+}
+
+export interface ProjectTypeBreakdownRow {
+  typeKey: string;
+  typeId?: string;
+  typeLabel: string;
+  elementNames: string[];
+  elementsCount: number;
+  valueNet: number;
+  valueGross: number;
+  acceptedNet: number;
+  acceptedGross: number;
+  paidNet: number;
+  paidGross: number;
+  remainingNet: number;
+  remainingGross: number;
+  costsNet: number;
+  costsGross: number;
+  costsEconomic: number;
+  balanceNet: number;
+  balanceGross: number;
+  subtypes: ProjectTypeBreakdownSubtypeRow[];
+}
+
+export function computeProjectTypeBreakdown(
+  project: Pick<
+    Project,
+    | 'typeId'
+    | 'subtypeId'
+    | 'projectValue'
+    | 'projectValueGross'
+    | 'projectVatRate'
+    | 'isBaseContractPaid'
+    | 'status'
+    | 'milestones'
+    | 'paymentTranches'
+    | 'costs'
+  >,
+  company?: ProjectFinanceCompanyInput | null,
+  projectTypes?: readonly ProjectTypeOption[] | null
+): {
+  milestoneSummaries: MilestonePaymentSummary[];
+  byType: ProjectTypeBreakdownRow[];
+} {
+  const isVatExempt = company?.vatPayer === false;
+  const rawVatRate = project.projectVatRate !== undefined ? Number(project.projectVatRate) : 23;
+  const typeMap = new Map<string, ProjectTypeOption>();
+  for (const t of projectTypes || []) {
+    if (t && t.id) typeMap.set(t.id, t);
+  }
+
+  const resolveLabels = (typeId?: string, subtypeId?: string) => {
+    const typeOpt = typeId ? typeMap.get(typeId) : undefined;
+    const typeLabel = typeOpt ? typeOpt.label : typeId ? typeId : 'Bez rodzaju';
+    const subOpt =
+      subtypeId && typeOpt && Array.isArray(typeOpt.subtypes)
+        ? typeOpt.subtypes.find((s) => s.id === subtypeId)
+        : undefined;
+    const subtypeLabel = subOpt ? subOpt.label : subtypeId ? subtypeId : undefined;
+    return { typeLabel, subtypeLabel };
+  };
+
+  const milestoneSummaries = computeMilestonePaymentSummaries(project, company);
+  const typeGroups = new Map<string, ProjectTypeBreakdownRow>();
+  const subtypeGroups = new Map<string, ProjectTypeBreakdownSubtypeRow>();
+
+  const ensureTypeRow = (typeId?: string): ProjectTypeBreakdownRow => {
+    const typeKey = typeId && typeId.trim() ? typeId.trim() : '__unassigned';
+    let row = typeGroups.get(typeKey);
+    if (!row) {
+      const { typeLabel } = resolveLabels(typeId);
+      row = {
+        typeKey,
+        ...(typeId && typeId.trim() ? { typeId: typeId.trim() } : {}),
+        typeLabel,
+        elementNames: [],
+        elementsCount: 0,
+        valueNet: 0,
+        valueGross: 0,
+        acceptedNet: 0,
+        acceptedGross: 0,
+        paidNet: 0,
+        paidGross: 0,
+        remainingNet: 0,
+        remainingGross: 0,
+        costsNet: 0,
+        costsGross: 0,
+        costsEconomic: 0,
+        balanceNet: 0,
+        balanceGross: 0,
+        subtypes: [],
+      };
+      typeGroups.set(typeKey, row);
+    }
+    return row;
+  };
+
+  const ensureSubtypeRow = (typeId?: string, subtypeId?: string): ProjectTypeBreakdownSubtypeRow => {
+    const typeRow = ensureTypeRow(typeId);
+    const cleanTypeId = typeRow.typeId;
+    const cleanSubId = subtypeId && subtypeId.trim() ? subtypeId.trim() : undefined;
+    const subKey = `${typeRow.typeKey}::${cleanSubId || '__none'}`;
+    let subRow = subtypeGroups.get(subKey);
+    if (!subRow) {
+      const { typeLabel, subtypeLabel } = resolveLabels(cleanTypeId, cleanSubId);
+      subRow = {
+        key: subKey,
+        ...(cleanTypeId ? { typeId: cleanTypeId } : {}),
+        ...(cleanSubId ? { subtypeId: cleanSubId } : {}),
+        typeLabel,
+        ...(subtypeLabel ? { subtypeLabel } : {}),
+        elementNames: [],
+        elementsCount: 0,
+        valueNet: 0,
+        valueGross: 0,
+        acceptedNet: 0,
+        acceptedGross: 0,
+        paidNet: 0,
+        paidGross: 0,
+        remainingNet: 0,
+        remainingGross: 0,
+        costsNet: 0,
+        costsGross: 0,
+        costsEconomic: 0,
+        balanceNet: 0,
+        balanceGross: 0,
+      };
+      subtypeGroups.set(subKey, subRow);
+      typeRow.subtypes.push(subRow);
+    }
+    return subRow;
+  };
+
+  if (milestoneSummaries.length > 0) {
+    for (const ms of milestoneSummaries) {
+      const m = ms.milestone;
+      const typeRow = ensureTypeRow(m.typeId);
+      const subRow = ensureSubtypeRow(m.typeId, m.subtypeId);
+
+      typeRow.elementNames.push(m.name);
+      typeRow.elementsCount += 1;
+      typeRow.valueNet = addMoney(typeRow.valueNet, ms.valueNet);
+      typeRow.valueGross = addMoney(typeRow.valueGross, ms.valueGross);
+      if (m.isAccepted) {
+        typeRow.acceptedNet = addMoney(typeRow.acceptedNet, ms.valueNet);
+        typeRow.acceptedGross = addMoney(typeRow.acceptedGross, ms.valueGross);
+      }
+      typeRow.paidNet = addMoney(typeRow.paidNet, ms.paidNet);
+      typeRow.paidGross = addMoney(typeRow.paidGross, ms.paidGross);
+      typeRow.remainingNet = Math.max(0, subtractMoney(typeRow.valueNet, typeRow.paidNet));
+      typeRow.remainingGross = Math.max(0, subtractMoney(typeRow.valueGross, typeRow.paidGross));
+
+      subRow.elementNames.push(m.name);
+      subRow.elementsCount += 1;
+      subRow.valueNet = addMoney(subRow.valueNet, ms.valueNet);
+      subRow.valueGross = addMoney(subRow.valueGross, ms.valueGross);
+      if (m.isAccepted) {
+        subRow.acceptedNet = addMoney(subRow.acceptedNet, ms.valueNet);
+        subRow.acceptedGross = addMoney(subRow.acceptedGross, ms.valueGross);
+      }
+      subRow.paidNet = addMoney(subRow.paidNet, ms.paidNet);
+      subRow.paidGross = addMoney(subRow.paidGross, ms.paidGross);
+      subRow.remainingNet = Math.max(0, subtractMoney(subRow.valueNet, subRow.paidNet));
+      subRow.remainingGross = Math.max(0, subtractMoney(subRow.valueGross, subRow.paidGross));
+    }
+  } else if (typeof project.projectValue === 'number' && project.projectValue > 0) {
+    const valNet = roundMoney(project.projectValue);
+    const valGross = isVatExempt
+      ? valNet
+      : project.projectValueGross !== undefined
+        ? roundMoney(project.projectValueGross)
+        : calcGrossFromNet(valNet, rawVatRate);
+    const tranches: PaymentTranche[] = Array.isArray(project.paymentTranches)
+      ? project.paymentTranches
+      : [];
+    const paidFromTranchesNet = addMoney(
+      ...tranches
+        .filter((t) => t.isPaid)
+        .map((t) => (t.paidAmount !== undefined ? t.paidAmount : t.amountNet || 0))
+    );
+    const paidFromTranchesGross = isVatExempt
+      ? paidFromTranchesNet
+      : addMoney(
+          ...tranches
+            .filter((t) => t.isPaid)
+            .map((t) => t.amountGross ?? calcGrossFromNet(t.amountNet || 0, rawVatRate))
+        );
+    const paidNet = project.isBaseContractPaid
+      ? Math.max(valNet, paidFromTranchesNet)
+      : paidFromTranchesNet;
+    const paidGross = project.isBaseContractPaid
+      ? Math.max(valGross, paidFromTranchesGross)
+      : paidFromTranchesGross;
+
+    const typeRow = ensureTypeRow(project.typeId);
+    const subRow = ensureSubtypeRow(project.typeId, project.subtypeId);
+    for (const target of [typeRow, subRow]) {
+      target.elementNames.push('Umowa bazowa');
+      target.elementsCount += 1;
+      target.valueNet = addMoney(target.valueNet, valNet);
+      target.valueGross = addMoney(target.valueGross, valGross);
+      target.paidNet = addMoney(target.paidNet, paidNet);
+      target.paidGross = addMoney(target.paidGross, paidGross);
+      target.remainingNet = Math.max(0, subtractMoney(target.valueNet, target.paidNet));
+      target.remainingGross = Math.max(0, subtractMoney(target.valueGross, target.paidGross));
+    }
+  }
+
+  for (const c of project.costs || []) {
+    if (!c) continue;
+    const cNet = roundMoney(Number(c.amountNet || 0));
+    const cGross = roundMoney(Number(c.amountGross ?? cNet));
+    const cEcon = isVatExempt ? cGross : cNet;
+
+    const typeRow = ensureTypeRow(c.typeId);
+    const subRow = ensureSubtypeRow(c.typeId, c.subtypeId);
+
+    typeRow.costsNet = addMoney(typeRow.costsNet, cNet);
+    typeRow.costsGross = addMoney(typeRow.costsGross, cGross);
+    typeRow.costsEconomic = addMoney(typeRow.costsEconomic, cEcon);
+
+    subRow.costsNet = addMoney(subRow.costsNet, cNet);
+    subRow.costsGross = addMoney(subRow.costsGross, cGross);
+    subRow.costsEconomic = addMoney(subRow.costsEconomic, cEcon);
+  }
+
+  const byType = Array.from(typeGroups.values()).map((row) => {
+    const finalizedSubtypes = row.subtypes.map((sub) => ({
+      ...sub,
+      balanceNet: subtractMoney(sub.valueNet, sub.costsEconomic),
+      balanceGross: subtractMoney(sub.valueGross, sub.costsGross),
+    }));
+    return {
+      ...row,
+      balanceNet: subtractMoney(row.valueNet, row.costsEconomic),
+      balanceGross: subtractMoney(row.valueGross, row.costsGross),
+      subtypes: finalizedSubtypes,
+    };
+  });
+
+  byType.sort((a, b) => {
+    if (a.typeKey === '__unassigned' && b.typeKey !== '__unassigned') return 1;
+    if (b.typeKey === '__unassigned' && a.typeKey !== '__unassigned') return -1;
+    return a.typeLabel.localeCompare(b.typeLabel, 'pl');
+  });
+
+  return { milestoneSummaries, byType };
 }
 
 export const FINANCE_MODAL_PATCH_FIELDS = [
@@ -417,6 +824,8 @@ export const FINANCE_MODAL_PATCH_FIELDS = [
   'quotations',
   'costs',
   'paymentTranches',
+  'milestones',
+  'valueFromMilestones',
 ] as const;
 
 function deepEqualJson(a: unknown, b: unknown): boolean {
@@ -457,11 +866,17 @@ export function buildFinancePatch(
 
     // Normalizuj undefined vs pusty ciąg/tablica przy porównaniu niezmienionych pól
     if (
-      (field === 'quotations' || field === 'costs' || field === 'paymentTranches') &&
+      (field === 'quotations' ||
+        field === 'costs' ||
+        field === 'paymentTranches' ||
+        field === 'milestones') &&
       origVal === undefined &&
       Array.isArray(nextVal) &&
       nextVal.length === 0
     ) {
+      continue;
+    }
+    if (field === 'valueFromMilestones' && origVal === undefined && nextVal === false) {
       continue;
     }
 

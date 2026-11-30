@@ -4,6 +4,7 @@ import type {
   Client,
   Company,
   Project,
+  ProjectMilestone,
   ProjectNumberingScope,
   ProjectPriorityOption,
   ProjectStatusOption,
@@ -38,6 +39,7 @@ import {
   getDefaultProjectPriorityId,
   getDefaultProjectStatusId,
   normalizeProjectTypes,
+  resolveTypeAndSubtypeBySubtypeId,
 } from './projectMeta.js';
 import { addDaysIso, getTodayIso, parseIsoDate } from './today.js';
 import type { VatRateOption } from './variablesSchema.js';
@@ -1764,28 +1766,49 @@ export function buildProjectFromTender(
   const isVatExempt = selectedCompany?.vatPayer === false;
   const defaultVatRate = resolveDefaultVatRate(opts.vatRates);
   const effectiveVatRate = isVatExempt ? 0 : (requestedVatRate ?? defaultVatRate);
+  const configuredTypes = normalizeProjectTypes(opts.projectTypes);
 
-  const copiedValueComponents: TenderPriceComponent[] | undefined =
+  const copiedMilestones: ProjectMilestone[] | undefined =
     Array.isArray(winner.components) && winner.components.length > 0
-      ? winner.components.map((c) => ({
-          id: c.id,
-          name: c.name,
-          amount: roundMoney(c.amount),
-          ...(c.subtypeId ? { subtypeId: c.subtypeId } : {}),
-          kind: c.kind === 'subcontract' ? 'subcontract' : 'own',
-          ...(c.notes ? { notes: c.notes } : {}),
-        }))
+      ? winner.components.map((c) => {
+          const rawAmount = roundMoney(c.amount);
+          const amountNet = isVatExempt
+            ? rawAmount
+            : tender.priceBasis === 'net'
+              ? rawAmount
+              : calcNetFromGross(rawAmount, effectiveVatRate);
+          const amountGross = isVatExempt
+            ? rawAmount
+            : tender.priceBasis === 'net'
+              ? calcGrossFromNet(rawAmount, effectiveVatRate)
+              : rawAmount;
+          const { typeId, subtypeId } = resolveTypeAndSubtypeBySubtypeId(
+            c.subtypeId,
+            configuredTypes
+          );
+          return {
+            id: c.id,
+            name: c.name,
+            ...(typeId ? { typeId } : {}),
+            ...(subtypeId ? { subtypeId } : {}),
+            amountNet,
+            amountGross,
+            isAccepted: false,
+            ...(c.notes ? { notes: c.notes } : {}),
+            source: 'tender',
+          };
+        })
       : undefined;
 
   let projectValue: number | undefined;
   let projectValueGross: number | undefined;
-  const sourceBaseAmount = copiedValueComponents
-    ? roundMoney(copiedValueComponents.reduce((sum, c) => sum + c.amount, 0))
-    : typeof winner.price === 'number' && Number.isFinite(winner.price)
-      ? roundMoney(winner.price)
-      : undefined;
-
-  if (sourceBaseAmount !== undefined) {
+  if (copiedMilestones && copiedMilestones.length > 0) {
+    projectValue = roundMoney(copiedMilestones.reduce((sum, m) => sum + m.amountNet, 0));
+    projectValueGross = isVatExempt
+      ? projectValue
+      : roundMoney(copiedMilestones.reduce((sum, m) => sum + m.amountGross, 0));
+  } else if (typeof winner.price === 'number' && Number.isFinite(winner.price)) {
+    const sourceBaseAmount = roundMoney(winner.price);
     if (isVatExempt) {
       projectValue = sourceBaseAmount;
       projectValueGross = sourceBaseAmount;
@@ -1831,7 +1854,6 @@ export function buildProjectFromTender(
   }
   const description = descParts.join('\n\n');
 
-  const configuredTypes = normalizeProjectTypes(opts.projectTypes);
   let resolvedTypeId: string | undefined;
   if (body.typeId !== undefined && body.typeId !== null && body.typeId !== '') {
     if (typeof body.typeId !== 'string' || !body.typeId.trim()) {
@@ -1919,9 +1941,8 @@ export function buildProjectFromTender(
     clientName: linkedClient ? linkedClient.name : tender.contractingAuthority,
     sourceTenderId: tender.id,
     ...(copiedDeliverables.length > 0 ? { deliverables: copiedDeliverables } : {}),
-    // TODO: Docelowo składowe z przetargu będą tworzyć odbiory częściowe w module ekonomii projektu
-    ...(copiedValueComponents && copiedValueComponents.length > 0
-      ? { valueComponents: copiedValueComponents }
+    ...(copiedMilestones && copiedMilestones.length > 0
+      ? { milestones: copiedMilestones, valueFromMilestones: true }
       : {}),
     revision: 1,
   };

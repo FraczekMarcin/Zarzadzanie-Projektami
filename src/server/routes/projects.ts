@@ -54,12 +54,13 @@ const FINANCE_AUDIT_SCALAR_FIELDS = [
   'projectValueGross',
   'projectVatRate',
   'isBaseContractPaid',
+  'valueFromMilestones',
 ] as const;
 
-const FINANCE_AUDIT_ARRAY_FIELDS = ['quotations', 'costs', 'paymentTranches'] as const;
+const FINANCE_AUDIT_ARRAY_FIELDS = ['quotations', 'costs', 'paymentTranches', 'milestones'] as const;
 
 interface FinanceAuditItemDiff {
-  list: 'quotations' | 'costs' | 'paymentTranches';
+  list: 'quotations' | 'costs' | 'paymentTranches' | 'milestones';
   action: 'added' | 'removed' | 'updated';
   id: string;
   title: string;
@@ -90,7 +91,7 @@ function deepEqualJson(a: unknown, b: unknown): boolean {
 }
 
 function extractItemAmounts(
-  listName: 'quotations' | 'costs' | 'paymentTranches',
+  listName: 'quotations' | 'costs' | 'paymentTranches' | 'milestones',
   item: any
 ): { net: number | null; gross: number | null } {
   if (!item || typeof item !== 'object') {
@@ -151,13 +152,19 @@ function buildFinanceAuditDetails(
 
     for (const afterItem of afterArr) {
       if (!afterItem || typeof afterItem.id !== 'string') continue;
+      const itemLabel =
+        typeof afterItem.title === 'string'
+          ? afterItem.title
+          : typeof afterItem.name === 'string'
+            ? afterItem.name
+            : '';
       const prevItem = beforeById.get(afterItem.id);
       if (!prevItem) {
         items.push({
           list: listName,
           action: 'added',
           id: afterItem.id,
-          title: typeof afterItem.title === 'string' ? afterItem.title : '',
+          title: itemLabel,
           before: null,
           after: extractItemAmounts(listName, afterItem),
         });
@@ -166,7 +173,7 @@ function buildFinanceAuditDetails(
           list: listName,
           action: 'updated',
           id: afterItem.id,
-          title: typeof afterItem.title === 'string' ? afterItem.title : '',
+          title: itemLabel,
           before: extractItemAmounts(listName, prevItem),
           after: extractItemAmounts(listName, afterItem),
         });
@@ -180,7 +187,12 @@ function buildFinanceAuditDetails(
           list: listName,
           action: 'removed',
           id: beforeItem.id,
-          title: typeof beforeItem.title === 'string' ? beforeItem.title : '',
+          title:
+            typeof beforeItem.title === 'string'
+              ? beforeItem.title
+              : typeof beforeItem.name === 'string'
+                ? beforeItem.name
+                : '',
           before: extractItemAmounts(listName, beforeItem),
           after: null,
         });
@@ -354,6 +366,7 @@ export function registerProjectRoutes(
 
       const financeValidation = validateProjectFinanceFields(allowed, undefined, {
         company: selectedCompany,
+        projectTypes: configuredTypes,
       });
       if (!financeValidation.ok) {
         return res.status(400).json({
@@ -649,9 +662,11 @@ export function registerProjectRoutes(
         (typeof newProject.projectValue === 'number' && newProject.projectValue > 0) ||
         (typeof newProject.projectValueGross === 'number' && newProject.projectValueGross > 0) ||
         Boolean(newProject.budget) ||
+        Boolean(newProject.valueFromMilestones) ||
         (Array.isArray(newProject.quotations) && newProject.quotations.length > 0) ||
         (Array.isArray(newProject.costs) && newProject.costs.length > 0) ||
-        (Array.isArray(newProject.paymentTranches) && newProject.paymentTranches.length > 0);
+        (Array.isArray(newProject.paymentTranches) && newProject.paymentTranches.length > 0) ||
+        (Array.isArray(newProject.milestones) && newProject.milestones.length > 0);
       if (hasInitialFinance) {
         const auditDetails = buildFinanceAuditDetails({}, newProject);
         if (auditDetails) {
@@ -936,6 +951,7 @@ export function registerProjectRoutes(
 
       const financeValidation = validateProjectFinanceFields(allowedUpdates, project, {
         company: targetCompany,
+        projectTypes: configuredTypes,
       });
       if (!financeValidation.ok) {
         return res.status(400).json({
@@ -1006,6 +1022,7 @@ export function registerProjectRoutes(
         projectValueGross: project.projectValueGross,
         projectVatRate: project.projectVatRate,
         isBaseContractPaid: project.isBaseContractPaid,
+        valueFromMilestones: project.valueFromMilestones,
         quotations: Array.isArray(project.quotations)
           ? structuredClone(project.quotations)
           : project.quotations,
@@ -1015,6 +1032,9 @@ export function registerProjectRoutes(
         paymentTranches: Array.isArray(project.paymentTranches)
           ? structuredClone(project.paymentTranches)
           : project.paymentTranches,
+        milestones: Array.isArray(project.milestones)
+          ? structuredClone(project.milestones)
+          : project.milestones,
       };
 
       let resolvedPatchClient: Client | null | undefined;
@@ -1048,6 +1068,11 @@ export function registerProjectRoutes(
             key === 'deliverables' ||
             key === 'clientId') &&
           value === undefined
+        ) {
+          delete project[key];
+        } else if (
+          (key === 'milestones' || key === 'valueFromMilestones') &&
+          (value === null || value === undefined)
         ) {
           delete project[key];
         } else if (

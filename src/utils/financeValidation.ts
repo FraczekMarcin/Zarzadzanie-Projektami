@@ -1,3 +1,4 @@
+import type { ProjectSubtypeOption, ProjectTypeOption } from '../types/index.js';
 import { hasForbiddenKeys } from './access.js';
 import {
   calcGrossFromNet,
@@ -13,28 +14,35 @@ import {
 export interface FinanceValidationResult {
   ok: boolean;
   error?: string;
-  itemType?: 'project' | 'quotation' | 'cost' | 'tranche';
+  itemType?: 'project' | 'quotation' | 'cost' | 'tranche' | 'milestone';
   itemId?: string;
   field?: string;
 }
 
 export interface FinanceValidationOptions {
   company?: { vatPayer?: boolean } | null;
+  projectTypes?: ProjectTypeOption[] | null;
 }
 
 export const FINANCE_ARRAY_LIMITS = {
   quotations: 500,
   costs: 500,
   paymentTranches: 100,
+  milestones: 100,
 } as const;
 
 export const FINANCE_STRING_LIMITS = {
   title: 200,
+  name: 200,
   companyName: 200,
   contractorName: 200,
   invoiceNumber: 100,
   notes: 2000,
   unit: 20,
+  typeId: 100,
+  subtypeId: 100,
+  milestoneId: 100,
+  scheduledTaskId: 100,
 } as const;
 
 const GROSS_TOLERANCE_GROSZE = 5; // 0,05 zł
@@ -96,6 +104,8 @@ const COST_ALLOWED_KEYS = new Set([
   'paidAt',
   'sourceQuotationId',
   'scheduledTaskId',
+  'typeId',
+  'subtypeId',
   'notes',
 ]);
 
@@ -108,8 +118,26 @@ const TRANCHE_ALLOWED_KEYS = new Set([
   'isPaid',
   'paidAt',
   'paidAmount',
+  'milestoneId',
   'scheduledTaskId',
   'notes',
+]);
+
+const MILESTONE_SOURCES = new Set(['manual', 'tender']);
+
+const MILESTONE_ALLOWED_KEYS = new Set([
+  'id',
+  'name',
+  'typeId',
+  'subtypeId',
+  'amountNet',
+  'amountGross',
+  'plannedAcceptanceDate',
+  'acceptedAt',
+  'isAccepted',
+  'notes',
+  'source',
+  'scheduledTaskId',
 ]);
 
 function isPlainObject(val: unknown): val is Record<string, any> {
@@ -137,7 +165,7 @@ function isValidOptionalDate(val: unknown): boolean {
 function validateOptionalStringField(
   obj: Record<string, any>,
   field: keyof typeof FINANCE_STRING_LIMITS,
-  itemType: 'quotation' | 'cost' | 'tranche',
+  itemType: 'quotation' | 'cost' | 'tranche' | 'milestone',
   itemId: string
 ): FinanceValidationResult | null {
   const val = obj[field];
@@ -164,6 +192,109 @@ function validateOptionalStringField(
   return null;
 }
 
+function validateTypeAndSubtypeFields(
+  obj: Record<string, any>,
+  itemType: 'cost' | 'milestone',
+  itemId: string,
+  configuredTypes?: readonly ProjectTypeOption[] | null
+): FinanceValidationResult | null {
+  const rawTypeId = obj.typeId;
+  const rawSubtypeId = obj.subtypeId;
+  let resolvedTypeId: string | undefined;
+
+  if (rawTypeId !== undefined && rawTypeId !== null && rawTypeId !== '') {
+    if (typeof rawTypeId !== 'string' || !rawTypeId.trim()) {
+      return {
+        ok: false,
+        error: 'Nieprawidłowy identyfikator rodzaju.',
+        itemType,
+        itemId,
+        field: 'typeId',
+      };
+    }
+    if (rawTypeId.trim().length > FINANCE_STRING_LIMITS.typeId) {
+      return {
+        ok: false,
+        error: `Identyfikator rodzaju przekracza limit ${FINANCE_STRING_LIMITS.typeId} znaków.`,
+        itemType,
+        itemId,
+        field: 'typeId',
+      };
+    }
+    resolvedTypeId = rawTypeId.trim();
+    if (Array.isArray(configuredTypes) && !configuredTypes.some((t) => t && t.id === resolvedTypeId)) {
+      return {
+        ok: false,
+        error: 'Wybrany rodzaj projektu nie istnieje w konfiguracji.',
+        itemType,
+        itemId,
+        field: 'typeId',
+      };
+    }
+  } else if (rawTypeId !== undefined && rawTypeId !== null && typeof rawTypeId !== 'string') {
+    return {
+      ok: false,
+      error: 'Nieprawidłowy identyfikator rodzaju.',
+      itemType,
+      itemId,
+      field: 'typeId',
+    };
+  }
+
+  if (rawSubtypeId !== undefined && rawSubtypeId !== null && rawSubtypeId !== '') {
+    if (typeof rawSubtypeId !== 'string' || !rawSubtypeId.trim()) {
+      return {
+        ok: false,
+        error: 'Nieprawidłowy identyfikator podrodzaju.',
+        itemType,
+        itemId,
+        field: 'subtypeId',
+      };
+    }
+    if (rawSubtypeId.trim().length > FINANCE_STRING_LIMITS.subtypeId) {
+      return {
+        ok: false,
+        error: `Identyfikator podrodzaju przekracza limit ${FINANCE_STRING_LIMITS.subtypeId} znaków.`,
+        itemType,
+        itemId,
+        field: 'subtypeId',
+      };
+    }
+    const trimmedSubId = rawSubtypeId.trim();
+    if (!resolvedTypeId) {
+      return {
+        ok: false,
+        error: 'Podrodzaj wymaga wybrania rodzaju.',
+        itemType,
+        itemId,
+        field: 'subtypeId',
+      };
+    }
+    if (Array.isArray(configuredTypes)) {
+      const parentType = configuredTypes.find((t: ProjectTypeOption) => t && t.id === resolvedTypeId);
+      if (!parentType || !(parentType.subtypes || []).some((s: ProjectSubtypeOption) => s && s.id === trimmedSubId)) {
+        return {
+          ok: false,
+          error: 'Wybrany podrodzaj nie należy do wskazanego rodzaju.',
+          itemType,
+          itemId,
+          field: 'subtypeId',
+        };
+      }
+    }
+  } else if (rawSubtypeId !== undefined && rawSubtypeId !== null && typeof rawSubtypeId !== 'string') {
+    return {
+      ok: false,
+      error: 'Nieprawidłowy identyfikator podrodzaju.',
+      itemType,
+      itemId,
+      field: 'subtypeId',
+    };
+  }
+
+  return null;
+}
+
 function findUnknownKey(obj: Record<string, any>, allowedKeys: Set<string>): string | null {
   for (const key of Object.keys(obj)) {
     if (!allowedKeys.has(key)) {
@@ -185,7 +316,11 @@ function validateExpectedGross(
 
 export function validateProjectFinanceFields(
   patch: Record<string, any>,
-  existingProject?: { projectValue?: number; projectVatRate?: number } | null,
+  existingProject?: {
+    projectValue?: number;
+    projectVatRate?: number;
+    milestones?: Array<{ id: string }> | null;
+  } | null,
   options?: FinanceValidationOptions
 ): FinanceValidationResult {
   if (!patch || typeof patch !== 'object') {
@@ -193,6 +328,18 @@ export function validateProjectFinanceFields(
   }
 
   const isCompanyVatExempt = options?.company?.vatPayer === false;
+  const configuredTypes = options?.projectTypes ?? null;
+
+  if (patch.valueFromMilestones !== undefined && patch.valueFromMilestones !== null) {
+    if (typeof patch.valueFromMilestones !== 'boolean') {
+      return {
+        ok: false,
+        error: 'Flaga "Wartość z elementów" musi być wartością logiczną.',
+        itemType: 'project',
+        field: 'valueFromMilestones',
+      };
+    }
+  }
 
   if (patch.projectValue !== undefined && patch.projectValue !== null) {
     if (typeof patch.projectValue !== 'number' || parseMoney(patch.projectValue) === null) {
@@ -571,6 +718,9 @@ export function validateProjectFinanceFields(
         if (strErr) return strErr;
       }
 
+      const typeErr = validateTypeAndSubtypeFields(c, 'cost', id, configuredTypes);
+      if (typeErr) return typeErr;
+
       if (typeof c.status !== 'string' || !COST_STATUSES.has(c.status)) {
         return {
           ok: false,
@@ -660,6 +810,186 @@ export function validateProjectFinanceFields(
     }
   }
 
+  if (patch.milestones !== undefined && patch.milestones !== null) {
+    if (!Array.isArray(patch.milestones)) {
+      return {
+        ok: false,
+        error: 'Lista odbiorów częściowych musi być tablicą.',
+        itemType: 'milestone',
+      };
+    }
+    if (patch.milestones.length > FINANCE_ARRAY_LIMITS.milestones) {
+      return {
+        ok: false,
+        error: `Zbyt wiele pozycji (maks. ${FINANCE_ARRAY_LIMITS.milestones})`,
+        itemType: 'milestone',
+      };
+    }
+
+    const seenIds = new Set<string>();
+    for (const m of patch.milestones) {
+      if (!isPlainObject(m) || hasForbiddenKeys(m)) {
+        return {
+          ok: false,
+          error: 'Nieprawidłowa struktura odbioru częściowego.',
+          itemType: 'milestone',
+        };
+      }
+      if (typeof m.id !== 'string' || !m.id.trim()) {
+        return {
+          ok: false,
+          error: 'Każdy odbiór częściowy musi posiadać unikalny identyfikator (id).',
+          itemType: 'milestone',
+          field: 'id',
+        };
+      }
+      const id = m.id;
+      if (seenIds.has(id)) {
+        return {
+          ok: false,
+          error: `Duplikat identyfikatora odbioru częściowego "${id}".`,
+          itemType: 'milestone',
+          itemId: id,
+          field: 'id',
+        };
+      }
+      seenIds.add(id);
+
+      const unknownKey = findUnknownKey(m, MILESTONE_ALLOWED_KEYS);
+      if (unknownKey) {
+        return {
+          ok: false,
+          error: `Nieznane pole "${unknownKey}" w odbiorze "${typeof m.name === 'string' && m.name.trim() ? m.name.trim() : id}".`,
+          itemType: 'milestone',
+          itemId: id,
+          field: unknownKey,
+        };
+      }
+
+      if (typeof m.name !== 'string' || !m.name.trim()) {
+        return {
+          ok: false,
+          error: 'Każdy odbiór częściowy musi posiadać nazwę.',
+          itemType: 'milestone',
+          itemId: id,
+          field: 'name',
+        };
+      }
+      if (m.name.length > FINANCE_STRING_LIMITS.name) {
+        return {
+          ok: false,
+          error: `Nazwa odbioru częściowego przekracza limit ${FINANCE_STRING_LIMITS.name} znaków.`,
+          itemType: 'milestone',
+          itemId: id,
+          field: 'name',
+        };
+      }
+
+      for (const strField of ['notes', 'scheduledTaskId'] as const) {
+        const strErr = validateOptionalStringField(m, strField, 'milestone', id);
+        if (strErr) return strErr;
+      }
+
+      const typeErr = validateTypeAndSubtypeFields(m, 'milestone', id, configuredTypes);
+      if (typeErr) return typeErr;
+
+      if (typeof m.isAccepted !== 'boolean') {
+        return {
+          ok: false,
+          error: `Pole "isAccepted" odbioru "${m.name.trim()}" musi być wartością logiczną.`,
+          itemType: 'milestone',
+          itemId: id,
+          field: 'isAccepted',
+        };
+      }
+
+      if (typeof m.source !== 'string' || !MILESTONE_SOURCES.has(m.source)) {
+        return {
+          ok: false,
+          error: `Nieprawidłowe źródło odbioru częściowego "${m.name.trim()}" (dozwolone: manual, tender).`,
+          itemType: 'milestone',
+          itemId: id,
+          field: 'source',
+        };
+      }
+
+      if (typeof m.amountNet !== 'number' || parseMoney(m.amountNet) === null) {
+        return {
+          ok: false,
+          error: MONEY_PRECISION_ERROR,
+          itemType: 'milestone',
+          itemId: id,
+          field: 'amountNet',
+        };
+      }
+      if (typeof m.amountGross !== 'number' || parseMoney(m.amountGross) === null) {
+        return {
+          ok: false,
+          error: MONEY_PRECISION_ERROR,
+          itemType: 'milestone',
+          itemId: id,
+          field: 'amountGross',
+        };
+      }
+
+      const milestoneGrossCheck = validateExpectedGross(
+        m.amountNet,
+        m.amountGross,
+        effectiveProjectVatRate
+      );
+      const exemptMilestoneCheck = isCompanyVatExempt
+        ? validateExpectedGross(m.amountNet, m.amountGross, 0)
+        : null;
+      if (!milestoneGrossCheck.valid && !(exemptMilestoneCheck && exemptMilestoneCheck.valid)) {
+        const expectedText = isCompanyVatExempt
+          ? `${formatMoney(exemptMilestoneCheck!.expectedGross)} zł przy VAT 0% (ZW)`
+          : `${formatMoney(milestoneGrossCheck.expectedGross)} zł przy VAT ${effectiveProjectVatRate}%`;
+        return {
+          ok: false,
+          error: `Niespójna kwota brutto odbioru "${m.name.trim()}" (oczekiwano ok. ${expectedText}).`,
+          itemType: 'milestone',
+          itemId: id,
+          field: 'amountGross',
+        };
+      }
+
+      if (!isValidOptionalDate(m.plannedAcceptanceDate)) {
+        return {
+          ok: false,
+          error: 'Nieprawidłowy format planowanej daty odbioru (oczekiwano RRRR-MM-DD).',
+          itemType: 'milestone',
+          itemId: id,
+          field: 'plannedAcceptanceDate',
+        };
+      }
+      if (!isValidOptionalDate(m.acceptedAt)) {
+        return {
+          ok: false,
+          error: 'Nieprawidłowy format daty odbioru (oczekiwano RRRR-MM-DD).',
+          itemType: 'milestone',
+          itemId: id,
+          field: 'acceptedAt',
+        };
+      }
+    }
+  }
+
+  const effectiveMilestones =
+    patch.milestones !== undefined
+      ? Array.isArray(patch.milestones)
+        ? patch.milestones
+        : []
+      : Array.isArray(existingProject?.milestones)
+        ? existingProject.milestones
+        : null;
+  const knownMilestoneIds = effectiveMilestones
+    ? new Set(
+        effectiveMilestones
+          .filter((m: any) => m && typeof m.id === 'string' && m.id.trim())
+          .map((m: any) => m.id.trim())
+      )
+    : null;
+
   if (patch.paymentTranches !== undefined) {
     if (!Array.isArray(patch.paymentTranches)) {
       return {
@@ -735,8 +1065,22 @@ export function validateProjectFinanceFields(
         };
       }
 
-      const notesErr = validateOptionalStringField(t, 'notes', 'tranche', id);
-      if (notesErr) return notesErr;
+      for (const strField of ['notes', 'milestoneId', 'scheduledTaskId'] as const) {
+        const strErr = validateOptionalStringField(t, strField, 'tranche', id);
+        if (strErr) return strErr;
+      }
+
+      if (typeof t.milestoneId === 'string' && t.milestoneId.trim() && knownMilestoneIds) {
+        if (!knownMilestoneIds.has(t.milestoneId.trim())) {
+          return {
+            ok: false,
+            error: `Transza "${t.title.trim()}" odwołuje się do nieistniejącego odbioru częściowego.`,
+            itemType: 'tranche',
+            itemId: id,
+            field: 'milestoneId',
+          };
+        }
+      }
 
       if (typeof t.amountNet !== 'number' || parseMoney(t.amountNet) === null) {
         return {

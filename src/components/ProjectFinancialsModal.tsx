@@ -8,11 +8,17 @@ import type {
   CostItem,
   CostCategory,
   PaymentTranche,
+  ProjectMilestone,
   Company,
 } from '../types';
 import type { FinancePatchSaveResult } from '../hooks/useServerSync';
 import type { FormSubmitResult } from '../hooks/useFormSubmit';
-import { isProjectStatusClosed } from '../utils/projectMeta';
+import {
+  getActiveProjectTypes,
+  getProjectDisplayName,
+  isProjectStatusClosed,
+  normalizeProjectTypes,
+} from '../utils/projectMeta';
 import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
 import { useVariables } from '../hooks/useVariables';
@@ -25,10 +31,13 @@ import { ProjectNameLabel } from './ProjectNameLabel';
 import { ClientCombobox } from './ClientCombobox';
 import {
   buildFinancePatch,
+  computeMilestonePaymentSummaries,
   computeProjectFinance,
   isPaymentOverdue,
 } from '../utils/finance';
+import { schedulePaymentItemOnServer } from '../utils/economy';
 import {
+  addMoney,
   calcGrossFromNet,
   calcNetFromGross,
   formatMoney,
@@ -43,6 +52,7 @@ import {
   X,
   Building2,
   Calendar,
+  CalendarPlus,
   Plus,
   Trash2,
   DollarSign,
@@ -64,7 +74,10 @@ import {
   RefreshCw,
   Lock,
   ExternalLink,
+  ListChecks,
 } from 'lucide-react';
+
+export type FinancialsModalTab = 'quotations' | 'milestones' | 'costs' | 'client' | 'summary';
 
 interface ProjectFinancialsModalProps {
   isOpen: boolean;
@@ -85,7 +98,9 @@ interface ProjectFinancialsModalProps {
     expectedRevision?: number
   ) => Promise<FinancePatchSaveResult>;
   onRefreshProject?: (freshProject: Project) => void;
-  initialTab?: 'quotations' | 'costs' | 'client' | 'summary';
+  onTaskCreated?: (createdTask: Task, revision?: number) => void;
+  onOpenTask?: (task: Task) => void;
+  initialTab?: FinancialsModalTab;
   onItemsMarkedPaid?: (linkedTaskIds: string[]) => void;
 }
 
@@ -125,6 +140,8 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   onSaveProject,
   onSaveFinancePatch,
   onRefreshProject,
+  onTaskCreated,
+  onOpenTask,
   initialTab = 'quotations',
   onItemsMarkedPaid,
 }) => {
@@ -138,7 +155,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     currentUser ?? (isAdmin ? ({ id: 'admin', role: 'admin' } as User) : null);
   const canEdit = canEditFinance(effectiveUser, project);
 
-  const [activeTab, setActiveTab] = useState<'quotations' | 'costs' | 'client' | 'summary'>(initialTab);
+  const [activeTab, setActiveTab] = useState<FinancialsModalTab>(initialTab);
   const [highlightedCostId, setHighlightedCostId] = useState<string | null>(null);
 
   // Client form fields
@@ -152,11 +169,25 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   const [diskPath, setDiskPath] = useState(project.diskPath || '');
   const [copiedPath, setCopiedPath] = useState(false);
 
-  // Available VAT rates & project statuses from server-synced system variables
+  // Available VAT rates, project statuses, types & task types from server-synced system variables
   const {
     vatRates: vatRateOptions,
     projectStatuses,
+    projectTypes: rawProjectTypes,
+    taskTypes,
   } = useVariables();
+  const normalizedProjectTypes = React.useMemo(
+    () => normalizeProjectTypes(rawProjectTypes),
+    [rawProjectTypes]
+  );
+  const activeProjectTypes = React.useMemo(
+    () => getActiveProjectTypes(rawProjectTypes),
+    [rawProjectTypes]
+  );
+  const defaultTaskType = React.useMemo(() => {
+    const def = taskTypes.find((t) => t.isDefault) || taskTypes[0];
+    return def?.id || 'rysunek';
+  }, [taskTypes]);
   const isDark = useIsDarkTheme();
   const projectCompany = project.companyId
     ? companies.find((c) => c.id === project.companyId)
@@ -276,6 +307,8 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   const [newCostTaskId, setNewCostTaskId] = useState<string>('');
   const [newCostDueDate, setNewCostDueDate] = useState('');
   const [newCostStatus, setNewCostStatus] = useState<'planned' | 'incurred' | 'paid'>('planned');
+  const [newCostTypeId, setNewCostTypeId] = useState<string>('');
+  const [newCostSubtypeId, setNewCostSubtypeId] = useState<string>('');
 
   // Inline Edit & Confirm State — Costs
   const [editingCostId, setEditingCostId] = useState<string | null>(null);
@@ -283,6 +316,8 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     title: string;
     category: CostCategory;
     taskId: string;
+    typeId: string;
+    subtypeId: string;
     contractorName: string;
     invoiceNumber: string;
     vatRate: number;
@@ -310,6 +345,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   const [newTranchePaidAt, setNewTranchePaidAt] = useState('');
   const [newTranchePaidAmountStr, setNewTranchePaidAmountStr] = useState('');
   const [newTranchePaidAmountError, setNewTranchePaidAmountError] = useState<string | undefined>();
+  const [newTrancheMilestoneId, setNewTrancheMilestoneId] = useState('');
 
   // Inline Edit & Confirm State — Tranches
   const [editingTrancheId, setEditingTrancheId] = useState<string | null>(null);
@@ -320,12 +356,60 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     netError?: string;
     grossError?: string;
     dueDate: string;
+    milestoneId: string;
     isPaid: boolean;
     paidAt: string;
     paidAmountStr: string;
     paidAmountError?: string;
   } | null>(null);
   const [confirmDeleteTrancheId, setConfirmDeleteTrancheId] = useState<string | null>(null);
+
+  // Partial Acceptance Milestones State (Odbiory częściowe)
+  const [milestones, setMilestones] = useState<ProjectMilestone[]>(() =>
+    project.milestones || []
+  );
+  const [valueFromMilestones, setValueFromMilestones] = useState<boolean>(() =>
+    Boolean(project.valueFromMilestones)
+  );
+  const [newMilestoneName, setNewMilestoneName] = useState('');
+  const [newMilestoneTypeId, setNewMilestoneTypeId] = useState('');
+  const [newMilestoneSubtypeId, setNewMilestoneSubtypeId] = useState('');
+  const [newMilestoneNetStr, setNewMilestoneNetStr] = useState('');
+  const [newMilestoneGrossStr, setNewMilestoneGrossStr] = useState('');
+  const [newMilestoneNetError, setNewMilestoneNetError] = useState<string | undefined>();
+  const [newMilestoneGrossError, setNewMilestoneGrossError] = useState<string | undefined>();
+  const [newMilestonePlannedDate, setNewMilestonePlannedDate] = useState('');
+  const [newMilestoneIsAccepted, setNewMilestoneIsAccepted] = useState(false);
+  const [newMilestoneAcceptedAt, setNewMilestoneAcceptedAt] = useState('');
+  const [newMilestoneNotes, setNewMilestoneNotes] = useState('');
+
+  const [editingMilestoneId, setEditingMilestoneId] = useState<string | null>(null);
+  const [editMilestoneDraft, setEditMilestoneDraft] = useState<{
+    name: string;
+    typeId: string;
+    subtypeId: string;
+    amountNetStr: string;
+    amountGrossStr: string;
+    netError?: string;
+    grossError?: string;
+    plannedAcceptanceDate: string;
+    isAccepted: boolean;
+    acceptedAt: string;
+    notes: string;
+  } | null>(null);
+  const [confirmDeleteMilestoneId, setConfirmDeleteMilestoneId] = useState<string | null>(null);
+  const [schedulingMilestoneId, setSchedulingMilestoneId] = useState<string | null>(null);
+  const [quickTrancheMilestoneId, setQuickTrancheMilestoneId] = useState<string | null>(null);
+  const [quickTrancheDraft, setQuickTrancheDraft] = useState<{
+    title: string;
+    amountNetStr: string;
+    amountGrossStr: string;
+    netError?: string;
+    grossError?: string;
+    dueDate: string;
+    isPaid: boolean;
+    paidAt: string;
+  } | null>(null);
 
   // Save / Server Error / Conflict State
   const [isSaving, setIsSaving] = useState(false);
@@ -334,7 +418,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   const conflictAlertRef = useRef<HTMLDivElement>(null);
   const [saveError, setSaveError] = useState<{
     error: string;
-    itemType?: 'project' | 'quotation' | 'cost' | 'tranche';
+    itemType?: 'project' | 'quotation' | 'cost' | 'tranche' | 'milestone';
     itemId?: string;
     field?: string;
   } | null>(null);
@@ -370,9 +454,11 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     baseGrossStr: string;
     projectVatRate: number;
     isBaseContractPaid: boolean;
+    valueFromMilestones: boolean;
     quotations: QuotationItem[];
     costs: CostItem[];
     paymentTranches: PaymentTranche[];
+    milestones: ProjectMilestone[];
   }) => JSON.stringify(vals);
 
   const [baselineSnapshot, setBaselineSnapshot] = useState<string>(() =>
@@ -401,6 +487,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
         project.isBaseContractPaid !== undefined
           ? Boolean(project.isBaseContractPaid)
           : isProjectStatusClosed(project.status, projectStatuses),
+      valueFromMilestones: Boolean(project.valueFromMilestones),
       quotations: (project.quotations || []).map((q) => ({
         ...q,
         companyName: q.companyName || project.clientName || 'Inwestor Główny',
@@ -413,6 +500,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
         isPaid: c.isPaid !== undefined ? c.isPaid : c.status === 'paid',
       })),
       paymentTranches: project.paymentTranches || [],
+      milestones: project.milestones || [],
     })
   );
 
@@ -431,15 +519,19 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     baseGrossStr,
     projectVatRate,
     isBaseContractPaid,
+    valueFromMilestones,
     quotations,
     costs,
     paymentTranches,
+    milestones,
   });
 
   const hasUnsavedInlineDraft = Boolean(
     editingQuoteId ||
       editingCostId ||
       editingTrancheId ||
+      editingMilestoneId ||
+      quickTrancheMilestoneId ||
       newQuoteTitle.trim() ||
       newQuotePriceStr.trim() ||
       newCostTitle.trim() ||
@@ -447,7 +539,10 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       newCostAmountGrossStr.trim() ||
       newTrancheTitle.trim() ||
       newTrancheNetStr.trim() ||
-      newTrancheGrossStr.trim()
+      newTrancheGrossStr.trim() ||
+      newMilestoneName.trim() ||
+      newMilestoneNetStr.trim() ||
+      newMilestoneGrossStr.trim()
   );
 
   const isDirty =
@@ -529,12 +624,15 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     projectValueGross: baseProjectValueGross,
     projectVatRate,
     isBaseContractPaid,
+    valueFromMilestones,
     quotations,
     costs,
     paymentTranches,
+    milestones,
   };
 
   const finance = computeProjectFinance(draftProjectSnapshot, projectCompany);
+  const milestoneSummaries = computeMilestonePaymentSummaries(draftProjectSnapshot, projectCompany);
   const effectiveTrancheVat = isVatExempt ? 0 : projectVatRate;
   const hasZeroVatOption = vatRateOptions.some((v) => (v.value ?? v.rate) === 0);
   const selectedQuotations = quotations.filter((q) => q.isSelected !== false);
@@ -542,6 +640,53 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   const unlinkedCostQuotes = selectedQuotations.filter(
     (q) => q.type === 'koszt' && !q.linkedCostId
   );
+
+  const getTypeOptionsForSelect = (currentTypeId?: string) => {
+    if (!currentTypeId || activeProjectTypes.some((t) => t.id === currentTypeId)) {
+      return activeProjectTypes;
+    }
+    const inactive = normalizedProjectTypes.find((t) => t.id === currentTypeId);
+    return inactive ? [...activeProjectTypes, inactive] : activeProjectTypes;
+  };
+
+  const getSubtypeOptionsForSelect = (typeId?: string, currentSubtypeId?: string) => {
+    if (!typeId) return [];
+    const t = normalizedProjectTypes.find((item) => item.id === typeId);
+    if (!t) return [];
+    const activeSubs = t.subtypes.filter((s) => s.isActive);
+    if (!currentSubtypeId || activeSubs.some((s) => s.id === currentSubtypeId)) {
+      return activeSubs;
+    }
+    const inactiveSub = t.subtypes.find((s) => s.id === currentSubtypeId);
+    return inactiveSub ? [...activeSubs, inactiveSub] : activeSubs;
+  };
+
+  const resolveTypeAndSubtypeLabels = (typeId?: string, subtypeId?: string) => {
+    const t = typeId ? normalizedProjectTypes.find((item) => item.id === typeId) : undefined;
+    const s =
+      subtypeId && t ? t.subtypes.find((sub) => sub.id === subtypeId) : undefined;
+    return {
+      typeLabel: t?.label || (typeId ? typeId : undefined),
+      subtypeLabel: s?.label || (subtypeId ? subtypeId : undefined),
+    };
+  };
+
+  const syncBaseFromMilestones = (nextMilestones: ProjectMilestone[]) => {
+    const sumNet = addMoney(...nextMilestones.map((m) => m.amountNet || 0));
+    const sumGross = isVatExempt
+      ? sumNet
+      : addMoney(
+          ...nextMilestones.map((m) =>
+            m.amountGross !== undefined
+              ? m.amountGross
+              : calcGrossFromNet(m.amountNet || 0, projectVatRate)
+          )
+        );
+    setBaseNetStr(sumNet > 0 ? formatMoney(sumNet) : '');
+    setBaseGrossStr(sumGross > 0 ? formatMoney(sumGross) : '');
+    setBaseNetError(undefined);
+    setBaseGrossError(undefined);
+  };
 
   // Rehydrate modal states when user clicks "Odśwież dane projektu" po 409
   const applyFreshProjectToModal = (fresh: Project) => {
@@ -566,6 +711,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       fresh.isBaseContractPaid !== undefined
         ? Boolean(fresh.isBaseContractPaid)
         : isProjectStatusClosed(fresh.status, projectStatuses);
+    const nextValueFromMilestones = Boolean(fresh.valueFromMilestones);
     const nextQuotations = (fresh.quotations || []).map((q) => ({
       ...q,
       companyName: q.companyName || fresh.clientName || 'Inwestor Główny',
@@ -578,6 +724,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       isPaid: c.isPaid !== undefined ? c.isPaid : c.status === 'paid',
     }));
     const nextTranches = fresh.paymentTranches || [];
+    const nextMilestones = fresh.milestones || [];
 
     setClientId(fresh.clientId || '');
     setClientName(fresh.clientName || '');
@@ -595,9 +742,11 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     setBaseNetError(undefined);
     setBaseGrossError(undefined);
     setIsBaseContractPaid(nextBasePaid);
+    setValueFromMilestones(nextValueFromMilestones);
     setQuotations(nextQuotations);
     setCosts(nextCosts);
     setPaymentTranches(nextTranches);
+    setMilestones(nextMilestones);
     setBaselineSnapshot(
       buildFinanceSnapshot({
         clientId: fresh.clientId || '',
@@ -614,9 +763,11 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
         baseGrossStr: nextBaseGrossStr,
         projectVatRate: freshVat,
         isBaseContractPaid: nextBasePaid,
+        valueFromMilestones: nextValueFromMilestones,
         quotations: nextQuotations,
         costs: nextCosts,
         paymentTranches: nextTranches,
+        milestones: nextMilestones,
       })
     );
     setEditingQuoteId(null);
@@ -625,6 +776,10 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     setEditCostDraft(null);
     setEditingTrancheId(null);
     setEditTrancheDraft(null);
+    setEditingMilestoneId(null);
+    setEditMilestoneDraft(null);
+    setQuickTrancheMilestoneId(null);
+    setQuickTrancheDraft(null);
     setSaveError(null);
     setConflictState(null);
     onRefreshProject?.(fresh);
@@ -698,17 +853,29 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       setBaseGrossStr(formatMoney(calcGrossFromNet(parsedNet, newVat)));
       setBaseGrossError(undefined);
     }
-    // Synchronize tranche gross preview values on VAT change
+    // Synchronize tranche and milestone gross preview values on VAT change
     setPaymentTranches((prev) =>
       prev.map((t) => ({
         ...t,
         amountGross: calcGrossFromNet(t.amountNet, newVat),
       }))
     );
+    setMilestones((prev) =>
+      prev.map((m) => ({
+        ...m,
+        amountGross: calcGrossFromNet(m.amountNet, newVat),
+      }))
+    );
     if (newTrancheNetStr.trim() !== '') {
       const pNet = parseMoney(newTrancheNetStr);
       if (pNet !== null) {
         setNewTrancheGrossStr(formatMoney(calcGrossFromNet(pNet, newVat)));
+      }
+    }
+    if (newMilestoneNetStr.trim() !== '') {
+      const pNet = parseMoney(newMilestoneNetStr);
+      if (pNet !== null) {
+        setNewMilestoneGrossStr(formatMoney(calcGrossFromNet(pNet, newVat)));
       }
     }
   };
@@ -1138,6 +1305,8 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       id: `cst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       projectId: project.id,
       taskId: newCostTaskId || undefined,
+      ...(newCostTypeId ? { typeId: newCostTypeId } : {}),
+      ...(newCostSubtypeId ? { subtypeId: newCostSubtypeId } : {}),
       title: newCostTitle.trim(),
       category: newCostCategory,
       amountNet: parsedNewCostNet,
@@ -1162,6 +1331,8 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     setNewCostInvoice('');
     setNewCostDueDate('');
     setNewCostStatus('planned');
+    setNewCostTypeId('');
+    setNewCostSubtypeId('');
   };
 
   const handleToggleCostPaid = (id: string) => {
@@ -1195,6 +1366,8 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       title: c.title,
       category: c.category,
       taskId: c.taskId || '',
+      typeId: c.typeId || '',
+      subtypeId: c.subtypeId || '',
       contractorName: c.contractorName || '',
       invoiceNumber: c.invoiceNumber || '',
       vatRate: inferredVat >= 0 && inferredVat <= 100 ? inferredVat : 23,
@@ -1240,6 +1413,8 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
               title: editCostDraft.title.trim(),
               category: editCostDraft.category,
               taskId: editCostDraft.taskId || undefined,
+              typeId: editCostDraft.typeId || undefined,
+              subtypeId: editCostDraft.typeId && editCostDraft.subtypeId ? editCostDraft.subtypeId : undefined,
               contractorName: editCostDraft.contractorName.trim() || undefined,
               invoiceNumber: editCostDraft.invoiceNumber.trim() || undefined,
               vatRate: editCostDraft.vatRate,
@@ -1374,6 +1549,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       amountNet: parsedNewTrancheNet,
       amountGross: gross,
       dueDate: newTrancheDueDate || undefined,
+      ...(newTrancheMilestoneId ? { milestoneId: newTrancheMilestoneId } : {}),
       isPaid: newTrancheIsPaid,
       paidAt: newTrancheIsPaid ? newTranchePaidAt || getTodayIso() : undefined,
       paidAmount:
@@ -1389,6 +1565,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     setNewTrancheNetError(undefined);
     setNewTrancheGrossError(undefined);
     setNewTrancheDueDate('');
+    setNewTrancheMilestoneId('');
     setNewTrancheIsPaid(false);
     setNewTranchePaidAt('');
     setNewTranchePaidAmountStr('');
@@ -1419,6 +1596,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       amountNetStr: formatMoney(t.amountNet),
       amountGrossStr: isVatExempt ? formatMoney(t.amountNet) : formatMoney(t.amountGross),
       dueDate: t.dueDate || '',
+      milestoneId: t.milestoneId || '',
       isPaid: t.isPaid,
       paidAt: t.paidAt || '',
       paidAmountStr: getOptionalMoneyStr(t.paidAmount),
@@ -1461,6 +1639,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
               amountNet: netRes.value!,
               amountGross: isVatExempt ? netRes.value! : grossRes.value!,
               dueDate: editTrancheDraft.dueDate || undefined,
+              milestoneId: editTrancheDraft.milestoneId || undefined,
               isPaid: editTrancheDraft.isPaid,
               paidAt: editTrancheDraft.isPaid ? editTrancheDraft.paidAt || getTodayIso() : undefined,
               paidAmount: paidRes.value !== null ? paidRes.value : undefined,
@@ -1477,6 +1656,390 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     setPaymentTranches((prev) => prev.filter((t) => t.id !== id));
     setConfirmDeleteTrancheId(null);
     if (editingTrancheId === id) cancelEditTranche();
+  };
+
+  // --- Partial Acceptance Milestones Handlers (Odbiory częściowe) ---
+  const handleToggleValueFromMilestones = (nextEnabled: boolean) => {
+    if (!canEdit) return;
+    setValueFromMilestones(nextEnabled);
+    if (nextEnabled) {
+      syncBaseFromMilestones(milestones);
+    }
+  };
+
+  const handleNewMilestoneNetChange = (raw: string) => {
+    setNewMilestoneNetStr(raw);
+    if (raw.trim() === '') {
+      setNewMilestoneNetError(undefined);
+      setNewMilestoneGrossStr('');
+      setNewMilestoneGrossError(undefined);
+      return;
+    }
+    const res = validateMoneyInput(raw, { allowEmpty: true });
+    if (!res.valid) {
+      setNewMilestoneNetError(res.error);
+    } else {
+      setNewMilestoneNetError(undefined);
+      if (res.value !== null) {
+        setNewMilestoneGrossStr(formatMoney(calcGrossFromNet(res.value, effectiveTrancheVat)));
+        setNewMilestoneGrossError(undefined);
+      }
+    }
+  };
+
+  const handleNewMilestoneNetBlur = () => {
+    const parsed = parseMoney(newMilestoneNetStr);
+    if (newMilestoneNetStr.trim() !== '' && parsed !== null) {
+      setNewMilestoneNetStr(formatMoney(parsed));
+    }
+  };
+
+  const handleNewMilestoneGrossChange = (raw: string) => {
+    if (isVatExempt) return;
+    setNewMilestoneGrossStr(raw);
+    if (raw.trim() === '') {
+      setNewMilestoneGrossError(undefined);
+      setNewMilestoneNetStr('');
+      setNewMilestoneNetError(undefined);
+      return;
+    }
+    const res = validateMoneyInput(raw, { allowEmpty: true });
+    if (!res.valid) {
+      setNewMilestoneGrossError(res.error);
+    } else {
+      setNewMilestoneGrossError(undefined);
+      if (res.value !== null) {
+        setNewMilestoneNetStr(formatMoney(calcNetFromGross(res.value, effectiveTrancheVat)));
+        setNewMilestoneNetError(undefined);
+      }
+    }
+  };
+
+  const handleNewMilestoneGrossBlur = () => {
+    const parsed = parseMoney(newMilestoneGrossStr);
+    if (newMilestoneGrossStr.trim() !== '' && parsed !== null) {
+      setNewMilestoneGrossStr(formatMoney(parsed));
+    }
+  };
+
+  const parsedNewMilestoneNet = parseMoney(newMilestoneNetStr);
+  const parsedNewMilestoneGross = parseMoney(newMilestoneGrossStr);
+  const canSubmitNewMilestone =
+    canEdit &&
+    milestones.length < 100 &&
+    newMilestoneName.trim().length > 0 &&
+    parsedNewMilestoneNet !== null &&
+    parsedNewMilestoneNet >= 0 &&
+    !newMilestoneNetError &&
+    !newMilestoneGrossError;
+
+  const handleAddMilestone = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSubmitNewMilestone || parsedNewMilestoneNet === null) return;
+
+    const gross = isVatExempt
+      ? parsedNewMilestoneNet
+      : parsedNewMilestoneGross !== null
+        ? parsedNewMilestoneGross
+        : calcGrossFromNet(parsedNewMilestoneNet, effectiveTrancheVat);
+
+    const newMs: ProjectMilestone = {
+      id: `ms-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: newMilestoneName.trim().slice(0, 200),
+      ...(newMilestoneTypeId ? { typeId: newMilestoneTypeId } : {}),
+      ...(newMilestoneTypeId && newMilestoneSubtypeId ? { subtypeId: newMilestoneSubtypeId } : {}),
+      amountNet: parsedNewMilestoneNet,
+      amountGross: gross,
+      ...(newMilestonePlannedDate ? { plannedAcceptanceDate: newMilestonePlannedDate } : {}),
+      isAccepted: newMilestoneIsAccepted,
+      ...(newMilestoneIsAccepted ? { acceptedAt: newMilestoneAcceptedAt || getTodayIso() } : {}),
+      ...(newMilestoneNotes.trim() ? { notes: newMilestoneNotes.trim() } : {}),
+      source: 'manual',
+    };
+
+    const nextMilestones = [...milestones, newMs];
+    setMilestones(nextMilestones);
+    if (valueFromMilestones) {
+      syncBaseFromMilestones(nextMilestones);
+    }
+
+    setNewMilestoneName('');
+    setNewMilestoneTypeId('');
+    setNewMilestoneSubtypeId('');
+    setNewMilestoneNetStr('');
+    setNewMilestoneGrossStr('');
+    setNewMilestoneNetError(undefined);
+    setNewMilestoneGrossError(undefined);
+    setNewMilestonePlannedDate('');
+    setNewMilestoneIsAccepted(false);
+    setNewMilestoneAcceptedAt('');
+    setNewMilestoneNotes('');
+  };
+
+  const handleToggleMilestoneAccepted = (id: string) => {
+    if (!canEdit) return;
+    setMilestones((prev) =>
+      prev.map((m) =>
+        m.id === id
+          ? {
+              ...m,
+              isAccepted: !m.isAccepted,
+              acceptedAt: !m.isAccepted ? m.acceptedAt || getTodayIso() : undefined,
+            }
+          : m
+      )
+    );
+  };
+
+  const startEditMilestone = (m: ProjectMilestone) => {
+    if (!canEdit) return;
+    setEditingMilestoneId(m.id);
+    setConfirmDeleteMilestoneId(null);
+    setQuickTrancheMilestoneId(null);
+    setQuickTrancheDraft(null);
+    setEditMilestoneDraft({
+      name: m.name,
+      typeId: m.typeId || '',
+      subtypeId: m.subtypeId || '',
+      amountNetStr: formatMoney(m.amountNet),
+      amountGrossStr: isVatExempt ? formatMoney(m.amountNet) : formatMoney(m.amountGross),
+      plannedAcceptanceDate: m.plannedAcceptanceDate || '',
+      isAccepted: Boolean(m.isAccepted),
+      acceptedAt: m.acceptedAt || '',
+      notes: m.notes || '',
+    });
+  };
+
+  const cancelEditMilestone = () => {
+    setEditingMilestoneId(null);
+    setEditMilestoneDraft(null);
+  };
+
+  const saveEditMilestone = (id: string) => {
+    if (!canEdit || !editMilestoneDraft) return;
+    const netRes = validateMoneyInput(editMilestoneDraft.amountNetStr, { allowEmpty: false });
+    const grossRes = isVatExempt
+      ? netRes
+      : validateMoneyInput(editMilestoneDraft.amountGrossStr, { allowEmpty: false });
+
+    if (!editMilestoneDraft.name.trim() || !netRes.valid || !grossRes.valid) {
+      setEditMilestoneDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              netError: netRes.valid ? undefined : netRes.error,
+              grossError: grossRes.valid ? undefined : grossRes.error,
+            }
+          : null
+      );
+      return;
+    }
+
+    const nextMilestones = milestones.map((m) =>
+      m.id === id
+        ? {
+            ...m,
+            name: editMilestoneDraft.name.trim().slice(0, 200),
+            typeId: editMilestoneDraft.typeId || undefined,
+            subtypeId:
+              editMilestoneDraft.typeId && editMilestoneDraft.subtypeId
+                ? editMilestoneDraft.subtypeId
+                : undefined,
+            amountNet: netRes.value!,
+            amountGross: isVatExempt ? netRes.value! : grossRes.value!,
+            plannedAcceptanceDate: editMilestoneDraft.plannedAcceptanceDate || undefined,
+            isAccepted: editMilestoneDraft.isAccepted,
+            acceptedAt: editMilestoneDraft.isAccepted
+              ? editMilestoneDraft.acceptedAt || getTodayIso()
+              : undefined,
+            notes: editMilestoneDraft.notes.trim() || undefined,
+          }
+        : m
+    );
+
+    setMilestones(nextMilestones);
+    if (valueFromMilestones) {
+      syncBaseFromMilestones(nextMilestones);
+    }
+    cancelEditMilestone();
+  };
+
+  const handleDeleteMilestone = (id: string) => {
+    if (!canEdit) return;
+    const nextMilestones = milestones.filter((m) => m.id !== id);
+    setMilestones(nextMilestones);
+    // Wyczyść powiązania milestoneId w transzach, aby nie zostawić osieroconych referencji
+    setPaymentTranches((prev) =>
+      prev.map((t) => (t.milestoneId === id ? { ...t, milestoneId: undefined } : t))
+    );
+    if (valueFromMilestones) {
+      syncBaseFromMilestones(nextMilestones);
+    }
+    setConfirmDeleteMilestoneId(null);
+    if (editingMilestoneId === id) cancelEditMilestone();
+    if (quickTrancheMilestoneId === id) {
+      setQuickTrancheMilestoneId(null);
+      setQuickTrancheDraft(null);
+    }
+  };
+
+  const openQuickTrancheForMilestone = (msSummary: (typeof milestoneSummaries)[number]) => {
+    if (!canEdit) return;
+    const m = msSummary.milestone;
+    const defaultNet = msSummary.remainingNet > 0 ? msSummary.remainingNet : m.amountNet;
+    const defaultGross = isVatExempt
+      ? defaultNet
+      : calcGrossFromNet(defaultNet, effectiveTrancheVat);
+    setEditingMilestoneId(null);
+    setEditMilestoneDraft(null);
+    setConfirmDeleteMilestoneId(null);
+    setQuickTrancheMilestoneId(m.id);
+    setQuickTrancheDraft({
+      title: m.name,
+      amountNetStr: defaultNet > 0 ? formatMoney(defaultNet) : '',
+      amountGrossStr: defaultGross > 0 ? formatMoney(defaultGross) : '',
+      dueDate: m.plannedAcceptanceDate || '',
+      isPaid: false,
+      paidAt: '',
+    });
+  };
+
+  const submitQuickTrancheForMilestone = (milestoneId: string) => {
+    if (!canEdit || !quickTrancheDraft) return;
+    const netRes = validateMoneyInput(quickTrancheDraft.amountNetStr, { requiredPositive: true });
+    const grossRes = isVatExempt
+      ? netRes
+      : validateMoneyInput(quickTrancheDraft.amountGrossStr, { requiredPositive: true });
+
+    if (!quickTrancheDraft.title.trim() || !netRes.valid || !grossRes.valid) {
+      setQuickTrancheDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              netError: netRes.valid ? undefined : netRes.error,
+              grossError: grossRes.valid ? undefined : grossRes.error,
+            }
+          : null
+      );
+      return;
+    }
+
+    const newTranche: PaymentTranche = {
+      id: `trn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: quickTrancheDraft.title.trim(),
+      amountNet: netRes.value!,
+      amountGross: isVatExempt ? netRes.value! : grossRes.value!,
+      dueDate: quickTrancheDraft.dueDate || undefined,
+      milestoneId,
+      isPaid: quickTrancheDraft.isPaid,
+      paidAt: quickTrancheDraft.isPaid ? quickTrancheDraft.paidAt || getTodayIso() : undefined,
+    };
+
+    setPaymentTranches((prev) => [...prev, newTranche]);
+    setQuickTrancheMilestoneId(null);
+    setQuickTrancheDraft(null);
+  };
+
+  const handleScheduleMilestoneFromModal = async (m: ProjectMilestone) => {
+    if (!canEdit || schedulingMilestoneId) return;
+    const existingTask = m.scheduledTaskId
+      ? tasks.find((t) => t.id === m.scheduledTaskId)
+      : undefined;
+    if (existingTask) {
+      onOpenTask?.(existingTask);
+      return;
+    }
+
+    const dueDateStr = m.plannedAcceptanceDate?.trim() || '';
+    if (!dueDateStr) {
+      setSaveError({
+        error: 'Ustaw planowaną datę odbioru w elemencie, aby dodać zadanie do harmonogramu.',
+        itemType: 'milestone',
+        itemId: m.id,
+      });
+      return;
+    }
+
+    const persistedOnServer = (project.milestones || []).some((pm) => pm.id === m.id);
+    if (!persistedOnServer) {
+      setSaveError({
+        error: 'Najpierw zapisz zmiany w projekcie, aby dodać nowy element odbiorowy do harmonogramu.',
+        itemType: 'milestone',
+        itemId: m.id,
+      });
+      return;
+    }
+
+    setSchedulingMilestoneId(m.id);
+    setSaveError(null);
+    try {
+      const res = await schedulePaymentItemOnServer({
+        project,
+        candidate: {
+          projectId: project.id,
+          projectKey: project.key,
+          projectName: getProjectDisplayName(project),
+          kind: 'milestone',
+          itemId: m.id,
+          title: m.name,
+          amountNet: m.amountNet || 0,
+          amountGross: isVatExempt
+            ? m.amountNet || 0
+            : m.amountGross !== undefined
+              ? m.amountGross
+              : calcGrossFromNet(m.amountNet || 0, projectVatRate),
+          dueDate: dueDateStr,
+          direction: 'wpływ',
+          isPaid: Boolean(m.isAccepted),
+          scheduledTaskId: m.scheduledTaskId,
+        },
+        existingTasks: tasks,
+        defaultTaskType,
+        amountMode: 'net',
+      });
+
+      if (!res.ok) {
+        setSaveError({
+          error: res.error || 'Nie udało się utworzyć zadania w harmonogramie.',
+          itemType: 'milestone',
+          itemId: m.id,
+        });
+        return;
+      }
+
+      if (res.alreadyScheduled && res.task) {
+        onOpenTask?.(res.task);
+        return;
+      }
+
+      if (res.task) {
+        onTaskCreated?.(res.task, res.revision);
+        setMilestones((prev) =>
+          prev.map((item) =>
+            item.id === m.id ? { ...item, scheduledTaskId: res.task!.id } : item
+          )
+        );
+        setBaselineSnapshot((prev) => {
+          try {
+            const parsed = JSON.parse(prev);
+            if (Array.isArray(parsed?.milestones)) {
+              parsed.milestones = parsed.milestones.map((item: ProjectMilestone) =>
+                item.id === m.id ? { ...item, scheduledTaskId: res.task!.id } : item
+              );
+              return JSON.stringify(parsed);
+            }
+          } catch {
+            // ignore
+          }
+          return prev;
+        });
+      }
+      if (res.project) {
+        onRefreshProject?.(res.project);
+      }
+    } finally {
+      setSchedulingMilestoneId(null);
+    }
   };
 
   // --- Keyboard helper for inline edit rows ---
@@ -1601,6 +2164,8 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
 
         if (res.itemType === 'cost') {
           setActiveTab('costs');
+        } else if (res.itemType === 'milestone') {
+          setActiveTab('milestones');
         } else if (res.itemType === 'quotation' || res.itemType === 'tranche' || res.itemType === 'project') {
           setActiveTab('quotations');
         }
@@ -1943,6 +2508,21 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'milestones'}
+            onClick={() => setActiveTab('milestones')}
+            className={`py-3 border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap ${
+              activeTab === 'milestones'
+                ? 'border-sky-700 text-sky-700 dark:border-sky-500 dark:text-sky-400 font-semibold'
+                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            <ListChecks className="w-4 h-4" aria-hidden="true" />
+            <span>Odbiory częściowe ({milestones.length})</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'costs'}
             onClick={() => setActiveTab('costs')}
             className={`py-3 border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap ${
@@ -2038,7 +2618,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                         id="fin-base-contract"
                         type="text"
                         inputMode="decimal"
-                        disabled={!canEdit}
+                        disabled={!canEdit || valueFromMilestones}
                         value={baseNetStr}
                         onChange={(e) => handleBaseNetChange(e.target.value)}
                         onBlur={handleBaseNetBlur}
@@ -2062,7 +2642,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                         id="fin-base-contract-gross"
                         type="text"
                         inputMode="decimal"
-                        disabled={!canEdit || isVatExempt}
+                        disabled={!canEdit || isVatExempt || valueFromMilestones}
                         value={isVatExempt ? baseNetStr : baseGrossStr}
                         onChange={(e) => handleBaseGrossChange(e.target.value)}
                         onBlur={handleBaseGrossBlur}
@@ -2120,6 +2700,31 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                     </div>
                   </div>
                 </div>
+                {valueFromMilestones && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-sky-800 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded px-2.5 py-1.5">
+                    <span>
+                      Wartość bazowa projektu jest wyliczana automatycznie jako suma odbiorów częściowych ({formatMoney(finance.milestonesTotalNet)} zł).
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('milestones')}
+                      className="font-semibold underline hover:text-sky-900 dark:hover:text-sky-200"
+                    >
+                      Przejdź do odbiorów częściowych
+                    </button>
+                  </div>
+                )}
+                {finance.milestonesMatchWarning && (
+                  <div
+                    role="status"
+                    className="p-2 rounded bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-[11px] flex items-center gap-2"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
+                    <span>
+                      Ostrzeżenie: suma odbiorów częściowych ({formatMoney(finance.milestonesTotalNet)} zł netto) różni się od wartości bazowej projektu ({formatMoney(finance.baseProjectValueNet)} zł netto).
+                    </span>
+                  </div>
+                )}
                 {projectServerError && (
                   <p role="alert" className="text-[11px] text-rose-700 dark:text-rose-400 font-semibold">
                     {projectServerError}
@@ -2357,6 +2962,32 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                                       </label>
                                     </div>
                                   </div>
+                                  {milestones.length > 0 && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                                      <div>
+                                        <label htmlFor={`edit-trn-ms-${t.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                          Powiązany odbiór częściowy
+                                        </label>
+                                        <select
+                                          id={`edit-trn-ms-${t.id}`}
+                                          value={editTrancheDraft.milestoneId}
+                                          onChange={(e) =>
+                                            setEditTrancheDraft((prev) =>
+                                              prev ? { ...prev, milestoneId: e.target.value } : null
+                                            )
+                                          }
+                                          className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs"
+                                        >
+                                          <option value="">-- Brak powiązania --</option>
+                                          {milestones.map((m) => (
+                                            <option key={m.id} value={m.id}>
+                                              {m.name} ({formatMoney(m.amountNet)} zł)
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    </div>
+                                  )}
                                   {editTrancheDraft.isPaid && (
                                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
                                       <div>
@@ -2439,10 +3070,19 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                             );
                           }
 
+                          const linkedMs = t.milestoneId
+                            ? milestones.find((m) => m.id === t.milestoneId)
+                            : undefined;
+
                           return (
                             <tr key={t.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                               <td className="py-2 px-3 font-medium text-slate-900 dark:text-slate-100">
                                 <span>{t.title}</span>
+                                {linkedMs && (
+                                  <span className="mt-0.5 block text-[10px] text-sky-700 dark:text-sky-400 font-semibold">
+                                    Odbiór: {linkedMs.name}
+                                  </span>
+                                )}
                                 {serverItemErr && (
                                   <p role="alert" className="text-[10px] text-rose-700 dark:text-rose-400 mt-0.5">
                                     {serverItemErr}
@@ -2624,6 +3264,26 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-4 pt-1">
+                      {milestones.length > 0 && (
+                        <div className="flex items-center gap-1.5">
+                          <label htmlFor="fin-tranche-milestone" className="text-[10px] text-slate-600 dark:text-slate-400">
+                            Powiązany odbiór:
+                          </label>
+                          <select
+                            id="fin-tranche-milestone"
+                            value={newTrancheMilestoneId}
+                            onChange={(e) => setNewTrancheMilestoneId(e.target.value)}
+                            className="border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-0.5 text-xs text-slate-900 dark:text-white"
+                          >
+                            <option value="">-- Brak powiązania --</option>
+                            {milestones.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.name} ({formatMoney(m.amountNet)} zł)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                       <label htmlFor="fin-tranche-paid-check" className="flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold">
                         <input
                           id="fin-tranche-paid-check"
@@ -3493,6 +4153,914 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
             </div>
           )}
 
+          {/* TAB: ODBIORY CZĘŚCIOWE */}
+          {activeTab === 'milestones' && (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h4 className="font-bold text-slate-900 dark:text-white text-sm">
+                    Odbiory częściowe i elementy projektu
+                  </h4>
+                  <p className="text-slate-600 dark:text-slate-400 text-xs">
+                    Elementy składowe podlegające odbiorowi i płatnościom częściowym w podziale na rodzaje i podrodzaje.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  {canEdit && (
+                    <label
+                      htmlFor="fin-value-from-milestones"
+                      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer select-none"
+                    >
+                      <input
+                        id="fin-value-from-milestones"
+                        type="checkbox"
+                        checked={valueFromMilestones}
+                        onChange={(e) => handleToggleValueFromMilestones(e.target.checked)}
+                        className="rounded border-slate-300 dark:border-slate-600"
+                      />
+                      <span>Wartość z elementów</span>
+                    </label>
+                  )}
+
+                  <div className="text-left sm:text-right bg-sky-50 dark:bg-sky-950/40 p-2.5 rounded-lg border border-sky-200 dark:border-sky-800">
+                    <span className="text-[11px] text-sky-800 dark:text-sky-300 block">
+                      Suma elementów ({milestones.length} / 100):
+                    </span>
+                    <span className="text-sm font-bold text-sky-700 dark:text-sky-400 font-mono">
+                      {finance.isVatExempt
+                        ? `${formatMoney(finance.milestonesTotalNet)} zł (ZW)`
+                        : `${formatMoney(finance.milestonesTotalNet)} zł netto (${formatMoney(finance.milestonesTotalGross)} zł brutto)`}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {finance.milestonesMatchWarning && (
+                <div
+                  role="status"
+                  className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-[11px] flex items-center gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
+                  <span>
+                    Ostrzeżenie: suma odbiorów częściowych ({formatMoney(finance.milestonesTotalNet)} zł netto) różni się od wartości projektu ({formatMoney(finance.baseProjectValueNet)} zł netto).
+                  </span>
+                </div>
+              )}
+
+              <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto bg-white dark:bg-slate-900">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                    <tr>
+                      <th scope="col" className="py-2.5 px-3 font-semibold">Element odbioru</th>
+                      <th scope="col" className="py-2.5 px-3 font-semibold">Rodzaj / Podrodzaj</th>
+                      <th scope="col" className="py-2.5 px-3 font-semibold text-right">Wartość</th>
+                      <th scope="col" className="py-2.5 px-3 font-semibold">Planowany odbiór</th>
+                      <th scope="col" className="py-2.5 px-3 font-semibold text-center">Status odbioru</th>
+                      <th scope="col" className="py-2.5 px-3 font-semibold">Powiązane płatności</th>
+                      <th scope="col" className="py-2.5 px-3 font-semibold text-right">Zapłacono / Do zapłaty</th>
+                      {canEdit && <th scope="col" className="py-2.5 px-3 font-semibold text-center">Akcje</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {milestoneSummaries.length === 0 ? (
+                      <tr>
+                        <td colSpan={canEdit ? 8 : 7} className="py-6 text-center text-slate-600 dark:text-slate-400">
+                          Brak zdefiniowanych odbiorów częściowych. Dodaj pierwszy element poniżej.
+                        </td>
+                      </tr>
+                    ) : (
+                      milestoneSummaries.map((msSummary) => {
+                        const m = msSummary.milestone;
+                        const { typeLabel, subtypeLabel } = resolveTypeAndSubtypeLabels(m.typeId, m.subtypeId);
+                        const isEditing = canEdit && editingMilestoneId === m.id && editMilestoneDraft;
+                        const isQuickTranche = canEdit && quickTrancheMilestoneId === m.id && quickTrancheDraft;
+                        const linkedTask = m.scheduledTaskId ? tasks.find((t) => t.id === m.scheduledTaskId) : undefined;
+                        const persistedOnServer = (project.milestones || []).some((pm) => pm.id === m.id);
+                        const serverItemErr =
+                          saveError?.itemType === 'milestone' && saveError?.itemId === m.id
+                            ? saveError.error
+                            : undefined;
+
+                        if (isEditing && editMilestoneDraft) {
+                          const editTypeOpts = getTypeOptionsForSelect(editMilestoneDraft.typeId);
+                          const editSubOpts = getSubtypeOptionsForSelect(
+                            editMilestoneDraft.typeId,
+                            editMilestoneDraft.subtypeId
+                          );
+                          return (
+                            <tr
+                              key={m.id}
+                              className="bg-sky-50/50 dark:bg-sky-950/20"
+                              onKeyDown={(e) =>
+                                handleInlineRowKeyDown(
+                                  e,
+                                  () => saveEditMilestone(m.id),
+                                  cancelEditMilestone
+                                )
+                              }
+                            >
+                              <td colSpan={canEdit ? 8 : 7} className="p-3 space-y-2">
+                                <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-start">
+                                  <div className="sm:col-span-2">
+                                    <label htmlFor={`edit-ms-name-${m.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                      Nazwa elementu *
+                                    </label>
+                                    <input
+                                      id={`edit-ms-name-${m.id}`}
+                                      type="text"
+                                      maxLength={200}
+                                      value={editMilestoneDraft.name}
+                                      onChange={(e) =>
+                                        setEditMilestoneDraft((prev) =>
+                                          prev ? { ...prev, name: e.target.value } : null
+                                        )
+                                      }
+                                      className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label htmlFor={`edit-ms-type-${m.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                      Rodzaj
+                                    </label>
+                                    <select
+                                      id={`edit-ms-type-${m.id}`}
+                                      value={editMilestoneDraft.typeId}
+                                      onChange={(e) =>
+                                        setEditMilestoneDraft((prev) =>
+                                          prev ? { ...prev, typeId: e.target.value, subtypeId: '' } : null
+                                        )
+                                      }
+                                      className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs"
+                                    >
+                                      <option value="">-- Brak --</option>
+                                      {editTypeOpts.map((t) => (
+                                        <option key={t.id} value={t.id}>
+                                          {t.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label htmlFor={`edit-ms-sub-${m.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                      Podrodzaj
+                                    </label>
+                                    <select
+                                      id={`edit-ms-sub-${m.id}`}
+                                      disabled={!editMilestoneDraft.typeId}
+                                      value={editMilestoneDraft.subtypeId}
+                                      onChange={(e) =>
+                                        setEditMilestoneDraft((prev) =>
+                                          prev ? { ...prev, subtypeId: e.target.value } : null
+                                        )
+                                      }
+                                      className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs disabled:opacity-50"
+                                    >
+                                      <option value="">-- Brak --</option>
+                                      {editSubOpts.map((s) => (
+                                        <option key={s.id} value={s.id}>
+                                          {s.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label htmlFor={`edit-ms-net-${m.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                      {isVatExempt ? 'Wartość (ZW) *' : 'Netto (zł) *'}
+                                    </label>
+                                    <input
+                                      id={`edit-ms-net-${m.id}`}
+                                      type="text"
+                                      inputMode="decimal"
+                                      value={editMilestoneDraft.amountNetStr}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        const res = validateMoneyInput(raw, { allowEmpty: false });
+                                        setEditMilestoneDraft((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                amountNetStr: raw,
+                                                netError: res.valid ? undefined : res.error,
+                                                amountGrossStr:
+                                                  res.valid && res.value !== null
+                                                    ? formatMoney(calcGrossFromNet(res.value, effectiveTrancheVat))
+                                                    : prev.amountGrossStr,
+                                                grossError: res.valid ? undefined : prev.grossError,
+                                              }
+                                            : null
+                                        );
+                                      }}
+                                      className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs font-mono text-right"
+                                    />
+                                    {editMilestoneDraft.netError && (
+                                      <p role="alert" className="text-[10px] text-rose-700 dark:text-rose-400 mt-0.5">
+                                        {editMilestoneDraft.netError}
+                                      </p>
+                                    )}
+                                  </div>
+                                  <div>
+                                    <label htmlFor={`edit-ms-gross-${m.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                      {isVatExempt ? 'Brutto (ZW)' : 'Brutto (zł) *'}
+                                    </label>
+                                    <input
+                                      id={`edit-ms-gross-${m.id}`}
+                                      type="text"
+                                      inputMode="decimal"
+                                      disabled={isVatExempt}
+                                      value={isVatExempt ? editMilestoneDraft.amountNetStr : editMilestoneDraft.amountGrossStr}
+                                      onChange={(e) => {
+                                        if (isVatExempt) return;
+                                        const raw = e.target.value;
+                                        const res = validateMoneyInput(raw, { allowEmpty: false });
+                                        setEditMilestoneDraft((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                amountGrossStr: raw,
+                                                grossError: res.valid ? undefined : res.error,
+                                                amountNetStr:
+                                                  res.valid && res.value !== null
+                                                    ? formatMoney(calcNetFromGross(res.value, effectiveTrancheVat))
+                                                    : prev.amountNetStr,
+                                                netError: res.valid ? undefined : prev.netError,
+                                              }
+                                            : null
+                                        );
+                                      }}
+                                      className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs font-mono text-right disabled:opacity-60"
+                                    />
+                                    {editMilestoneDraft.grossError && (
+                                      <p role="alert" className="text-[10px] text-rose-700 dark:text-rose-400 mt-0.5">
+                                        {editMilestoneDraft.grossError}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
+                                  <div>
+                                    <label htmlFor={`edit-ms-planned-${m.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                      Planowana data odbioru
+                                    </label>
+                                    <input
+                                      id={`edit-ms-planned-${m.id}`}
+                                      type="date"
+                                      value={editMilestoneDraft.plannedAcceptanceDate}
+                                      onChange={(e) =>
+                                        setEditMilestoneDraft((prev) =>
+                                          prev ? { ...prev, plannedAcceptanceDate: e.target.value } : null
+                                        )
+                                      }
+                                      className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label htmlFor={`edit-ms-accepted-${m.id}`} className="flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer py-1">
+                                      <input
+                                        id={`edit-ms-accepted-${m.id}`}
+                                        type="checkbox"
+                                        checked={editMilestoneDraft.isAccepted}
+                                        onChange={(e) =>
+                                          setEditMilestoneDraft((prev) =>
+                                            prev
+                                              ? {
+                                                  ...prev,
+                                                  isAccepted: e.target.checked,
+                                                  acceptedAt: e.target.checked ? prev.acceptedAt || getTodayIso() : '',
+                                                }
+                                              : null
+                                          )
+                                        }
+                                      />
+                                      <span>Odebrany</span>
+                                    </label>
+                                  </div>
+                                  {editMilestoneDraft.isAccepted && (
+                                    <div>
+                                      <label htmlFor={`edit-ms-accepted-at-${m.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                        Data odbioru
+                                      </label>
+                                      <input
+                                        id={`edit-ms-accepted-at-${m.id}`}
+                                        type="date"
+                                        value={editMilestoneDraft.acceptedAt}
+                                        onChange={(e) =>
+                                          setEditMilestoneDraft((prev) =>
+                                            prev ? { ...prev, acceptedAt: e.target.value } : null
+                                          )
+                                        }
+                                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs"
+                                      />
+                                    </div>
+                                  )}
+                                  <div className={editMilestoneDraft.isAccepted ? 'sm:col-span-2' : 'sm:col-span-3'}>
+                                    <label htmlFor={`edit-ms-notes-${m.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                      Uwagi
+                                    </label>
+                                    <input
+                                      id={`edit-ms-notes-${m.id}`}
+                                      type="text"
+                                      value={editMilestoneDraft.notes}
+                                      onChange={(e) =>
+                                        setEditMilestoneDraft((prev) =>
+                                          prev ? { ...prev, notes: e.target.value } : null
+                                        )
+                                      }
+                                      className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs"
+                                    />
+                                  </div>
+                                  <div className="flex justify-end gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={cancelEditMilestone}
+                                      className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 text-[11px]"
+                                    >
+                                      Anuluj
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => saveEditMilestone(m.id)}
+                                      className="px-3 py-1 rounded bg-sky-700 hover:bg-sky-800 text-white font-semibold text-[11px]"
+                                    >
+                                      Zapisz wiersz
+                                    </button>
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        }
+
+                        return (
+                          <React.Fragment key={m.id}>
+                            <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                              <td className="py-2.5 px-3 font-medium text-slate-900 dark:text-slate-100">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span>{m.name}</span>
+                                  {m.source === 'tender' && (
+                                    <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 text-[10px] font-semibold">
+                                      Z przetargu
+                                    </span>
+                                  )}
+                                </div>
+                                {m.notes && (
+                                  <span className="block text-[10px] text-slate-600 dark:text-slate-400 mt-0.5">
+                                    {m.notes}
+                                  </span>
+                                )}
+                                {serverItemErr && (
+                                  <p role="alert" className="text-[10px] text-rose-700 dark:text-rose-400 mt-0.5">
+                                    {serverItemErr}
+                                  </p>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">
+                                {typeLabel ? (
+                                  <div>
+                                    <span className="font-semibold text-[11px]">{typeLabel}</span>
+                                    {subtypeLabel && (
+                                      <span className="block text-[10px] text-slate-600 dark:text-slate-400">
+                                        {subtypeLabel}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-500 dark:text-slate-400">—</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                                <div className="font-bold text-slate-900 dark:text-slate-100">
+                                  {formatMoney(msSummary.valueNet)} zł
+                                </div>
+                                {!isVatExempt && (
+                                  <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                                    brutto: {formatMoney(msSummary.valueGross)} zł
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 whitespace-nowrap font-mono text-[11px]">
+                                {m.plannedAcceptanceDate || '—'}
+                              </td>
+                              <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  disabled={!canEdit}
+                                  aria-pressed={m.isAccepted}
+                                  onClick={() => handleToggleMilestoneAccepted(m.id)}
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border disabled:opacity-60 ${
+                                    m.isAccepted
+                                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                                  }`}
+                                >
+                                  {m.isAccepted ? (
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+                                  ) : (
+                                    <Clock className="w-3 h-3 text-slate-600 dark:text-slate-400" aria-hidden="true" />
+                                  )}
+                                  <span>
+                                    {m.isAccepted
+                                      ? `Odebrany${m.acceptedAt ? ` (${m.acceptedAt})` : ''}`
+                                      : 'Oczekuje'}
+                                  </span>
+                                </button>
+                              </td>
+                              <td className="py-2.5 px-3 text-[11px]">
+                                {msSummary.linkedTranches.length === 0 ? (
+                                  <span className="text-slate-500 dark:text-slate-400">Brak</span>
+                                ) : (
+                                  <ul className="space-y-0.5">
+                                    {msSummary.linkedTranches.map((tr) => (
+                                      <li key={tr.id} className="flex items-center gap-1">
+                                        <span
+                                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                            tr.isPaid ? 'bg-emerald-600' : 'bg-amber-500'
+                                          }`}
+                                          aria-hidden="true"
+                                        />
+                                        <span className="text-slate-800 dark:text-slate-200 truncate max-w-[140px]">
+                                          {tr.title}
+                                        </span>
+                                        <span className="font-mono text-[10px] text-slate-600 dark:text-slate-400">
+                                          ({formatMoney(tr.amountNet)} zł)
+                                        </span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                                <div>
+                                  <strong className="text-emerald-700 dark:text-emerald-400">
+                                    {formatMoney(msSummary.paidNet)} zł
+                                  </strong>
+                                  <span className="mx-1 text-slate-500">/</span>
+                                  <strong
+                                    className={
+                                      msSummary.remainingNet > 0
+                                        ? 'text-amber-700 dark:text-amber-400'
+                                        : 'text-slate-600 dark:text-slate-400'
+                                    }
+                                  >
+                                    {formatMoney(msSummary.remainingNet)} zł
+                                  </strong>
+                                </div>
+                                <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                                  {msSummary.paymentState === 'paid'
+                                    ? 'Opłacono w całości'
+                                    : msSummary.paymentState === 'partial'
+                                      ? 'Częściowo zapłacono'
+                                      : 'Nieopłacone'}
+                                </div>
+                              </td>
+                              {canEdit && (
+                                <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                                  <div className="flex flex-col items-center gap-1">
+                                    {confirmDeleteMilestoneId === m.id ? (
+                                      <div className="inline-flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteMilestone(m.id)}
+                                          className="px-2 py-0.5 rounded bg-rose-700 text-white text-[10px] font-semibold"
+                                        >
+                                          Potwierdź
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteMilestoneId(null)}
+                                          className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10px]"
+                                        >
+                                          Anuluj
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div className="inline-flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => startEditMilestone(m)}
+                                          aria-label={`Edytuj element ${m.name}`}
+                                          className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px]"
+                                        >
+                                          Edytuj
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteMilestoneId(m.id)}
+                                          aria-label={`Usuń element ${m.name}`}
+                                          className="px-2 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[11px]"
+                                        >
+                                          Usuń
+                                        </button>
+                                      </div>
+                                    )}
+
+                                    <div className="inline-flex flex-wrap items-center justify-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => openQuickTrancheForMilestone(msSummary)}
+                                        className="px-2 py-0.5 rounded bg-sky-50 dark:bg-sky-950/50 border border-sky-300 dark:border-sky-800 text-sky-800 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-[10px] font-semibold"
+                                      >
+                                        + Utwórz transzę
+                                      </button>
+
+                                      {linkedTask ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => onOpenTask?.(linkedTask)}
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-[10px] font-semibold"
+                                          title={`Otwórz zadanie [${linkedTask.code}] ${linkedTask.title}`}
+                                        >
+                                          <span>W harmonogramie</span>
+                                          <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
+                                        </button>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          disabled={
+                                            !m.plannedAcceptanceDate ||
+                                            !persistedOnServer ||
+                                            schedulingMilestoneId === m.id
+                                          }
+                                          title={
+                                            !m.plannedAcceptanceDate
+                                              ? 'Ustaw planowaną datę odbioru, aby dodać do harmonogramu'
+                                              : !persistedOnServer
+                                                ? 'Zapisz projekt przed dodaniem do harmonogramu'
+                                                : 'Utwórz zadanie odbiorowe w harmonogramie'
+                                          }
+                                          onClick={() => handleScheduleMilestoneFromModal(m)}
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-[10px] font-semibold"
+                                        >
+                                          <CalendarPlus className="w-2.5 h-2.5" aria-hidden="true" />
+                                          <span>
+                                            {schedulingMilestoneId === m.id
+                                              ? 'Dodawanie...'
+                                              : 'Do harmonogramu'}
+                                          </span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                </td>
+                              )}
+                            </tr>
+
+                            {isQuickTranche && quickTrancheDraft && (
+                              <tr className="bg-emerald-50/50 dark:bg-emerald-950/20">
+                                <td colSpan={canEdit ? 8 : 7} className="p-3 space-y-2">
+                                  <div className="font-semibold text-[11px] text-slate-800 dark:text-slate-200">
+                                    Utwórz transzę płatności dla elementu: {m.name}
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-start">
+                                    <div className="sm:col-span-2">
+                                      <label htmlFor={`quick-trn-title-${m.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                        Nazwa transzy *
+                                      </label>
+                                      <input
+                                        id={`quick-trn-title-${m.id}`}
+                                        type="text"
+                                        value={quickTrancheDraft.title}
+                                        onChange={(e) =>
+                                          setQuickTrancheDraft((prev) =>
+                                            prev ? { ...prev, title: e.target.value } : null
+                                          )
+                                        }
+                                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label htmlFor={`quick-trn-net-${m.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                        {isVatExempt ? 'Kwota (ZW) *' : 'Kwota netto *'}
+                                      </label>
+                                      <input
+                                        id={`quick-trn-net-${m.id}`}
+                                        type="text"
+                                        inputMode="decimal"
+                                        value={quickTrancheDraft.amountNetStr}
+                                        onChange={(e) => {
+                                          const raw = e.target.value;
+                                          const res = validateMoneyInput(raw, { requiredPositive: true });
+                                          setQuickTrancheDraft((prev) =>
+                                            prev
+                                              ? {
+                                                  ...prev,
+                                                  amountNetStr: raw,
+                                                  netError: res.valid ? undefined : res.error,
+                                                  amountGrossStr:
+                                                    res.valid && res.value !== null
+                                                      ? formatMoney(calcGrossFromNet(res.value, effectiveTrancheVat))
+                                                      : prev.amountGrossStr,
+                                                  grossError: res.valid ? undefined : prev.grossError,
+                                                }
+                                              : null
+                                          );
+                                        }}
+                                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs font-mono text-right"
+                                      />
+                                      {quickTrancheDraft.netError && (
+                                        <p role="alert" className="text-[10px] text-rose-700 dark:text-rose-400 mt-0.5">
+                                          {quickTrancheDraft.netError}
+                                        </p>
+                                      )}
+                                    </div>
+                                    <div>
+                                      <label htmlFor={`quick-trn-gross-${m.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                        {isVatExempt ? 'Brutto (ZW)' : 'Brutto *'}
+                                      </label>
+                                      <input
+                                        id={`quick-trn-gross-${m.id}`}
+                                        type="text"
+                                        inputMode="decimal"
+                                        disabled={isVatExempt}
+                                        value={isVatExempt ? quickTrancheDraft.amountNetStr : quickTrancheDraft.amountGrossStr}
+                                        onChange={(e) => {
+                                          if (isVatExempt) return;
+                                          const raw = e.target.value;
+                                          const res = validateMoneyInput(raw, { requiredPositive: true });
+                                          setQuickTrancheDraft((prev) =>
+                                            prev
+                                              ? {
+                                                  ...prev,
+                                                  amountGrossStr: raw,
+                                                  grossError: res.valid ? undefined : res.error,
+                                                  amountNetStr:
+                                                    res.valid && res.value !== null
+                                                      ? formatMoney(calcNetFromGross(res.value, effectiveTrancheVat))
+                                                      : prev.amountNetStr,
+                                                  netError: res.valid ? undefined : prev.netError,
+                                                }
+                                              : null
+                                          );
+                                        }}
+                                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs font-mono text-right disabled:opacity-60"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label htmlFor={`quick-trn-due-${m.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                        Termin płatności
+                                      </label>
+                                      <input
+                                        id={`quick-trn-due-${m.id}`}
+                                        type="date"
+                                        value={quickTrancheDraft.dueDate}
+                                        onChange={(e) =>
+                                          setQuickTrancheDraft((prev) =>
+                                            prev ? { ...prev, dueDate: e.target.value } : null
+                                          )
+                                        }
+                                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs"
+                                      />
+                                    </div>
+                                    <div className="space-y-1">
+                                      <label htmlFor={`quick-trn-paid-${m.id}`} className="flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer">
+                                        <input
+                                          id={`quick-trn-paid-${m.id}`}
+                                          type="checkbox"
+                                          checked={quickTrancheDraft.isPaid}
+                                          onChange={(e) =>
+                                            setQuickTrancheDraft((prev) =>
+                                              prev
+                                                ? {
+                                                    ...prev,
+                                                    isPaid: e.target.checked,
+                                                    paidAt: e.target.checked ? prev.paidAt || getTodayIso() : '',
+                                                  }
+                                                : null
+                                            )
+                                          }
+                                        />
+                                        <span>Zapłacona</span>
+                                      </label>
+                                      {quickTrancheDraft.isPaid && (
+                                        <input
+                                          type="date"
+                                          aria-label="Data zapłaty"
+                                          value={quickTrancheDraft.paidAt}
+                                          onChange={(e) =>
+                                            setQuickTrancheDraft((prev) =>
+                                              prev ? { ...prev, paidAt: e.target.value } : null
+                                            )
+                                          }
+                                          className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs"
+                                        />
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="flex justify-end gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setQuickTrancheMilestoneId(null);
+                                        setQuickTrancheDraft(null);
+                                      }}
+                                      className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 text-[11px]"
+                                    >
+                                      Anuluj
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => submitQuickTrancheForMilestone(m.id)}
+                                      className="px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-[11px]"
+                                    >
+                                      Utwórz transzę
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {canEdit && (
+                <form
+                  onSubmit={handleAddMilestone}
+                  className="p-4 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800 dark:text-slate-200 text-xs">
+                      + Dodaj element odbioru częściowego
+                    </span>
+                    <label
+                      htmlFor="fin-ms-accepted"
+                      className="flex items-center gap-1.5 cursor-pointer text-xs font-semibold text-emerald-700 dark:text-emerald-400"
+                    >
+                      <input
+                        id="fin-ms-accepted"
+                        type="checkbox"
+                        checked={newMilestoneIsAccepted}
+                        onChange={(e) => {
+                          setNewMilestoneIsAccepted(e.target.checked);
+                          if (e.target.checked && !newMilestoneAcceptedAt) {
+                            setNewMilestoneAcceptedAt(getTodayIso());
+                          }
+                        }}
+                        className="rounded border-slate-300"
+                      />
+                      <span>Już odebrany</span>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-start">
+                    <div className="sm:col-span-2">
+                      <label htmlFor="fin-ms-name" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                        Nazwa elementu *
+                      </label>
+                      <input
+                        id="fin-ms-name"
+                        type="text"
+                        required
+                        maxLength={200}
+                        value={newMilestoneName}
+                        onChange={(e) => setNewMilestoneName(e.target.value)}
+                        placeholder="np. Mapa do celów projektowych / Projekt Budowlany"
+                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="fin-ms-type" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                        Rodzaj
+                      </label>
+                      <select
+                        id="fin-ms-type"
+                        value={newMilestoneTypeId}
+                        onChange={(e) => {
+                          setNewMilestoneTypeId(e.target.value);
+                          setNewMilestoneSubtypeId('');
+                        }}
+                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
+                      >
+                        <option value="">-- Wybierz rodzaj --</option>
+                        {activeProjectTypes.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="fin-ms-subtype" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                        Podrodzaj
+                      </label>
+                      <select
+                        id="fin-ms-subtype"
+                        disabled={!newMilestoneTypeId}
+                        value={newMilestoneSubtypeId}
+                        onChange={(e) => setNewMilestoneSubtypeId(e.target.value)}
+                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white disabled:opacity-50"
+                      >
+                        <option value="">-- Wybierz podrodzaj --</option>
+                        {getSubtypeOptionsForSelect(newMilestoneTypeId).map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="fin-ms-net" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                        {isVatExempt ? 'Wartość (ZW) zł *' : 'Wartość netto (zł) *'}
+                      </label>
+                      <input
+                        id="fin-ms-net"
+                        type="text"
+                        inputMode="decimal"
+                        value={newMilestoneNetStr}
+                        onChange={(e) => handleNewMilestoneNetChange(e.target.value)}
+                        onBlur={handleNewMilestoneNetBlur}
+                        placeholder="0,00"
+                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono text-right"
+                      />
+                      {newMilestoneNetError && (
+                        <p role="alert" className="text-[10px] text-rose-700 dark:text-rose-400 mt-0.5">
+                          {newMilestoneNetError}
+                        </p>
+                      )}
+                    </div>
+                    <div>
+                      <label htmlFor="fin-ms-gross" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                        {isVatExempt ? 'Brutto (ZW)' : 'Wartość brutto (zł)'}
+                      </label>
+                      <input
+                        id="fin-ms-gross"
+                        type="text"
+                        inputMode="decimal"
+                        disabled={isVatExempt}
+                        value={isVatExempt ? newMilestoneNetStr : newMilestoneGrossStr}
+                        onChange={(e) => handleNewMilestoneGrossChange(e.target.value)}
+                        onBlur={handleNewMilestoneGrossBlur}
+                        placeholder="0,00"
+                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono text-right disabled:opacity-60"
+                      />
+                      {newMilestoneGrossError && (
+                        <p role="alert" className="text-[10px] text-rose-700 dark:text-rose-400 mt-0.5">
+                          {newMilestoneGrossError}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
+                    <div>
+                      <label htmlFor="fin-ms-planned" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                        Planowany termin odbioru
+                      </label>
+                      <input
+                        id="fin-ms-planned"
+                        type="date"
+                        value={newMilestonePlannedDate}
+                        onChange={(e) => setNewMilestonePlannedDate(e.target.value)}
+                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1.5 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    {newMilestoneIsAccepted && (
+                      <div>
+                        <label htmlFor="fin-ms-accepted-at" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                          Data odbioru
+                        </label>
+                        <input
+                          id="fin-ms-accepted-at"
+                          type="date"
+                          value={newMilestoneAcceptedAt}
+                          onChange={(e) => setNewMilestoneAcceptedAt(e.target.value)}
+                          className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1.5 text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    )}
+                    <div className={newMilestoneIsAccepted ? 'sm:col-span-3' : 'sm:col-span-4'}>
+                      <label htmlFor="fin-ms-notes" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                        Uwagi (opcjonalnie)
+                      </label>
+                      <input
+                        id="fin-ms-notes"
+                        type="text"
+                        value={newMilestoneNotes}
+                        onChange={(e) => setNewMilestoneNotes(e.target.value)}
+                        placeholder="np. Etap I wg umowy"
+                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={!canSubmitNewMilestone}
+                        className="w-full px-4 py-1.5 bg-sky-700 hover:bg-sky-800 disabled:opacity-40 text-white rounded font-medium text-xs transition-colors shadow-xs flex items-center justify-center gap-1.5"
+                      >
+                        <Plus className="w-4 h-4" aria-hidden="true" />
+                        <span>Dodaj element</span>
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
           {/* TAB 2: LISTA KOSZTÓW I ZADANIA */}
           {activeTab === 'costs' && (
             <div className="space-y-4">
@@ -3735,6 +5303,51 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
 
                                 <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
                                   <div>
+                                    <label htmlFor={`edit-c-type-${c.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                      Rodzaj
+                                    </label>
+                                    <select
+                                      id={`edit-c-type-${c.id}`}
+                                      value={editCostDraft.typeId}
+                                      onChange={(e) =>
+                                        setEditCostDraft((prev) =>
+                                          prev ? { ...prev, typeId: e.target.value, subtypeId: '' } : null
+                                        )
+                                      }
+                                      className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs"
+                                    >
+                                      <option value="">-- Brak --</option>
+                                      {getTypeOptionsForSelect(editCostDraft.typeId).map((t) => (
+                                        <option key={t.id} value={t.id}>
+                                          {t.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label htmlFor={`edit-c-sub-${c.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                      Podrodzaj
+                                    </label>
+                                    <select
+                                      id={`edit-c-sub-${c.id}`}
+                                      disabled={!editCostDraft.typeId}
+                                      value={editCostDraft.subtypeId}
+                                      onChange={(e) =>
+                                        setEditCostDraft((prev) =>
+                                          prev ? { ...prev, subtypeId: e.target.value } : null
+                                        )
+                                      }
+                                      className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs disabled:opacity-50"
+                                    >
+                                      <option value="">-- Brak --</option>
+                                      {getSubtypeOptionsForSelect(editCostDraft.typeId, editCostDraft.subtypeId).map((s) => (
+                                        <option key={s.id} value={s.id}>
+                                          {s.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div>
                                     <label htmlFor={`edit-c-contractor-${c.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
                                       Wykonawca
                                     </label>
@@ -3804,27 +5417,29 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                                       <option value="paid">Zapłacono</option>
                                     </select>
                                   </div>
-                                  <div className="sm:col-span-2 flex justify-end gap-2">
-                                    <button
-                                      type="button"
-                                      onClick={cancelEditCost}
-                                      className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 text-[11px]"
-                                    >
-                                      Anuluj
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => saveEditCost(c.id)}
-                                      className="px-3 py-1 rounded bg-sky-700 hover:bg-sky-800 text-white font-semibold text-[11px]"
-                                    >
-                                      Zapisz wiersz
-                                    </button>
-                                  </div>
+                                </div>
+                                <div className="flex justify-end gap-2 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={cancelEditCost}
+                                    className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 text-[11px]"
+                                  >
+                                    Anuluj
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => saveEditCost(c.id)}
+                                    className="px-3 py-1 rounded bg-sky-700 hover:bg-sky-800 text-white font-semibold text-[11px]"
+                                  >
+                                    Zapisz wiersz
+                                  </button>
                                 </div>
                               </td>
                             </tr>
                           );
                         }
+
+                        const costTypeLabels = resolveTypeAndSubtypeLabels(c.typeId, c.subtypeId);
 
                         return (
                           <tr
@@ -3877,6 +5492,12 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                               <span className={`px-2 py-0.5 rounded text-[10px] font-medium border ${meta.color}`}>
                                 {meta.label}
                               </span>
+                              {costTypeLabels.typeLabel && (
+                                <span className="mt-1 block text-[10px] text-slate-600 dark:text-slate-400">
+                                  {costTypeLabels.typeLabel}
+                                  {costTypeLabels.subtypeLabel ? ` / ${costTypeLabels.subtypeLabel}` : ''}
+                                </span>
+                              )}
                             </td>
                             <td className="py-2 px-3 text-slate-600 dark:text-slate-400">
                               {linkedTask ? (
@@ -4134,9 +5755,49 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <div className="flex items-center gap-2">
-                      <label htmlFor="fin-cost-invoice" className="text-[11px] text-slate-600 dark:text-slate-400">
+                  <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end pt-1">
+                    <div>
+                      <label htmlFor="fin-cost-type" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                        Rodzaj
+                      </label>
+                      <select
+                        id="fin-cost-type"
+                        value={newCostTypeId}
+                        onChange={(e) => {
+                          setNewCostTypeId(e.target.value);
+                          setNewCostSubtypeId('');
+                        }}
+                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1.5 text-xs text-slate-900 dark:text-white"
+                      >
+                        <option value="">-- Bez rodzaju --</option>
+                        {activeProjectTypes.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="fin-cost-subtype" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                        Podrodzaj
+                      </label>
+                      <select
+                        id="fin-cost-subtype"
+                        disabled={!newCostTypeId}
+                        value={newCostSubtypeId}
+                        onChange={(e) => setNewCostSubtypeId(e.target.value)}
+                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1.5 text-xs text-slate-900 dark:text-white disabled:opacity-50"
+                      >
+                        <option value="">-- Bez podrodzaju --</option>
+                        {getSubtypeOptionsForSelect(newCostTypeId).map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2 flex items-center gap-2">
+                      <label htmlFor="fin-cost-invoice" className="text-[11px] text-slate-600 dark:text-slate-400 shrink-0">
                         Nr faktury:
                       </label>
                       <input
@@ -4145,7 +5806,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                         value={newCostInvoice}
                         onChange={(e) => setNewCostInvoice(e.target.value)}
                         placeholder="np. FV/2026/11"
-                        className="w-40 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded px-2 py-1 text-xs"
+                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded px-2 py-1.5 text-xs"
                       />
                     </div>
                     <button

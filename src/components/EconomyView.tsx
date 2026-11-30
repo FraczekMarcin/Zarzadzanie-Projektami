@@ -13,8 +13,9 @@ import type {
 } from '../types';
 import type { FinancePatchSaveResult } from '../hooks/useServerSync';
 import type { FormSubmitResult } from '../hooks/useFormSubmit';
+import type { FinancialsModalTab } from './ProjectFinancialsModal';
 import { canEditFinance } from '../utils/access';
-import { isPaymentOverdue } from '../utils/finance';
+import { computeProjectTypeBreakdown, isPaymentOverdue } from '../utils/finance';
 import { calcGrossFromNet } from '../utils/money';
 import { getTodayIso } from '../utils/today';
 import { getCompanyBadgeColors } from '../utils/colorContrast';
@@ -27,6 +28,7 @@ import {
   getOrderedProjectStatuses,
   getProjectDisplayName,
   isProjectStatusClosed,
+  normalizeProjectTypes,
   resolveProjectStatus,
 } from '../utils/projectMeta';
 import { ProjectNameLabel, useProjectNameTooltip } from './ProjectNameLabel';
@@ -42,14 +44,15 @@ import {
   PaymentItemKind,
   PaymentScheduleCandidate,
   buildEconomyRows,
+  buildPaymentTaskPayload,
   buildProjectPatchWithScheduledTask,
   computeEconomyTotals,
+  computeEconomyTypeAggregations,
   exportEconomyCsv,
   filterEconomyRows,
   formatPln,
   formatSignedPln,
   getAvailableEconomyYears,
-  getProjectPaymentCandidates,
   getUpcomingUnscheduledPayments,
   loadEconomyAmountsPref,
   saveEconomyAmountsPref,
@@ -69,7 +72,9 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Layers,
   Link2,
+  ListChecks,
   Lock,
   Search,
   TrendingDown,
@@ -174,12 +179,16 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   onOpenTask,
   onNotify,
 }) => {
-  const { taskTypes, projectStatuses, projectDeadline } = useVariables();
+  const { taskTypes, projectStatuses, projectTypes, projectDeadline } = useVariables();
   const appTimezone = useAppTimezone();
   const isDark = useIsDarkTheme();
   const orderedProjectStatuses = useMemo(
     () => getOrderedProjectStatuses(projectStatuses),
     [projectStatuses]
+  );
+  const normalizedProjectTypes = useMemo(
+    () => normalizeProjectTypes(projectTypes),
+    [projectTypes]
   );
   const uidPrefix = useId();
   const todayIso = getTodayIsoInTimezone(appTimezone);
@@ -189,6 +198,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   const [clientFilter, setClientFilter] = useState<string>('');
   const [yearFilter, setYearFilter] = useState<number | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<Project['status'] | 'all'>('all');
+  const [typeFilter, setTypeFilter] = useState<string>('all');
   const [showArchived, setShowArchived] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [amountMode, setAmountMode] = useState<EconomyAmountMode>(() => loadEconomyAmountsPref());
@@ -206,7 +216,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   // Modal finansów projektu
   const [financialsModalState, setFinancialsModalState] = useState<{
     projectId: string;
-    initialTab: 'quotations' | 'costs' | 'client' | 'summary';
+    initialTab: FinancialsModalTab;
   } | null>(null);
 
   // Stan operacji asynchronicznych i blokady duplikatów
@@ -287,8 +297,8 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   }, [users]);
 
   const baseRows = useMemo(
-    () => buildEconomyRows(projects, companies, currentUser, todayIso, projectStatuses),
-    [projects, companies, currentUser, todayIso, projectStatuses]
+    () => buildEconomyRows(projects, companies, currentUser, todayIso, projectStatuses, projectTypes),
+    [projects, companies, currentUser, todayIso, projectStatuses, projectTypes]
   );
 
   const availableYears = useMemo(() => getAvailableEconomyYears(baseRows), [baseRows]);
@@ -300,10 +310,11 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
         ...(clientFilter ? { clientId: clientFilter } : {}),
         year: yearFilter,
         status: statusFilter,
+        ...(typeFilter !== 'all' ? { typeId: typeFilter } : {}),
         showArchived,
         search: searchQuery,
       }),
-    [baseRows, companyFilter, clientFilter, yearFilter, statusFilter, showArchived, searchQuery]
+    [baseRows, companyFilter, clientFilter, yearFilter, statusFilter, typeFilter, showArchived, searchQuery]
   );
 
   const sortedRows = useMemo(
@@ -312,6 +323,10 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   );
 
   const totals = useMemo(() => computeEconomyTotals(filteredRows), [filteredRows]);
+  const typeAggregations = useMemo(
+    () => computeEconomyTypeAggregations(filteredRows, projectTypes),
+    [filteredRows, projectTypes]
+  );
 
   const totalPages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
@@ -323,7 +338,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [companyFilter, clientFilter, yearFilter, statusFilter, showArchived, searchQuery, sortKey, sortDir]);
+  }, [companyFilter, clientFilter, yearFilter, statusFilter, typeFilter, showArchived, searchQuery, sortKey, sortDir]);
 
   const selectedDetailRow = useMemo(
     () =>
@@ -395,7 +410,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   };
 
   const handleExportCsv = () => {
-    const csvContent = exportEconomyCsv(sortedRows, amountMode, projectStatuses);
+    const csvContent = exportEconomyCsv(sortedRows, amountMode, projectStatuses, projectTypes);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -522,25 +537,12 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
           if (item.scheduledTaskId && tasksById.has(item.scheduledTaskId)) {
             continue;
           }
+          const payload = buildPaymentTaskPayload(project, item, defaultTaskType, amountMode);
           const postRes = await fetch('/api/tasks', {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              projectId: project.id,
-              title: `Płatność: ${item.title} (${formatPln(amountMode === 'gross' ? item.amountGross : item.amountNet)}, ${item.direction})`.slice(0, 200),
-              description: `Płatność w projekcie [${project.key}] ${getProjectDisplayName(project)}: ${item.title}. Termin płatności: ${item.dueDate}.`,
-              startDate: item.dueDate,
-              dueDate: item.dueDate,
-              durationDays: 1,
-              type: defaultTaskType,
-              priority: 'normal',
-              status: 'to_do',
-              progress: 0,
-              ...(project.ownerId ? { assigneeId: project.ownerId } : {}),
-              tags: ['płatność'],
-              ...(item.kind === 'cost' ? { costIds: [item.itemId] } : {}),
-            }),
+            body: JSON.stringify(payload),
           });
           const postData = await postRes.json().catch(() => ({}));
           if (!postRes.ok || !postData?.task?.id) {
@@ -723,7 +725,8 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   ) => {
     const trimmedDate = dueDate?.trim() || '';
     const linkedTask = scheduledTaskId ? tasksById.get(scheduledTaskId) : undefined;
-    const modalTab = kind === 'cost' ? 'costs' : 'quotations';
+    const modalTab: FinancialsModalTab =
+      kind === 'cost' ? 'costs' : kind === 'milestone' ? 'milestones' : 'quotations';
     const busyKey = `${project.id}:${kind}:${itemId}`;
     const isBusy = busyItemKey === busyKey;
 
@@ -823,6 +826,13 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
         : isProjectStatusClosed(project.status, projectStatuses);
 
     const tranches = project.paymentTranches || [];
+    const milestones = project.milestones || [];
+    const milestonesById = new Map(milestones.map((m) => [m.id, m]));
+    const typeBreakdown = computeProjectTypeBreakdown(
+      project,
+      selectedDetailRow.company,
+      projectTypes
+    );
     const quotations = project.quotations || [];
     const selectedRevenueQuotes = quotations.filter(
       (q) => q.isSelected !== false && q.type !== 'koszt'
@@ -832,6 +842,15 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
     );
     const costs = project.costs || [];
     const costsById = new Map(costs.map((c) => [c.id, c]));
+
+    const resolveItemTypeLabel = (tId?: string, sId?: string) => {
+      if (!tId) return null;
+      const tOpt = normalizedProjectTypes.find((item) => item.id === tId);
+      const tLbl = tOpt?.label || tId;
+      const sOpt = sId && tOpt ? tOpt.subtypes.find((sub) => sub.id === sId) : undefined;
+      const sLbl = sOpt?.label || sId;
+      return sLbl ? `${tLbl} / ${sLbl}` : tLbl;
+    };
 
     const upcomingForProject = canEdit
       ? getUpcomingUnscheduledPayments([project], tasksById, currentUser, todayIso, companies)
@@ -1071,6 +1090,254 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
           </div>
         </div>
 
+        {/* Odbiory częściowe i podział wg rodzajów / podrodzajów */}
+        {(milestones.length > 0 || typeBreakdown.byType.length > 0) && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <ListChecks className="w-4 h-4 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+                  <span>Odbiory częściowe i rozliczenie wg rodzajów / podrodzajów</span>
+                </h3>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                  Zestawienie elementów odbiorowych, wpłat i kosztów bezpośrednich przypisanych do rodzajów oraz podrodzajów prac.
+                </p>
+              </div>
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFinancialsModalState({ projectId: project.id, initialTab: 'milestones' })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 transition-colors"
+                >
+                  <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Zarządzaj odbiorami</span>
+                </button>
+              )}
+            </div>
+
+            {summary.milestonesMatchWarning && (
+              <div
+                role="status"
+                className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-[11px] flex items-center gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
+                <span>
+                  Ostrzeżenie: suma odbiorów częściowych ({formatPln(summary.milestonesTotalNet)}) różni się od wartości bazowej projektu ({formatPln(summary.baseProjectValueNet)}).
+                </span>
+              </div>
+            )}
+
+            {typeBreakdown.milestoneSummaries.length > 0 && (
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                  Elementy odbiorów częściowych ({typeBreakdown.milestoneSummaries.length})
+                </h4>
+                <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                      <tr>
+                        <th scope="col" className="py-2 px-3 font-semibold">Element</th>
+                        <th scope="col" className="py-2 px-3 font-semibold">Rodzaj / Podrodzaj</th>
+                        <th scope="col" className="py-2 px-3 font-semibold text-right">Wartość</th>
+                        <th scope="col" className="py-2 px-3 font-semibold">Planowany odbiór</th>
+                        <th scope="col" className="py-2 px-3 font-semibold">Odebrano</th>
+                        <th scope="col" className="py-2 px-3 font-semibold text-right">Zapłacono</th>
+                        <th scope="col" className="py-2 px-3 font-semibold text-right">Do zapłaty</th>
+                        <th scope="col" className="py-2 px-3 font-semibold">Harmonogram</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {typeBreakdown.milestoneSummaries.map((ms) => {
+                        const m = ms.milestone;
+                        const label = resolveItemTypeLabel(m.typeId, m.subtypeId) || 'Bez rodzaju';
+                        const valDisp =
+                          summary.isVatExempt || amountMode === 'net' ? ms.valueNet : ms.valueGross;
+                        const paidDisp =
+                          summary.isVatExempt || amountMode === 'net' ? ms.paidNet : ms.paidGross;
+                        const remDisp =
+                          summary.isVatExempt || amountMode === 'net' ? ms.remainingNet : ms.remainingGross;
+                        return (
+                          <tr key={m.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                            <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">
+                              {m.name}
+                            </td>
+                            <td className="py-2 px-3 text-slate-700 dark:text-slate-300">
+                              {label}
+                            </td>
+                            <td className="py-2 px-3 text-right tabular-nums font-bold text-slate-900 dark:text-white">
+                              {formatPln(valDisp)}
+                            </td>
+                            <td className="py-2 px-3 font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                              {m.plannedAcceptanceDate || '—'}
+                            </td>
+                            <td className="py-2 px-3">
+                              <span
+                                className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                  m.isAccepted
+                                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {m.isAccepted
+                                  ? `Tak${m.acceptedAt ? ` (${m.acceptedAt})` : ''}`
+                                  : 'Oczekuje'}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 text-right tabular-nums font-semibold text-emerald-700 dark:text-emerald-400">
+                              {formatPln(paidDisp)}
+                            </td>
+                            <td className="py-2 px-3 text-right tabular-nums font-semibold text-amber-700 dark:text-amber-400">
+                              {formatPln(remDisp)}
+                            </td>
+                            <td className="py-2 px-3">
+                              {renderScheduleAction(
+                                project,
+                                canEdit,
+                                'milestone',
+                                m.id,
+                                m.name,
+                                ms.valueNet,
+                                ms.valueGross,
+                                m.plannedAcceptanceDate,
+                                'wpływ',
+                                Boolean(m.isAccepted),
+                                m.scheduledTaskId
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {typeBreakdown.byType.length > 0 && (
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                  Zestawienie wg rodzaju i podrodzaju ({amountMode === 'gross' && !summary.isVatExempt ? 'brutto' : 'netto'})
+                </h4>
+                <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                      <tr>
+                        <th scope="col" className="py-2 px-3 font-semibold">Rodzaj / Podrodzaj (Elementy)</th>
+                        <th scope="col" className="py-2 px-3 font-semibold text-right">Wartość</th>
+                        <th scope="col" className="py-2 px-3 font-semibold text-right">Odebrano</th>
+                        <th scope="col" className="py-2 px-3 font-semibold text-right">Zapłacono</th>
+                        <th scope="col" className="py-2 px-3 font-semibold text-right">Do zapłaty</th>
+                        <th scope="col" className="py-2 px-3 font-semibold text-right">Koszty tego rodzaju</th>
+                        <th scope="col" className="py-2 px-3 font-semibold text-right">Bilans</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {typeBreakdown.byType.map((typeRow) => {
+                        const isGross = amountMode === 'gross' && !summary.isVatExempt;
+                        const valT = isGross ? typeRow.valueGross : typeRow.valueNet;
+                        const accT = isGross ? typeRow.acceptedGross : typeRow.acceptedNet;
+                        const paidT = isGross ? typeRow.paidGross : typeRow.paidNet;
+                        const remT = isGross ? typeRow.remainingGross : typeRow.remainingNet;
+                        const costT = isGross
+                          ? typeRow.costsGross
+                          : summary.isVatExempt
+                            ? typeRow.costsEconomic
+                            : typeRow.costsNet;
+                        const balT = isGross ? typeRow.balanceGross : typeRow.balanceNet;
+                        const showSubtypes =
+                          typeRow.subtypes.length > 1 ||
+                          (typeRow.subtypes.length === 1 && Boolean(typeRow.subtypes[0].subtypeId));
+
+                        return (
+                          <React.Fragment key={typeRow.typeKey}>
+                            <tr className="bg-slate-50/70 dark:bg-slate-800/40 font-semibold">
+                              <td className="py-2 px-3 text-slate-900 dark:text-white">
+                                <div>{typeRow.typeLabel}</div>
+                                {typeRow.elementNames.length > 0 && (
+                                  <div className="text-[10px] font-normal text-slate-600 dark:text-slate-400">
+                                    {typeRow.elementNames.join(', ')}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2 px-3 text-right tabular-nums">{formatPln(valT)}</td>
+                              <td className="py-2 px-3 text-right tabular-nums">{formatPln(accT)}</td>
+                              <td className="py-2 px-3 text-right tabular-nums text-emerald-700 dark:text-emerald-400">
+                                {formatPln(paidT)}
+                              </td>
+                              <td className="py-2 px-3 text-right tabular-nums text-amber-700 dark:text-amber-400">
+                                {formatPln(remT)}
+                              </td>
+                              <td className="py-2 px-3 text-right tabular-nums text-rose-700 dark:text-rose-400">
+                                {formatPln(costT)}
+                              </td>
+                              <td
+                                className={`py-2 px-3 text-right tabular-nums font-bold ${
+                                  balT >= 0
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-rose-700 dark:text-rose-400'
+                                }`}
+                              >
+                                {formatSignedPln(balT)}
+                              </td>
+                            </tr>
+                            {showSubtypes &&
+                              typeRow.subtypes.map((subRow) => {
+                                const valS = isGross ? subRow.valueGross : subRow.valueNet;
+                                const accS = isGross ? subRow.acceptedGross : subRow.acceptedNet;
+                                const paidS = isGross ? subRow.paidGross : subRow.paidNet;
+                                const remS = isGross ? subRow.remainingGross : subRow.remainingNet;
+                                const costS = isGross
+                                  ? subRow.costsGross
+                                  : summary.isVatExempt
+                                    ? subRow.costsEconomic
+                                    : subRow.costsNet;
+                                const balS = isGross ? subRow.balanceGross : subRow.balanceNet;
+                                return (
+                                  <tr key={subRow.key} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                                    <td className="py-1.5 pl-7 pr-3 text-slate-700 dark:text-slate-300">
+                                      <div>↳ {subRow.subtypeLabel || 'Bez podrodzaju'}</div>
+                                      {subRow.elementNames.length > 0 && (
+                                        <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                                          {subRow.elementNames.join(', ')}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-1.5 px-3 text-right tabular-nums">{formatPln(valS)}</td>
+                                    <td className="py-1.5 px-3 text-right tabular-nums">{formatPln(accS)}</td>
+                                    <td className="py-1.5 px-3 text-right tabular-nums text-emerald-700 dark:text-emerald-400">
+                                      {formatPln(paidS)}
+                                    </td>
+                                    <td className="py-1.5 px-3 text-right tabular-nums text-amber-700 dark:text-amber-400">
+                                      {formatPln(remS)}
+                                    </td>
+                                    <td className="py-1.5 px-3 text-right tabular-nums text-rose-700 dark:text-rose-400">
+                                      {formatPln(costS)}
+                                    </td>
+                                    <td
+                                      className={`py-1.5 px-3 text-right tabular-nums font-semibold ${
+                                        balS >= 0
+                                          ? 'text-emerald-700 dark:text-emerald-400'
+                                          : 'text-rose-700 dark:text-rose-400'
+                                      }`}
+                                    >
+                                      {formatSignedPln(balS)}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                          </React.Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Dwie listy: Przychody oraz Koszty */}
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           {/* PRZYCHODY */}
@@ -1134,7 +1401,10 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                       : amountMode === 'gross'
                         ? amountGross
                         : t.amountNet || 0;
-                    const overdue = isPaymentOverdue(t.dueDate, t.isPaid, todayIso);
+                    const linkedMs = t.milestoneId ? milestonesById.get(t.milestoneId) : undefined;
+                    const effectiveDueDate =
+                      t.dueDate?.trim() || linkedMs?.plannedAcceptanceDate?.trim() || '';
+                    const overdue = isPaymentOverdue(effectiveDueDate, t.isPaid, todayIso);
                     return (
                       <li
                         key={t.id}
@@ -1145,6 +1415,11 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                             <span className="text-xs font-bold text-slate-900 dark:text-white">
                               {t.title}
                             </span>
+                            {linkedMs && (
+                              <span className="ml-2 inline-block px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-200 text-[10px] font-semibold">
+                                Odbiór: {linkedMs.name}
+                              </span>
+                            )}
                             <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-600 dark:text-slate-400">
                               <span>
                                 Status:{' '}
@@ -1155,8 +1430,9 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                               <span>
                                 Termin płatności:{' '}
                                 <strong className="font-mono text-slate-800 dark:text-slate-200">
-                                  {t.dueDate || 'Brak'}
+                                  {effectiveDueDate || 'Brak'}
                                 </strong>
+                                {!t.dueDate && linkedMs?.plannedAcceptanceDate ? ' (wg odbioru)' : ''}
                               </span>
                               <span>
                                 Zapłacono:{' '}
@@ -1184,7 +1460,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                             t.title,
                             t.amountNet || 0,
                             amountGross,
-                            t.dueDate,
+                            effectiveDueDate || undefined,
                             'wpływ',
                             Boolean(t.isPaid),
                             t.scheduledTaskId
@@ -1365,6 +1641,10 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                               <span>
                                 Kategoria: {COST_CATEGORY_LABELS[c.category] || c.category}
                               </span>
+                              {(() => {
+                                const typeTxt = resolveItemTypeLabel(c.typeId, c.subtypeId);
+                                return typeTxt ? <span>Rodzaj: {typeTxt}</span> : null;
+                              })()}
                               {c.contractorName && <span>Wykonawca: {c.contractorName}</span>}
                               <span
                                 className={`px-1.5 py-0.5 rounded font-semibold ${
@@ -1724,6 +2004,8 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
               onRefreshProject={(fresh) => {
                 onApplyFreshProject?.(fresh);
               }}
+              onTaskCreated={onTaskCreatedFromEconomy}
+              onOpenTask={onOpenTask}
               onSaveProject={async (updated) => {
                 if (!onUpdateProject) {
                   setFinancialsModalState(null);
@@ -1944,6 +2226,29 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
             </select>
           </div>
 
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor={`${uidPrefix}-filter-type`}
+              className="text-[11px] font-semibold text-slate-700 dark:text-slate-300"
+            >
+              Rodzaj projektu
+            </label>
+            <select
+              id={`${uidPrefix}-filter-type`}
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value || 'all')}
+              className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+            >
+              <option value="all">Wszystkie rodzaje</option>
+              {normalizedProjectTypes.map((pt) => (
+                <option key={pt.id} value={pt.id}>
+                  {pt.label}
+                </option>
+              ))}
+              <option value="__unassigned">Bez rodzaju</option>
+            </select>
+          </div>
+
           {clients.length > 0 && (
             <div className="min-w-[210px] max-w-[260px]">
               <ClientCombobox
@@ -2036,6 +2341,16 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                     <ArrowUpDown className="w-3 h-3" aria-hidden="true" />
                   </button>
                 </th>
+                <th scope="col" aria-sort={getAriaSort('type')} className="px-3 py-2.5 whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() => handleSort('type')}
+                    className="inline-flex items-center gap-1 font-bold hover:text-sky-700 dark:hover:text-sky-400"
+                  >
+                    <span>Rodzaj</span>
+                    <ArrowUpDown className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </th>
                 <th scope="col" aria-sort={getAriaSort('value')} className="px-3 py-2.5 whitespace-nowrap text-right">
                   <button
                     type="button"
@@ -2092,7 +2407,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {paginatedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-xs text-slate-600 dark:text-slate-400">
+                  <td colSpan={9} className="px-4 py-8 text-center text-xs text-slate-600 dark:text-slate-400">
                     Brak projektów spełniających wybrane kryteria filtrowania.
                   </td>
                 </tr>
@@ -2191,6 +2506,16 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                       <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
                         {row.clientNameDisplay}
                       </td>
+                      <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
+                        <div className="font-medium text-slate-800 dark:text-slate-200">
+                          {row.typeLabel}
+                        </div>
+                        {row.subtypeLabel && (
+                          <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                            {row.subtypeLabel}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-3 py-2.5 text-right tabular-nums font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
                         {row.hasProjectValue ? (
                           formatPln(val)
@@ -2264,7 +2589,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
             {filteredRows.length > 0 && (
               <tfoot className="bg-slate-100 dark:bg-slate-800/90 border-t-2 border-slate-300 dark:border-slate-700 font-bold text-slate-900 dark:text-white">
                 <tr>
-                  <th scope="row" colSpan={3} className="px-3 py-3 text-left">
+                  <th scope="row" colSpan={4} className="px-3 py-3 text-left">
                     Suma dla bieżącego filtra ({totals.count}{' '}
                     {totals.count === 1 ? 'projekt' : totals.count < 5 ? 'projekty' : 'projektów'})
                   </th>
@@ -2362,6 +2687,78 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Agregacja wg rodzaju dla bieżącego filtra */}
+      {typeAggregations.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+              <span>Agregacja wg rodzaju (bieżący filtr)</span>
+            </h3>
+            <span className="text-[11px] text-slate-600 dark:text-slate-400">
+              {amountMode === 'gross' ? 'kwoty brutto (ZW bez VAT)' : 'kwoty netto (ZW bez VAT)'}
+            </span>
+          </div>
+          <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                <tr>
+                  <th scope="col" className="px-3 py-2 font-semibold">Rodzaj</th>
+                  <th scope="col" className="px-3 py-2 font-semibold text-right">Projekty</th>
+                  <th scope="col" className="px-3 py-2 font-semibold text-right">Wartość</th>
+                  <th scope="col" className="px-3 py-2 font-semibold text-right">Koszty</th>
+                  <th scope="col" className="px-3 py-2 font-semibold text-right">Bilans</th>
+                  <th scope="col" className="px-3 py-2 font-semibold text-right">Przewidywane płatności</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {typeAggregations.map((agg) => {
+                  const v = amountMode === 'gross' ? agg.valueGross : agg.valueNet;
+                  const c = amountMode === 'gross' ? agg.costsGross : agg.costsNet;
+                  const b = amountMode === 'gross' ? agg.balanceGross : agg.balanceNet;
+                  const exp =
+                    amountMode === 'gross' ? agg.expectedBalanceGross : agg.expectedBalanceNet;
+                  return (
+                    <tr key={agg.typeKey} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="px-3 py-2 font-semibold text-slate-900 dark:text-white">
+                        {agg.typeLabel}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums text-slate-700 dark:text-slate-300">
+                        {agg.count}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums text-slate-900 dark:text-slate-100">
+                        {formatPln(v)}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums text-slate-900 dark:text-slate-100">
+                        {formatPln(c)}
+                      </td>
+                      <td
+                        className={`px-3 py-2 text-right tabular-nums font-bold ${
+                          b >= 0
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-rose-700 dark:text-rose-400'
+                        }`}
+                      >
+                        {formatSignedPln(b)}
+                      </td>
+                      <td
+                        className={`px-3 py-2 text-right tabular-nums font-semibold ${
+                          exp >= 0
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-rose-700 dark:text-rose-400'
+                        }`}
+                      >
+                        {formatSignedPln(exp)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Przypis podstawy wyliczeń */}
       <p className="text-[11px] text-slate-600 dark:text-slate-400 px-1">

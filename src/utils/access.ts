@@ -20,7 +20,8 @@ export const FINANCIAL_AND_CLIENT_FIELDS: readonly string[] = [
   'costs',
   'quotations',
   'paymentTranches',
-  'valueComponents',
+  'milestones',
+  'valueFromMilestones',
   'projectValue',
   'projectValueGross',
   'projectVatRate',
@@ -211,7 +212,8 @@ export function filterProjectForUser<T extends Record<string, any>>(
       key === 'costs' ||
       key === 'quotations' ||
       key === 'paymentTranches' ||
-      key === 'valueComponents' ||
+      key === 'milestones' ||
+      key === 'valueFromMilestones' ||
       key === 'projectValue' ||
       key === 'projectValueGross' ||
       key === 'projectVatRate' ||
@@ -660,6 +662,8 @@ export function pickAllowedProjectFields(
     'quotations',
     'costs',
     'paymentTranches',
+    'milestones',
+    'valueFromMilestones',
     'clientId',
     'clientName',
     'clientContactPerson',

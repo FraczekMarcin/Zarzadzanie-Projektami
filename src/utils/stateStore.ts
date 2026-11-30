@@ -12,6 +12,8 @@ import {
   sanitizePermissionArray,
   sanitizeStringIdArray,
 } from './permissions.js';
+import { calcGrossFromNet, calcNetFromGross, roundMoney } from './money.js';
+import { resolveTypeAndSubtypeBySubtypeId } from './projectMeta.js';
 
 import type {
   Client,
@@ -150,11 +152,77 @@ export function normalizeStateStructure(raw?: any): AppState {
       }
     }
   }
+  const companyById = new Map<string, any>();
+  for (const comp of state.companies) {
+    if (comp && typeof comp.id === 'string') {
+      companyById.set(comp.id, comp);
+    }
+  }
+  const configuredTypes = state.variables?.projectTypes;
+
   for (const t of state.tasks) {
     if (t && typeof t.revision !== 'number') t.revision = 1;
   }
   for (const p of state.projects) {
-    if (p && typeof p.revision !== 'number') p.revision = 1;
+    if (!p || typeof p !== 'object') continue;
+    if (typeof p.revision !== 'number') p.revision = 1;
+    if (Array.isArray(p.valueComponents)) {
+      if (!Array.isArray(p.milestones) || p.milestones.length === 0) {
+        const comp = p.companyId ? companyById.get(p.companyId) : undefined;
+        const isVatExempt = comp?.vatPayer === false;
+        const vatRate =
+          isVatExempt
+            ? 0
+            : typeof p.projectVatRate === 'number' && Number.isFinite(p.projectVatRate)
+              ? p.projectVatRate
+              : 23;
+        const rawComps = p.valueComponents.filter((vc: any) => vc && typeof vc === 'object');
+        const compSum = roundMoney(
+          rawComps.reduce((sum: number, vc: any) => sum + (Number(vc.amount) || 0), 0)
+        );
+        const matchesGrossCloser =
+          !isVatExempt &&
+          typeof p.projectValue === 'number' &&
+          typeof p.projectValueGross === 'number' &&
+          p.projectValueGross > p.projectValue &&
+          Math.abs(compSum - p.projectValueGross) < Math.abs(compSum - p.projectValue);
+
+        p.milestones = rawComps.map((vc: any, idx: number) => {
+          const rawAmount = roundMoney(Number(vc.amount) || 0);
+          const amountNet = matchesGrossCloser
+            ? calcNetFromGross(rawAmount, vatRate)
+            : rawAmount;
+          const amountGross = isVatExempt
+            ? amountNet
+            : matchesGrossCloser
+              ? rawAmount
+              : calcGrossFromNet(amountNet, vatRate);
+          const { typeId, subtypeId } = resolveTypeAndSubtypeBySubtypeId(
+            vc.subtypeId,
+            configuredTypes
+          );
+          return {
+            id: typeof vc.id === 'string' && vc.id.trim() ? vc.id.trim() : `ms-migrated-${idx + 1}`,
+            name:
+              typeof vc.name === 'string' && vc.name.trim()
+                ? vc.name.trim().slice(0, 200)
+                : `Element ${idx + 1}`,
+            ...(typeId ? { typeId } : {}),
+            ...(subtypeId ? { subtypeId } : {}),
+            amountNet,
+            amountGross,
+            isAccepted: false,
+            ...(typeof vc.notes === 'string' && vc.notes.trim()
+              ? { notes: vc.notes.trim().slice(0, 2000) }
+              : {}),
+            source: 'tender' as const,
+          };
+        });
+      }
+      delete p.valueComponents;
+    } else if ('valueComponents' in p) {
+      delete p.valueComponents;
+    }
   }
   for (const td of state.tenders) {
     if (td && typeof td.revision !== 'number') td.revision = 1;

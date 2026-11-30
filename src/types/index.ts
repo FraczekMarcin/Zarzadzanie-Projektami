@@ -124,6 +124,8 @@ export interface CostItem {
   paidAt?: string;
   sourceQuotationId?: string; // ID wyceny kosztowej, z której przeniesiono pozycję
   scheduledTaskId?: string; // ID zadania w harmonogramie utworzonego z terminu płatności
+  typeId?: string;
+  subtypeId?: string;
   notes?: string;
 }
 
@@ -136,8 +138,26 @@ export interface PaymentTranche {
   isPaid: boolean;
   paidAt?: string; // Data zapłaty YYYY-MM-DD
   paidAmount?: number; // Rzeczywista kwota zapłacona netto (PLN)
+  milestoneId?: string; // Powiązany odbiór częściowy projektu
   scheduledTaskId?: string; // ID zadania w harmonogramie utworzonego z terminu płatności
   notes?: string;
+}
+
+export type ProjectMilestoneSource = 'manual' | 'tender';
+
+export interface ProjectMilestone {
+  id: string;
+  name: string;
+  typeId?: string;
+  subtypeId?: string;
+  amountNet: number;
+  amountGross: number;
+  plannedAcceptanceDate?: string;
+  acceptedAt?: string;
+  isAccepted: boolean;
+  notes?: string;
+  source: ProjectMilestoneSource;
+  scheduledTaskId?: string;
 }
 
 export type ProjectNumberingScope = 'year' | 'company';
@@ -286,12 +306,12 @@ export interface Project {
   clientAddress?: string;
   // Lokalizacja na dysku / serwerze NAS
   diskPath?: string;
-  // Wyceny, koszty i transze płatności
+  // Wyceny, koszty, transze płatności i odbiory częściowe
   quotations?: QuotationItem[];
   costs?: CostItem[];
   paymentTranches?: PaymentTranche[];
-  // TODO: Docelowo składowe z przetargu będą tworzyć odbiory częściowe w module ekonomii projektu
-  valueComponents?: TenderPriceComponent[];
+  milestones?: ProjectMilestone[];
+  valueFromMilestones?: boolean;
   isDemo?: boolean;
   // Powiązanie z przetargiem źródłowym (utworzenie projektu z wygranego przetargu)
   sourceTenderId?: string;

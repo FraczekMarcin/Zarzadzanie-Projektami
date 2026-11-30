@@ -427,4 +427,43 @@ test.describe.serial('Widok Ekonomia z podziałem na firmy i harmonogramem płat
     await expect(page.locator('tfoot')).toContainText('+7 540,00 zł');
     await expect(page.getByText(/Podstawa wyliczeń:/)).toBeVisible();
   });
+
+  test('P83: odbiory częściowe (zakładka, transza z elementu, synchronizacja wartości) i rozliczenie wg rodzajów w Ekonomii', async ({ page }) => {
+    test.setTimeout(90_000);
+    await loginThroughUi(page, baseUrl, ADMIN_EMAIL, ADMIN_PASS);
+
+    const nav = page.getByRole('navigation', { name: 'Główna nawigacja' });
+    await nav.getByRole('button', { name: 'Ekonomia', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Ekonomia i finanse firm' })).toBeVisible();
+
+    // Przejdź do szczegółów Kamienicy Słonecznej i otwórz okno Finansów projektu
+    await page.getByRole('button', { name: 'Kamienica Słoneczna' }).click();
+    await page.getByRole('button', { name: /Finanse projektu|Edytuj finanse/i }).click();
+
+    const financeDialog = page.getByRole('dialog');
+    await expect(financeDialog).toBeVisible();
+    await financeDialog.getByRole('tab', { name: /Odbiory częściowe/i }).click();
+
+    // Dodaj nowy odbiór częściowy
+    await financeDialog.getByPlaceholder('np. Mapa MDCP, Geologia, Projekt budowlany').fill('Mapa MDCP etap I');
+    await financeDialog.getByLabel(/Wartość elementu/i).fill('6000');
+    await financeDialog.getByLabel(/Planowany odbiór/i).fill('2026-10-15');
+    await financeDialog.getByRole('button', { name: 'Dodaj odbiór' }).click();
+
+    await expect(financeDialog.getByText('Mapa MDCP etap I')).toBeVisible();
+    // Suma odbiorów (6000) różni się od wartości bazowej (20000) -> widoczne ostrzeżenie nieblokujące
+    await expect(financeDialog.getByText(/Suma odbiorów częściowych/i)).toBeVisible();
+
+    // Utwórz transzę bezpośrednio z odbioru
+    await financeDialog.getByRole('button', { name: '+ Utwórz transzę' }).click();
+    await financeDialog.getByRole('button', { name: 'Dodaj transzę' }).click();
+
+    // Zapisz zmiany finansowe
+    await financeDialog.getByRole('button', { name: 'Zapisz finanse' }).click();
+    await expect(financeDialog).toBeHidden();
+
+    // W szczegółach Ekonomii widoczna jest sekcja odbiorów i rozliczenia wg rodzajów
+    await expect(page.getByRole('heading', { name: /Odbiory częściowe i rozliczenie wg rodzajów/i })).toBeVisible();
+    await expect(page.getByText('Mapa MDCP etap I')).toBeVisible();
+  });
 });

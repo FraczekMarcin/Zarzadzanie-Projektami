@@ -292,7 +292,7 @@ export const TenderCopyToProjectModal: React.FC<TenderCopyToProjectModalProps> =
                   {comps.length > 0 && compSum !== null && (
                     <div className="text-[11px] text-sky-800 dark:text-sky-300">
                       Składowe oferty ({comps.length} poz., suma{' '}
-                      <span className="font-mono font-semibold">{formatMoney(compSum)} zł</span>) zostaną przeniesione do ekonomii projektu.
+                      <span className="font-mono font-semibold">{formatMoney(compSum)} zł</span>) zostaną przeniesione do ekonomii projektu jako odbiory częściowe.
                     </div>
                   )}
                 </>

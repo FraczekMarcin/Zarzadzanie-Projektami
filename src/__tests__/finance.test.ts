@@ -7,7 +7,9 @@ import { createApp } from '../../server.js';
 import type { Project } from '../types';
 import {
   buildFinancePatch,
+  computeMilestonePaymentSummaries,
   computeProjectFinance,
+  computeProjectTypeBreakdown,
   isPaymentOverdue,
   validateProjectFinanceFields,
 } from '../utils/finance';
@@ -1068,5 +1070,444 @@ describe('Logika finansowa projektu (finance.ts) i API finansów', () => {
       exemptOpts
     );
     expect(badBase.ok).toBe(false);
+  });
+
+  it('P83: waliduje odbiory częściowe (milestones), powiązania transz (milestoneId), rodzaje kosztów i status VAT ZW', () => {
+    const projectTypes = [
+      {
+        id: 'pt-drogi',
+        label: 'Drogi',
+        color: 'sky' as const,
+        order: 1,
+        isActive: true,
+        subtypes: [
+          { id: 'st-mapa', label: 'Mapa MDCP', order: 1, isActive: true },
+          { id: 'st-projekt', label: 'Projekt budowlany', order: 2, isActive: true },
+        ],
+      },
+    ];
+
+    // Poprawny zestaw odbiorów, transz powiązanych i sklasyfikowanych kosztów
+    const validRes = validateProjectFinanceFields(
+      {
+        milestones: [
+          {
+            id: 'ms-1',
+            name: 'Mapa MDCP',
+            typeId: 'pt-drogi',
+            subtypeId: 'st-mapa',
+            amountNet: 4000,
+            amountGross: 4920,
+            plannedAcceptanceDate: '2026-06-15',
+            isAccepted: true,
+            acceptedAt: '2026-06-14',
+            source: 'manual',
+          },
+          {
+            id: 'ms-2',
+            name: 'Projekt budowlany',
+            typeId: 'pt-drogi',
+            subtypeId: 'st-projekt',
+            amountNet: 6000,
+            amountGross: 7380,
+            plannedAcceptanceDate: '2026-09-30',
+            isAccepted: false,
+            source: 'tender',
+          },
+        ],
+        valueFromMilestones: true,
+        paymentTranches: [
+          {
+            id: 'tr-1',
+            title: 'Płatność za mapę',
+            amountNet: 4000,
+            amountGross: 4920,
+            isPaid: true,
+            paidAt: '2026-06-20',
+            milestoneId: 'ms-1',
+          },
+        ],
+        costs: [
+          {
+            id: 'c-1',
+            projectId: 'prj-1',
+            title: 'Geodeta',
+            amountNet: 1500,
+            amountGross: 1845,
+            vatRate: 23,
+            category: 'mapa',
+            typeId: 'pt-drogi',
+            subtypeId: 'st-mapa',
+            date: '2026-05-01',
+            status: 'paid',
+            isPaid: true,
+          },
+        ],
+      },
+      { projectValue: 10000, projectVatRate: 23 },
+      { projectTypes }
+    );
+    expect(validRes.ok).toBe(true);
+
+    // Ponad 100 odbiorów -> odrzucone
+    const tooMany = Array.from({ length: 101 }, (_, idx) => ({
+      id: `ms-${idx}`,
+      name: `Etap ${idx}`,
+      amountNet: 100,
+      amountGross: 123,
+      isAccepted: false,
+      source: 'manual' as const,
+    }));
+    expect(
+      validateProjectFinanceFields({ milestones: tooMany }, { projectVatRate: 23 }, { projectTypes }).ok
+    ).toBe(false);
+
+    // Nieistniejące typeId lub subtypeId na odbiorze / koszcie -> odrzucone
+    expect(
+      validateProjectFinanceFields(
+        {
+          milestones: [
+            {
+              id: 'ms-bad-type',
+              name: 'Zły rodzaj',
+              typeId: 'nie-istnieje',
+              amountNet: 1000,
+              amountGross: 1230,
+              isAccepted: false,
+              source: 'manual',
+            },
+          ],
+        },
+        { projectVatRate: 23 },
+        { projectTypes }
+      ).ok
+    ).toBe(false);
+
+    expect(
+      validateProjectFinanceFields(
+        {
+          costs: [
+            {
+              id: 'c-bad-sub',
+              title: 'Zły podrodzaj',
+              category: 'mapa',
+              typeId: 'pt-drogi',
+              subtypeId: 'st-obcy',
+              amountNet: 500,
+              amountGross: 615,
+              vatRate: 23,
+              status: 'planned',
+            },
+          ],
+        },
+        { projectVatRate: 23 },
+        { projectTypes }
+      ).ok
+    ).toBe(false);
+
+    // Dangling milestoneId na transzy -> odrzucone
+    expect(
+      validateProjectFinanceFields(
+        {
+          milestones: [
+            {
+              id: 'ms-1',
+              name: 'Etap 1',
+              amountNet: 1000,
+              amountGross: 1230,
+              isAccepted: false,
+              source: 'manual',
+            },
+          ],
+          paymentTranches: [
+            {
+              id: 'tr-dangling',
+              title: 'Osierocona transza',
+              amountNet: 1000,
+              amountGross: 1230,
+              milestoneId: 'ms-nie-istnieje',
+            },
+          ],
+        },
+        { projectVatRate: 23 },
+        { projectTypes }
+      ).ok
+    ).toBe(false);
+
+    // Firma ZW (vatPayer: false) akceptuje brutto=netto na odbiorze nawet przy historycznym VAT 23%
+    expect(
+      validateProjectFinanceFields(
+        {
+          milestones: [
+            {
+              id: 'ms-zw',
+              name: 'Odbiór ZW',
+              amountNet: 2000,
+              amountGross: 2000,
+              isAccepted: false,
+              source: 'manual',
+            },
+          ],
+        },
+        { projectVatRate: 23 },
+        { company: { vatPayer: false }, projectTypes }
+      ).ok
+    ).toBe(true);
+
+    // Błędna kwota brutto na odbiorze dla płatnika VAT -> odrzucona
+    expect(
+      validateProjectFinanceFields(
+        {
+          milestones: [
+            {
+              id: 'ms-bad-gross',
+              name: 'Złe brutto',
+              amountNet: 1000,
+              amountGross: 1500,
+              isAccepted: false,
+              source: 'manual',
+            },
+          ],
+        },
+        { projectVatRate: 23 },
+        { company: { vatPayer: true }, projectTypes }
+      ).ok
+    ).toBe(false);
+  });
+
+  it('P83: oblicza podsumowania odbiorów częściowych, fallback terminu transzy i rozbicie wg rodzajów/podrodzajów', () => {
+    const projectTypes = [
+      {
+        id: 'pt-drogi',
+        label: 'Drogi',
+        color: 'sky' as const,
+        order: 1,
+        isActive: true,
+        subtypes: [
+          { id: 'st-mapa', label: 'Mapa MDCP', order: 1, isActive: true },
+          { id: 'st-proj', label: 'Projekt budowlany', order: 2, isActive: true },
+        ],
+      },
+      {
+        id: 'pt-mosty',
+        label: 'Mosty',
+        color: 'amber' as const,
+        order: 2,
+        isActive: true,
+        subtypes: [],
+      },
+    ];
+
+    const project = makeBaseProject({
+      typeId: 'pt-drogi',
+      projectValue: 12000, // Celowo inna niż suma milestones (10000), aby sprawdzić milestonesMatchWarning
+      projectValueGross: 14760,
+      projectVatRate: 23,
+      milestones: [
+        {
+          id: 'ms-mapa',
+          name: 'Mapa zasadnicza',
+          typeId: 'pt-drogi',
+          subtypeId: 'st-mapa',
+          amountNet: 4000,
+          amountGross: 4920,
+          plannedAcceptanceDate: '2026-07-01',
+          isAccepted: true,
+          acceptedAt: '2026-07-01',
+          source: 'manual',
+        },
+        {
+          id: 'ms-proj',
+          name: 'Projekt budowlany',
+          typeId: 'pt-drogi',
+          subtypeId: 'st-proj',
+          amountNet: 6000,
+          amountGross: 7380,
+          plannedAcceptanceDate: '2026-08-15',
+          isAccepted: false,
+          source: 'tender',
+        },
+      ],
+      paymentTranches: [
+        {
+          id: 'tr-1',
+          title: 'Zaliczka za mapę',
+          amountNet: 2500,
+          amountGross: 3075,
+          dueDate: '2026-07-05',
+          isPaid: true,
+          paidAt: '2026-07-04',
+          milestoneId: 'ms-mapa',
+        },
+        {
+          id: 'tr-2',
+          title: 'Płatność za projekt bez dueDate',
+          amountNet: 6000,
+          amountGross: 7380,
+          isPaid: false,
+          milestoneId: 'ms-proj',
+        },
+      ],
+      costs: [
+        {
+          id: 'c-mapa',
+          projectId: 'prj-1',
+          title: 'Pomiary geodezyjne',
+          amountNet: 1200,
+          amountGross: 1476,
+          vatRate: 23,
+          category: 'mapa',
+          typeId: 'pt-drogi',
+          subtypeId: 'st-mapa',
+          date: '2026-06-10',
+          status: 'paid',
+          isPaid: true,
+        },
+        {
+          id: 'c-most',
+          projectId: 'prj-1',
+          title: 'Konsultacja mostowa',
+          amountNet: 500,
+          amountGross: 615,
+          vatRate: 23,
+          category: 'podwykonawca',
+          typeId: 'pt-mosty',
+          date: '2026-06-20',
+          status: 'planned',
+          isPaid: false,
+        },
+      ],
+    });
+
+    const summary = computeProjectFinance(project, { vatPayer: true }, { todayIso: '2026-07-10' });
+    expect(summary.milestonesTotalNet).toBe(10000);
+    expect(summary.milestonesTotalGross).toBe(12300);
+    expect(summary.milestonesAcceptedNet).toBe(4000);
+    expect(summary.milestonesMatchWarning).toBe(true);
+    expect(summary.milestonesDiffFromProjectValueNet).toBe(-2000);
+    // Transza tr-2 nie ma dueDate -> fallback na plannedAcceptanceDate powiązanego odbioru (2026-08-15)
+    expect(summary.nextPaymentDate).toBe('2026-08-15');
+
+    const msSummaries = computeMilestonePaymentSummaries(project, { vatPayer: true });
+    expect(msSummaries).toHaveLength(2);
+    expect(msSummaries[0].paidNet).toBe(2500);
+    expect(msSummaries[0].remainingNet).toBe(1500);
+    expect(msSummaries[0].paymentState).toBe('partial');
+    expect(msSummaries[1].paidNet).toBe(0);
+    expect(msSummaries[1].remainingNet).toBe(6000);
+    expect(msSummaries[1].paymentState).toBe('unpaid');
+
+    const breakdown = computeProjectTypeBreakdown(project, { vatPayer: true }, projectTypes);
+    expect(breakdown.byType).toHaveLength(2);
+    const drogiRow = breakdown.byType.find((r) => r.typeId === 'pt-drogi')!;
+    expect(drogiRow.valueNet).toBe(10000);
+    expect(drogiRow.acceptedNet).toBe(4000);
+    expect(drogiRow.paidNet).toBe(2500);
+    expect(drogiRow.remainingNet).toBe(7500);
+    expect(drogiRow.costsNet).toBe(1200);
+    expect(drogiRow.balanceNet).toBe(8800);
+    expect(drogiRow.subtypes).toHaveLength(2);
+
+    const mapaSub = drogiRow.subtypes.find((s) => s.subtypeId === 'st-mapa')!;
+    expect(mapaSub.paidNet).toBe(2500);
+    expect(mapaSub.remainingNet).toBe(1500);
+    expect(mapaSub.costsNet).toBe(1200);
+    expect(mapaSub.balanceNet).toBe(2800);
+
+    const mostyRow = breakdown.byType.find((r) => r.typeId === 'pt-mosty')!;
+    expect(mostyRow.valueNet).toBe(0);
+    expect(mostyRow.costsNet).toBe(500);
+    expect(mostyRow.balanceNet).toBe(-500);
+  });
+
+  it('P83: PATCH /api/projects/:id zapisuje milestones/valueFromMilestones i rejestruje finance_changed', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zp-fin-p83-'));
+    const instance = await createApp({
+      dataDir,
+      appSecret: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+      port: 0,
+      isProduction: true,
+      allowSelfRegistration: false,
+      setupToken: '',
+      remindersDisableTimers: true,
+      weeklySummaryDisableTimers: true,
+    });
+    const srv = http.createServer(instance.app);
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+    const addr = srv.address() as any;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const setupRes = await fetch(`${baseUrl}/api/auth/setup-admin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Admin Odbiory',
+          email: 'admin.odbiory@example.pl',
+          password: 'Haslo-Bezpieczne-2026!',
+        }),
+      });
+      expect(setupRes.status).toBe(200);
+      const adminCookie = extractSessionCookie(setupRes);
+      const admin = (await setupRes.json()).user;
+
+      const projRes = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({
+          key: '2026-99_A',
+          name: 'Projekt Odbiory',
+          ownerId: admin.id,
+          projectValue: 0,
+          projectValueGross: 0,
+          projectVatRate: 23,
+        }),
+      });
+      expect(projRes.status).toBe(201);
+      const createdProj = (await projRes.json()).project;
+
+      const patchRes = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(createdProj.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({
+          projectValue: 5000,
+          projectValueGross: 6150,
+          valueFromMilestones: true,
+          milestones: [
+            {
+              id: 'ms-api-1',
+              name: 'Koncepcja architektoniczna',
+              amountNet: 5000,
+              amountGross: 6150,
+              plannedAcceptanceDate: '2026-10-01',
+              isAccepted: false,
+              source: 'manual',
+            },
+          ],
+        }),
+      });
+      expect(patchRes.status).toBe(200);
+      const patchedProj = (await patchRes.json()).project;
+      expect(patchedProj.valueFromMilestones).toBe(true);
+      expect(patchedProj.milestones).toHaveLength(1);
+      expect(patchedProj.milestones[0].name).toBe('Koncepcja architektoniczna');
+
+      const secRes = await fetch(`${baseUrl}/api/security/events?type=finance_changed&limit=10`, {
+        headers: { Cookie: adminCookie },
+      });
+      expect(secRes.status).toBe(200);
+      const secJson = await secRes.json();
+      const msAudit = secJson.events.find(
+        (ev: any) =>
+          ev.details?.projectId === createdProj.id &&
+          Array.isArray(ev.details?.items) &&
+          ev.details.items.some((it: any) => it.list === 'milestones' && it.id === 'ms-api-1')
+      );
+      expect(msAudit).toBeDefined();
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+      await instance.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });

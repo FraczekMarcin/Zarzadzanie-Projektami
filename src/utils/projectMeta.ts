@@ -660,7 +660,7 @@ export function normalizeProjectTypes(raw: unknown): ProjectTypeOption[] {
 }
 
 export function getOrderedProjectTypes(
-  types?: ProjectTypeOption[] | null,
+  types?: readonly ProjectTypeOption[] | null,
   options?: { activeOnly?: boolean }
 ): ProjectTypeOption[] {
   const source = Array.isArray(types) ? types : DEFAULT_PROJECT_TYPES;
@@ -668,6 +668,12 @@ export function getOrderedProjectTypes(
   return [...filtered].sort(
     (a, b) => (a.order ?? 0) - (b.order ?? 0) || a.label.localeCompare(b.label, 'pl')
   );
+}
+
+export function getActiveProjectTypes(
+  types?: readonly ProjectTypeOption[] | null
+): ProjectTypeOption[] {
+  return getOrderedProjectTypes(types, { activeOnly: true });
 }
 
 export function getOrderedProjectSubtypes(
@@ -727,17 +733,36 @@ export function resolveProjectType(
 export function resolveProjectSubtype(
   typeId: string | undefined | null,
   subtypeId: string | undefined | null,
-  types?: ProjectTypeOption[] | null
+  types?: readonly ProjectTypeOption[] | null
 ): { id: string; label: string } | null {
   const cleanTypeId = typeof typeId === 'string' ? typeId.trim() : '';
   const cleanSubId = typeof subtypeId === 'string' ? subtypeId.trim() : '';
   if (!cleanTypeId || !cleanSubId) return null;
-  const source = Array.isArray(types) ? types : DEFAULT_PROJECT_TYPES;
-  const typeMatch = source.find((t) => t.id === cleanTypeId);
-  const subMatch = typeMatch?.subtypes?.find((s) => s.id === cleanSubId);
+  const source: readonly ProjectTypeOption[] = Array.isArray(types) ? types : DEFAULT_PROJECT_TYPES;
+  const typeMatch = source.find((t: ProjectTypeOption) => t.id === cleanTypeId);
+  const subMatch = typeMatch?.subtypes?.find((s: ProjectSubtypeOption) => s.id === cleanSubId);
   return {
     id: cleanSubId,
     label: subMatch?.label || cleanSubId,
+  };
+}
+
+export function resolveProjectTypeAndSubtype(
+  typeId: string | undefined | null,
+  subtypeId: string | undefined | null,
+  types?: readonly ProjectTypeOption[] | null
+) {
+  const resolvedType = resolveProjectType(
+    typeId,
+    types ? [...types] : null
+  );
+  if (!resolvedType.hasType) {
+    return { type: null, subtype: null };
+  }
+  const resolvedSub = resolveProjectSubtype(resolvedType.id, subtypeId, types);
+  return {
+    type: resolvedType,
+    subtype: resolvedSub,
   };
 }
 
@@ -1165,6 +1190,23 @@ export interface ProjectTypeUsageMatch {
   positionsCount: number;
 }
 
+export function resolveTypeAndSubtypeBySubtypeId(
+  subtypeId?: string | null,
+  types?: readonly ProjectTypeOption[] | null
+): { typeId?: string; subtypeId?: string } {
+  const trimmedSub = typeof subtypeId === 'string' ? subtypeId.trim() : '';
+  if (!trimmedSub || !Array.isArray(types)) {
+    return {};
+  }
+  for (const typeOpt of types) {
+    if (!typeOpt || !Array.isArray(typeOpt.subtypes)) continue;
+    if (typeOpt.subtypes.some((s: ProjectSubtypeOption) => s && s.id === trimmedSub)) {
+      return { typeId: typeOpt.id, subtypeId: trimmedSub };
+    }
+  }
+  return {};
+}
+
 export function findProjectTypeUsage(
   typeId: string,
   sources: {
@@ -1182,7 +1224,7 @@ export function findProjectTypeUsage(
     if (p.typeId === typeId) {
       usingProjects.push({ id: p.id, key: p.key || '', name: getProjectDisplayName(p) || p.name || '' });
     }
-    for (const arrKey of ['costs', 'quotations', 'paymentTranches'] as const) {
+    for (const arrKey of ['costs', 'quotations', 'paymentTranches', 'milestones'] as const) {
       const arr = p[arrKey];
       if (!Array.isArray(arr)) continue;
       for (const item of arr) {
@@ -1229,7 +1271,7 @@ export function findProjectSubtypeUsage(
     if (p.typeId === typeId && p.subtypeId === subtypeId) {
       usingProjects.push({ id: p.id, key: p.key || '', name: getProjectDisplayName(p) || p.name || '' });
     }
-    for (const arrKey of ['costs', 'quotations', 'paymentTranches'] as const) {
+    for (const arrKey of ['costs', 'quotations', 'paymentTranches', 'milestones'] as const) {
       const arr = p[arrKey];
       if (!Array.isArray(arr)) continue;
       for (const item of arr) {

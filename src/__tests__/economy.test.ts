@@ -10,10 +10,13 @@ import { parseDeepLink, buildUrlWithoutDeepLinkParams } from '../utils/deepLink.
 import { computeProjectFinance } from '../utils/finance.js';
 import {
   buildEconomyRows,
+  buildPaymentTaskPayload,
   computeEconomyTotals,
+  computeEconomyTypeAggregations,
   exportEconomyCsv,
   extractProjectYear,
   filterEconomyRows,
+  getProjectPaymentCandidates,
   getUpcomingUnscheduledPayments,
   sanitizeCsvFormula,
   schedulePaymentItemOnServer,
@@ -838,5 +841,165 @@ describe('Ekonomia — testy integracyjne API i synchronizacji z harmonogramem',
     expect(ownerPatchRes.status).toBe(200);
     const ownerPatchJson = await ownerPatchRes.json();
     expect(ownerPatchJson.project.projectValue).toBe(18500);
+  });
+
+  it('P83: filtruje i sortuje wg rodzaju projektu, liczy agregacje wg rodzajów i eksportuje Rodzaj/Podrodzaj do CSV', () => {
+    const projectTypes = [
+      {
+        id: 'pt-drogi',
+        label: 'Drogi',
+        color: 'sky' as const,
+        order: 1,
+        isActive: true,
+        subtypes: [{ id: 'st-mapa', label: 'Mapa MDCP', order: 1, isActive: true }],
+      },
+      {
+        id: 'pt-kubatura',
+        label: 'Kubatura',
+        color: 'emerald' as const,
+        order: 2,
+        isActive: true,
+        subtypes: [],
+      },
+    ];
+
+    const adminUser = { id: 'u-adm', role: 'admin' as const };
+    const p1: Project = {
+      id: 'p1',
+      key: '2026-1_A',
+      name: 'Obwodnica',
+      description: '',
+      priority: 'normal',
+      status: 'active',
+      typeId: 'pt-drogi',
+      subtypeId: 'st-mapa',
+      startDate: '2026-01-01',
+      dueDate: '2026-12-01',
+      durationDays: 300,
+      progress: 0,
+      memberIds: ['u-adm'],
+      color: '#0284c7',
+      projectValue: 10000,
+      projectVatRate: 23,
+    };
+    const p2: Project = {
+      ...p1,
+      id: 'p2',
+      key: '2026-2_A',
+      name: 'Szkoła',
+      typeId: 'pt-kubatura',
+      subtypeId: undefined,
+      projectValue: 20000,
+    };
+    const p3: Project = {
+      ...p1,
+      id: 'p3',
+      key: '2026-3_A',
+      name: 'Bez rodzaju',
+      typeId: undefined,
+      subtypeId: undefined,
+      projectValue: 5000,
+    };
+
+    const rows = buildEconomyRows([p2, p3, p1], [], adminUser, '2026-05-01', null, projectTypes);
+    expect(rows.find((r) => r.project.id === 'p1')?.typeLabel).toBe('Drogi');
+    expect(rows.find((r) => r.project.id === 'p1')?.subtypeLabel).toBe('Mapa MDCP');
+    expect(rows.find((r) => r.project.id === 'p3')?.typeLabel).toBe('Bez rodzaju');
+
+    const sortedByType = sortEconomyRows(rows, 'type', 'asc', 'net');
+    expect(sortedByType.map((r) => r.project.id)).toEqual(['p3', 'p1', 'p2']);
+
+    const onlyDrogi = filterEconomyRows(rows, {
+      companyFilter: 'all',
+      typeId: 'pt-drogi',
+      year: 'all',
+      status: 'all',
+      showArchived: false,
+      search: '',
+    });
+    expect(onlyDrogi.map((r) => r.project.id)).toEqual(['p1']);
+
+    const onlyUnassigned = filterEconomyRows(rows, {
+      companyFilter: 'all',
+      typeId: '__unassigned',
+      year: 'all',
+      status: 'all',
+      showArchived: false,
+      search: '',
+    });
+    expect(onlyUnassigned.map((r) => r.project.id)).toEqual(['p3']);
+
+    const aggs = computeEconomyTypeAggregations(rows, projectTypes);
+    expect(aggs).toHaveLength(3);
+    expect(aggs.find((a) => a.typeId === 'pt-drogi')?.valueNet).toBe(10000);
+    expect(aggs.find((a) => a.typeId === 'pt-kubatura')?.valueNet).toBe(20000);
+    expect(aggs.find((a) => a.typeKey === '__unassigned')?.valueNet).toBe(5000);
+
+    const csv = exportEconomyCsv([sortedByType[1]], 'net', null, projectTypes);
+    expect(csv).toContain(';Rodzaj;Podrodzaj;');
+    expect(csv).toContain(';Drogi;Mapa MDCP;');
+  });
+
+  it('P83: planuje odbiór częściowy w harmonogramie (kind: milestone) i używa fallbacku terminu z odbioru dla transzy', async () => {
+    ctx = await startTestServer();
+    const { user: admin, cookie: adminCookie } = await setupAdmin(ctx.baseUrl);
+
+    const createProjRes = await fetch(`${ctx.baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        key: '2026-10_A',
+        name: 'Projekt Odbiorowy',
+        ownerId: admin.id,
+        projectValue: 8000,
+        projectVatRate: 23,
+        milestones: [
+          {
+            id: 'ms-sched-1',
+            name: 'Projekt wykonawczy',
+            amountNet: 8000,
+            amountGross: 9840,
+            plannedAcceptanceDate: '2026-09-10',
+            isAccepted: false,
+            source: 'manual',
+          },
+        ],
+        paymentTranches: [
+          {
+            id: 'tr-linked-1',
+            title: 'Płatność po odbiorze PW',
+            amountNet: 8000,
+            amountGross: 9840,
+            isPaid: false,
+            milestoneId: 'ms-sched-1',
+          },
+        ],
+      }),
+    });
+    expect(createProjRes.status).toBe(201);
+    const project = (await createProjRes.json()).project as Project;
+
+    const candidates = getProjectPaymentCandidates(project, new Map());
+    const trancheCandidate = candidates.find((c) => c.kind === 'tranche' && c.itemId === 'tr-linked-1');
+    const msCandidate = candidates.find((c) => c.kind === 'milestone' && c.itemId === 'ms-sched-1');
+    expect(trancheCandidate?.dueDate).toBe('2026-09-10');
+    expect(msCandidate).toBeDefined();
+
+    const previewPayload = buildPaymentTaskPayload(project, msCandidate!, 'rysunek', 'net');
+    expect(previewPayload.title).toBe('Odbiór: Projekt wykonawczy (8 000,00 zł)');
+    expect(previewPayload.tags).toEqual(['odbiór']);
+
+    const schedRes = await schedulePaymentItemOnServer({
+      project,
+      candidate: msCandidate!,
+      existingTasks: [],
+      defaultTaskType: 'rysunek',
+      amountMode: 'net',
+      baseUrl: ctx.baseUrl,
+      headers: { Cookie: adminCookie },
+    });
+    expect(schedRes.ok).toBe(true);
+    expect(schedRes.task?.tags).toEqual(['odbiór']);
+    expect(schedRes.project?.milestones?.[0]?.scheduledTaskId).toBe(schedRes.task?.id);
   });
 });

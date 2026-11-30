@@ -21,7 +21,7 @@ export interface FinancePatchSaveResult {
   project?: Project;
   revision?: number;
   error?: string;
-  itemType?: 'project' | 'quotation' | 'cost' | 'tranche';
+  itemType?: 'project' | 'quotation' | 'cost' | 'tranche' | 'milestone';
   itemId?: string;
   field?: string;
   currentProject?: Project;

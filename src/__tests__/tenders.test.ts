@@ -1224,7 +1224,7 @@ describe('Integracyjne testy API /api/tenders', () => {
     const usage = findProjectSubtypeUsage('pt-1', 'st-mapa', { projects: [], templates: [], tenders: [tA, tB] });
     expect(usage.positionsCount).toBe(1);
 
-    // Kopiowanie do projektu kopiuje valueComponents i oblicza wartość z sumy składowych
+    // Kopiowanie do projektu kopiuje składowe jako milestones (odbiory częściowe) i oblicza wartość z sumy składowych
     const built = buildProjectFromTender({
       tender: makeSampleTender({
         id: 't-copy',
@@ -1247,18 +1247,74 @@ describe('Integracyjne testy API /api/tenders', () => {
       callerId: 'u-1',
       projects: [],
       companies: [],
+      projectTypes,
       body: { vatRate: 23 },
       todayIso: '2026-11-22',
     });
     expect(built.ok).toBe(true);
     if (built.ok) {
-      expect(built.project.valueComponents).toHaveLength(2);
+      expect(built.project.milestones).toHaveLength(2);
+      expect(built.project.valueFromMilestones).toBe(true);
+      expect(built.project.milestones?.[0]).toMatchObject({
+        id: 'c1',
+        name: 'Mapa',
+        typeId: 'pt-1',
+        subtypeId: 'st-mapa',
+        amountNet: 10_000,
+        amountGross: 12_300,
+        isAccepted: false,
+        source: 'tender',
+      });
+      expect(built.project.milestones?.[1]).toMatchObject({
+        id: 'c2',
+        name: 'Geologia',
+        amountNet: 40_000,
+        amountGross: 49_200,
+        isAccepted: false,
+        source: 'tender',
+      });
       expect(built.project.projectValue).toBe(50_000);
       expect(built.project.projectValueGross).toBe(61_500);
 
-      // filterProjectForUser ukrywa valueComponents bez uprawnienia finance.view
+      // filterProjectForUser ukrywa milestones i valueFromMilestones bez uprawnienia finance.view
       const filtered = filterProjectForUser(built.project, { id: 'u-dev', role: 'developer' } as any);
-      expect(filtered.valueComponents).toBeUndefined();
+      expect(filtered.milestones).toBeUndefined();
+      expect(filtered.valueFromMilestones).toBeUndefined();
     }
+
+    // Migracja legacy project.valueComponents -> project.milestones w normalizeStateStructure
+    const migratedState = normalizeStateStructure({
+      companies: [{ id: 'c-vat', name: 'Biuro VAT', letter: 'V', isActive: true, vatPayer: true }],
+      variables: { projectTypes },
+      projects: [
+        {
+          id: 'prj-legacy-vc',
+          key: '2026-1_V',
+          companyId: 'c-vat',
+          name: 'Legacy VC',
+          projectValue: 50_000,
+          projectValueGross: 61_500,
+          projectVatRate: 23,
+          valueComponents: [
+            { id: 'vc-1', name: 'Mapa', amount: 10_000, kind: 'own', subtypeId: 'st-mapa', notes: 'Skan' },
+            { id: 'vc-2', name: 'Projekt', amount: 40_000, kind: 'subcontract' },
+          ],
+        },
+      ],
+    });
+    const migratedProj = migratedState.projects[0] as any;
+    expect(migratedProj.valueComponents).toBeUndefined();
+    expect(migratedProj.milestones).toHaveLength(2);
+    expect(migratedProj.milestones[0]).toMatchObject({
+      id: 'vc-1',
+      name: 'Mapa',
+      typeId: 'pt-1',
+      subtypeId: 'st-mapa',
+      amountNet: 10_000,
+      amountGross: 12_300,
+      isAccepted: false,
+      notes: 'Skan',
+      source: 'tender',
+    });
   });
 });
