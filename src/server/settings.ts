@@ -77,6 +77,9 @@ export interface EffectiveSettings {
     daysBefore: SettingFieldState<number[]>;
     includeResolution: SettingFieldState<boolean>;
   };
+  contractorReminders: {
+    ccOwner: SettingFieldState<boolean>;
+  };
   trustedDevices: {
     enabled: SettingFieldState<boolean>;
     days: SettingFieldState<number>;
@@ -118,6 +121,13 @@ export interface EffectiveTrustedDevicesSettings {
   allowForAdmins: boolean;
 }
 
+export interface EffectiveContractorReminderSettings {
+  ccOwner: boolean;
+  sendHour: number;
+  timezone: string;
+  appBaseUrl: string;
+}
+
 export interface SettingsService {
   getEffectiveSettings: () => EffectiveSettings;
   getEffectiveSessionPolicy: () => EffectiveSessionPolicy;
@@ -125,6 +135,7 @@ export interface SettingsService {
   getEffectiveReminderSettings: () => ReminderSettings;
   getEffectiveWeeklySummarySettings: () => WeeklySummarySettings;
   getEffectiveTenderReminderSettings: () => TenderReminderSettings;
+  getEffectiveContractorReminderSettings: () => EffectiveContractorReminderSettings;
   getEffectiveTrustedDevicesSettings: () => EffectiveTrustedDevicesSettings;
   getEffectiveProgressWeighting: () => ProgressWeighting;
   getRuntimeSmtpConfig: () => RuntimeSmtpConfig;
@@ -488,6 +499,17 @@ export function createSettingsService(deps: {
             locked: false,
           };
 
+    // --- CONTRACTOR REMINDERS ---
+    const storedContractorReminders = stored.contractorReminders || {};
+    const crCcOwner: SettingFieldState<boolean> =
+      typeof storedContractorReminders.ccOwner === 'boolean'
+        ? { value: storedContractorReminders.ccOwner, source: 'ui', locked: false }
+        : {
+            value: SERVER_SETTINGS_DEFAULTS.contractorReminders.ccOwner,
+            source: 'default',
+            locked: false,
+          };
+
     // --- TRUSTED DEVICES ---
     const envTdEnabledRaw = readEnvString('TRUSTED_DEVICES_ENABLED');
     const tdEnabled: SettingFieldState<boolean> =
@@ -588,6 +610,9 @@ export function createSettingsService(deps: {
         daysBefore: trDaysBefore,
         includeResolution: trIncludeResolution,
       },
+      contractorReminders: {
+        ccOwner: crCcOwner,
+      },
       trustedDevices: {
         enabled: tdEnabled,
         days: tdDays,
@@ -639,6 +664,18 @@ export function createSettingsService(deps: {
       enabled: tr.enabled.value,
       daysBefore: tr.daysBefore.value,
       includeResolution: tr.includeResolution.value,
+      sendHour: r.sendHour.value,
+      timezone: r.timezone.value,
+      appBaseUrl: r.appBaseUrl.value,
+    };
+  }
+
+  function getEffectiveContractorReminderSettings(): EffectiveContractorReminderSettings {
+    const eff = getEffectiveSettings();
+    const cr = eff.contractorReminders;
+    const r = eff.reminders;
+    return {
+      ccOwner: cr.ccOwner.value,
       sendHour: r.sendHour.value,
       timezone: r.timezone.value,
       appBaseUrl: r.appBaseUrl.value,
@@ -736,6 +773,7 @@ export function createSettingsService(deps: {
       reminders: eff.reminders,
       weeklySummary: eff.weeklySummary,
       tenderReminders: eff.tenderReminders,
+      contractorReminders: eff.contractorReminders,
       trustedDevices: eff.trustedDevices,
       progress: eff.progress,
       readOnly: {
@@ -1099,6 +1137,18 @@ export function createSettingsService(deps: {
       currentStored.tenderReminders = nextTr;
     }
 
+    if (patch.contractorReminders) {
+      const nextCr = { ...(currentStored.contractorReminders || {}) };
+      if (
+        patch.contractorReminders.ccOwner !== undefined &&
+        patch.contractorReminders.ccOwner !== nextCr.ccOwner
+      ) {
+        nextCr.ccOwner = patch.contractorReminders.ccOwner;
+        changedFields.push('contractorReminders.ccOwner');
+      }
+      currentStored.contractorReminders = nextCr;
+    }
+
     if (patch.trustedDevices) {
       const nextTd = { ...(currentStored.trustedDevices || {}) };
       if (
@@ -1158,6 +1208,7 @@ export function createSettingsService(deps: {
     getEffectiveReminderSettings,
     getEffectiveWeeklySummarySettings,
     getEffectiveTenderReminderSettings,
+    getEffectiveContractorReminderSettings,
     getEffectiveTrustedDevicesSettings,
     getEffectiveProgressWeighting,
     getRuntimeSmtpConfig,

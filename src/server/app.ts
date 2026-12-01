@@ -15,6 +15,7 @@ import { registerTenderRoutes } from './routes/tenders.js';
 import { registerTemplateRoutes } from './routes/templates.js';
 import { registerCompanyRoutes } from './routes/companies.js';
 import { registerClientRoutes } from './routes/clients.js';
+import { registerContractorRoutes } from './routes/contractors.js';
 import { registerCommentRoutes } from './routes/comments.js';
 import { registerUserRoutes } from './routes/users.js';
 import { registerCalendarRoutes } from './routes/calendar.js';
@@ -35,11 +36,14 @@ import { createWeeklySummaryService } from './weeklySummary.js';
 import { registerWeeklySummaryRoutes } from './routes/weeklySummary.js';
 import { createTenderReminderService } from './tenderReminders.js';
 import { registerTenderReminderRoutes } from './routes/tenderReminders.js';
+import { createContractorReminderService } from './contractorReminders.js';
+import { registerContractorReminderRoutes } from './routes/contractorReminders.js';
 import {
   reconcileLeafTasksConsistency,
   recomputeAllProjectsProgress,
 } from '../utils/progress.js';
 import { migrateClientsOnStartup } from '../utils/clients.js';
+import { migrateContractorsOnStartup } from '../utils/contractors.js';
 import { setupStaticAndSpa } from './static.js';
 import { logger } from './logger.js';
 
@@ -73,7 +77,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
         `[Server] Migracja zamawiających: łącznie=${clientMigration.totalClients}, utworzeni=(variables:${clientMigration.createdFromVariables}, projekty:${clientMigration.createdFromProjects}, przetargi:${clientMigration.createdFromTenders}), awansePublic=${clientMigration.promotedToPublic}, powiązania=(projekty:${clientMigration.linkedProjects}, kosz:${clientMigration.linkedTrash}, przetargi:${clientMigration.linkedTenders}).`
       );
     }
-    if ((fixedCount > 0 || changed || clientMigration.changed) && bootState.initialized) {
+    const contractorMigration = migrateContractorsOnStartup(ensuredBootState);
+    if (contractorMigration.changed) {
+      logger.info(
+        `[Server] Migracja kontrahentów: łącznie=${contractorMigration.totalContractors}, utworzeni=(koszty:${contractorMigration.createdFromCosts}, wyceny:${contractorMigration.createdFromQuotations}), powiązania=(koszty:${contractorMigration.linkedCosts}, wyceny:${contractorMigration.linkedQuotations}, kosz:${contractorMigration.linkedTrash}).`
+      );
+    }
+    if (
+      (fixedCount > 0 || changed || clientMigration.changed || contractorMigration.changed) &&
+      bootState.initialized
+    ) {
       await stateStore.saveStateAtomicAsync();
     }
   }
@@ -128,9 +141,17 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     settingsService,
     mailer,
   });
+  const contractorReminderService = createContractorReminderService({
+    stateStore,
+    settingsService,
+    mailer,
+  });
   const runWeeklySummaryOnTick = !options.weeklySummaryDisableTimers;
   const runTenderRemindersOnTick = !(
     options.tenderRemindersDisableTimers ?? options.remindersDisableTimers
+  );
+  const runContractorRemindersOnTick = !(
+    options.contractorRemindersDisableTimers ?? options.remindersDisableTimers
   );
   const reminderService = createReminderService({
     stateStore,
@@ -138,13 +159,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     mailer,
     disableTimers: options.remindersDisableTimers,
     onTick:
-      runWeeklySummaryOnTick || runTenderRemindersOnTick
+      runWeeklySummaryOnTick || runTenderRemindersOnTick || runContractorRemindersOnTick
         ? async () => {
             if (runWeeklySummaryOnTick) {
               await weeklySummaryService.tick();
             }
             if (runTenderRemindersOnTick) {
               await tenderReminderService.tick();
+            }
+            if (runContractorRemindersOnTick) {
+              await contractorReminderService.tick();
             }
           }
         : undefined,
@@ -158,6 +182,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     if (closed) return;
     closed = true;
 
+    contractorReminderService.stop();
     tenderReminderService.stop();
     weeklySummaryService.stop();
     reminderService.stop();
@@ -216,6 +241,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     registerTemplateRoutes(app, { stateStore, sessionStore });
     registerCompanyRoutes(app, { stateStore, sessionStore });
     registerClientRoutes(app, { stateStore, sessionStore });
+    registerContractorRoutes(app, { stateStore, sessionStore });
     registerTrashRoutes(app, { stateStore, sessionStore, settingsService });
     registerCommentRoutes(app, { stateStore, sessionStore });
     registerUserRoutes(app, { config, stateStore, sessionStore, security, trustedDevicesService });
@@ -243,6 +269,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
       settingsService,
       mailer,
       tenderReminderService,
+    });
+    registerContractorReminderRoutes(app, {
+      stateStore,
+      sessionStore,
+      security,
+      settingsService,
+      mailer,
+      contractorReminderService,
     });
     eventsHandle = registerEventRoutes(app, { stateStore, sessionStore });
     registerPermissionRoutes(app, {

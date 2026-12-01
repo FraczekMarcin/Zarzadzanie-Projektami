@@ -1,4 +1,5 @@
 import type {
+  ContractorCategoryOption,
   ProjectDeadlineSettings,
   ProjectPriorityOption,
   ProjectStatusOption,
@@ -79,6 +80,7 @@ export interface ServerVariablesState {
   projectStatuses: ProjectStatusOption[];
   projectPriorities: ProjectPriorityOption[];
   projectTypes: ProjectTypeOption[];
+  contractorCategories: ContractorCategoryOption[];
   deadlineWarningDays: number;
   projectDeadline: ProjectDeadlineSettings;
   initialized: boolean;
@@ -162,6 +164,16 @@ export const DEFAULT_TASK_TYPES: TaskTypeDefinition[] = [
   },
 ];
 
+export const SYSTEM_CONTRACTOR_CATEGORY_ID = 'inne';
+
+export const DEFAULT_CONTRACTOR_CATEGORIES: ContractorCategoryOption[] = [
+  { id: 'geodeta', label: 'Geodeta' },
+  { id: 'geolog', label: 'Geolog' },
+  { id: 'projektant_branzowy', label: 'Projektant branżowy' },
+  { id: 'rzeczoznawca', label: 'Rzeczoznawca' },
+  { id: SYSTEM_CONTRACTOR_CATEGORY_ID, label: 'Inne', isSystem: true },
+];
+
 export const VARIABLES_LIMITS = {
   vatRatesMax: 20,
   vatLabelMax: 200,
@@ -172,6 +184,9 @@ export const VARIABLES_LIMITS = {
   taskTypeNameMax: 50,
   taskTypeIdMax: 50,
   taskTypeDescMax: 200,
+  contractorCategoriesMax: 50,
+  contractorCategoryIdMax: 50,
+  contractorCategoryLabelMax: 80,
   projectStatusesMax: PROJECT_META_MAX_ITEMS,
   projectPrioritiesMax: PROJECT_META_MAX_ITEMS,
   projectMetaLabelMax: PROJECT_META_LABEL_MAX,
@@ -197,6 +212,34 @@ const VALID_TASK_TYPE_COLORS = new Set<TaskTypeColor>([
   'slate',
 ]);
 
+export function normalizeContractorCategories(raw: unknown): ContractorCategoryOption[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return DEFAULT_CONTRACTOR_CATEGORIES.map((c) => ({ ...c }));
+  }
+  const seenIds = new Set<string>();
+  const result: ContractorCategoryOption[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rawId = typeof (item as any).id === 'string' ? (item as any).id.trim() : '';
+    const rawLabel = typeof (item as any).label === 'string' ? (item as any).label.trim() : '';
+    if (!rawId || !rawLabel || seenIds.has(rawId)) continue;
+    seenIds.add(rawId);
+    const isSystem = rawId === SYSTEM_CONTRACTOR_CATEGORY_ID || Boolean((item as any).isSystem);
+    result.push({
+      id: rawId.slice(0, VARIABLES_LIMITS.contractorCategoryIdMax),
+      label: rawLabel.slice(0, VARIABLES_LIMITS.contractorCategoryLabelMax),
+      ...(isSystem ? { isSystem: true } : {}),
+    });
+  }
+  if (result.length === 0) {
+    return DEFAULT_CONTRACTOR_CATEGORIES.map((c) => ({ ...c }));
+  }
+  if (!seenIds.has(SYSTEM_CONTRACTOR_CATEGORY_ID)) {
+    result.push({ id: SYSTEM_CONTRACTOR_CATEGORY_ID, label: 'Inne', isSystem: true });
+  }
+  return result;
+}
+
 export function createDefaultVariablesState(): ServerVariablesState {
   return {
     vatRates: DEFAULT_VAT_RATES.map((v) => ({ ...v })),
@@ -208,6 +251,7 @@ export function createDefaultVariablesState(): ServerVariablesState {
       ...pt,
       subtypes: pt.subtypes.map((sub) => ({ ...sub })),
     })),
+    contractorCategories: DEFAULT_CONTRACTOR_CATEGORIES.map((c) => ({ ...c })),
     deadlineWarningDays: DEFAULT_DEADLINE_WARNING_DAYS,
     projectDeadline: { ...DEFAULT_PROJECT_DEADLINE_SETTINGS },
     initialized: false,
@@ -259,6 +303,7 @@ export function normalizeVariablesState(raw: any): ServerVariablesState {
   const projectStatuses = normalizeProjectStatuses(raw.projectStatuses);
   const projectPriorities = normalizeProjectPriorities(raw.projectPriorities);
   const projectTypes = normalizeProjectTypes(raw.projectTypes);
+  const contractorCategories = normalizeContractorCategories(raw.contractorCategories);
 
   const deadlineWarningDays =
     typeof raw.deadlineWarningDays === 'number' &&
@@ -279,6 +324,7 @@ export function normalizeVariablesState(raw: any): ServerVariablesState {
     projectStatuses,
     projectPriorities,
     projectTypes,
+    contractorCategories,
     deadlineWarningDays,
     projectDeadline,
     initialized,
@@ -309,6 +355,7 @@ export function validateVariablesUpdate(body: any): VariablesValidationResult {
   const hasProjectStatuses = body.projectStatuses !== undefined;
   const hasProjectPriorities = body.projectPriorities !== undefined;
   const hasProjectTypes = body.projectTypes !== undefined;
+  const hasContractorCategories = body.contractorCategories !== undefined;
   const hasDeadlineDays = body.deadlineWarningDays !== undefined;
   const hasProjectDeadline = body.projectDeadline !== undefined;
 
@@ -319,6 +366,7 @@ export function validateVariablesUpdate(body: any): VariablesValidationResult {
     !hasProjectStatuses &&
     !hasProjectPriorities &&
     !hasProjectTypes &&
+    !hasContractorCategories &&
     !hasDeadlineDays &&
     !hasProjectDeadline
   ) {
@@ -1068,6 +1116,80 @@ export function validateVariablesUpdate(body: any): VariablesValidationResult {
           criticalDays,
           blinkEnabled,
         };
+      }
+    }
+  }
+
+  // 9. Walidacja kategorii kontrahentów
+  if (hasContractorCategories) {
+    if (!Array.isArray(body.contractorCategories)) {
+      errors.push('Pole contractorCategories musi być tablicą.');
+    } else if (body.contractorCategories.length === 0) {
+      errors.push('Lista kategorii kontrahentów nie może być pusta.');
+    } else if (body.contractorCategories.length > VARIABLES_LIMITS.contractorCategoriesMax) {
+      errors.push(
+        `Lista kategorii kontrahentów może zawierać maksymalnie ${VARIABLES_LIMITS.contractorCategoriesMax} pozycji.`
+      );
+    } else {
+      const normalizedCategories: ContractorCategoryOption[] = [];
+      const seenIds = new Set<string>();
+      const seenLabels = new Set<string>();
+
+      for (let i = 0; i < body.contractorCategories.length; i += 1) {
+        const item = body.contractorCategories[i];
+        if (!item || typeof item !== 'object' || Array.isArray(item) || hasForbiddenKeys(item)) {
+          errors.push(`Nieprawidłowy format kategorii kontrahentów na pozycji ${i + 1}.`);
+          break;
+        }
+        const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+        if (!rawId) {
+          errors.push('Każda kategoria kontrahentów musi posiadać identyfikator (id).');
+          break;
+        }
+        if (rawId.length > VARIABLES_LIMITS.contractorCategoryIdMax) {
+          errors.push(
+            `Identyfikator kategorii kontrahentów nie może przekraczać ${VARIABLES_LIMITS.contractorCategoryIdMax} znaków.`
+          );
+          break;
+        }
+        if (seenIds.has(rawId)) {
+          errors.push(`Duplikat identyfikatora kategorii kontrahentów "${rawId}".`);
+          break;
+        }
+        seenIds.add(rawId);
+
+        if (typeof item.label !== 'string' || !item.label.trim()) {
+          errors.push('Nazwa kategorii kontrahentów nie może być pusta.');
+          break;
+        }
+        const label = item.label.trim();
+        if (label.length > VARIABLES_LIMITS.contractorCategoryLabelMax) {
+          errors.push(
+            `Nazwa kategorii kontrahentów nie może przekraczać ${VARIABLES_LIMITS.contractorCategoryLabelMax} znaków.`
+          );
+          break;
+        }
+        const labelKey = label.toLowerCase().replace(/\s+/g, ' ');
+        if (seenLabels.has(labelKey)) {
+          errors.push(`Nazwa kategorii kontrahentów "${label}" musi być unikalna.`);
+          break;
+        }
+        seenLabels.add(labelKey);
+
+        const isSystem = rawId === SYSTEM_CONTRACTOR_CATEGORY_ID || Boolean(item.isSystem);
+        normalizedCategories.push({
+          id: rawId,
+          label,
+          ...(isSystem ? { isSystem: true } : {}),
+        });
+      }
+
+      if (errors.length === 0 && !seenIds.has(SYSTEM_CONTRACTOR_CATEGORY_ID)) {
+        errors.push('Nie można usunąć systemowej kategorii kontrahentów "Inne" (inne).');
+      }
+
+      if (errors.length === 0) {
+        patch.contractorCategories = normalizedCategories;
       }
     }
   }

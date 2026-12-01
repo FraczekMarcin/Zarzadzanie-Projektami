@@ -1,5 +1,6 @@
-import type { ProjectSubtypeOption, ProjectTypeOption } from '../types/index.js';
+import type { Contractor, ProjectSubtypeOption, ProjectTypeOption } from '../types/index.js';
 import { hasForbiddenKeys } from './access.js';
+import { CONTRACTOR_ORDER_STATUSES } from './contractors.js';
 import {
   calcGrossFromNet,
   formatMoney,
@@ -22,6 +23,7 @@ export interface FinanceValidationResult {
 export interface FinanceValidationOptions {
   company?: { vatPayer?: boolean } | null;
   projectTypes?: ProjectTypeOption[] | null;
+  contractors?: Contractor[] | null;
 }
 
 export const FINANCE_ARRAY_LIMITS = {
@@ -43,6 +45,7 @@ export const FINANCE_STRING_LIMITS = {
   subtypeId: 100,
   milestoneId: 100,
   scheduledTaskId: 100,
+  contractorId: 100,
 } as const;
 
 const GROSS_TOLERANCE_GROSZE = 5; // 0,05 zł
@@ -82,6 +85,7 @@ const QUOTATION_ALLOWED_KEYS = new Set([
   'paidAmount',
   'isChosenOffer',
   'linkedCostId',
+  'contractorId',
   'scheduledTaskId',
   'notes',
 ]);
@@ -95,7 +99,13 @@ const COST_ALLOWED_KEYS = new Set([
   'amountNet',
   'amountGross',
   'vatRate',
+  'contractorId',
   'contractorName',
+  'orderStatus',
+  'orderedAt',
+  'deliveryDueDate',
+  'deliveredAt',
+  'remindersMuted',
   'invoiceNumber',
   'date',
   'dueDate',
@@ -329,6 +339,13 @@ export function validateProjectFinanceFields(
 
   const isCompanyVatExempt = options?.company?.vatPayer === false;
   const configuredTypes = options?.projectTypes ?? null;
+  const validContractorIds = Array.isArray(options?.contractors)
+    ? new Set(
+        options!.contractors!
+          .filter((c) => c && typeof c.id === 'string' && c.id.trim())
+          .map((c) => c.id.trim())
+      )
+    : null;
 
   if (patch.valueFromMilestones !== undefined && patch.valueFromMilestones !== null) {
     if (typeof patch.valueFromMilestones !== 'boolean') {
@@ -482,9 +499,23 @@ export function validateProjectFinanceFields(
         };
       }
 
-      for (const strField of ['companyName', 'notes', 'unit'] as const) {
+      for (const strField of ['companyName', 'notes', 'unit', 'contractorId'] as const) {
         const strErr = validateOptionalStringField(q, strField, 'quotation', id);
         if (strErr) return strErr;
+      }
+      if (
+        typeof q.contractorId === 'string' &&
+        q.contractorId.trim() &&
+        validContractorIds &&
+        !validContractorIds.has(q.contractorId.trim())
+      ) {
+        return {
+          ok: false,
+          error: `Wybrany kontrahent "${q.contractorId.trim()}" nie istnieje w bazie.`,
+          itemType: 'quotation',
+          itemId: id,
+          field: 'contractorId',
+        };
       }
 
       if (typeof q.status !== 'string' || !QUOTATION_STATUSES.has(q.status)) {
@@ -713,9 +744,48 @@ export function validateProjectFinanceFields(
         };
       }
 
-      for (const strField of ['contractorName', 'invoiceNumber', 'notes'] as const) {
+      for (const strField of ['contractorName', 'contractorId', 'invoiceNumber', 'notes'] as const) {
         const strErr = validateOptionalStringField(c, strField, 'cost', id);
         if (strErr) return strErr;
+      }
+      if (
+        typeof c.contractorId === 'string' &&
+        c.contractorId.trim() &&
+        validContractorIds &&
+        !validContractorIds.has(c.contractorId.trim())
+      ) {
+        return {
+          ok: false,
+          error: `Wybrany kontrahent "${c.contractorId.trim()}" nie istnieje w bazie.`,
+          itemType: 'cost',
+          itemId: id,
+          field: 'contractorId',
+        };
+      }
+      if (c.orderStatus !== undefined && c.orderStatus !== null && c.orderStatus !== '') {
+        if (
+          typeof c.orderStatus !== 'string' ||
+          !CONTRACTOR_ORDER_STATUSES.includes(c.orderStatus as any)
+        ) {
+          return {
+            ok: false,
+            error: `Nieprawidłowy status zamówienia kontrahenta "${c.title.trim()}".`,
+            itemType: 'cost',
+            itemId: id,
+            field: 'orderStatus',
+          };
+        }
+      }
+      if (c.remindersMuted !== undefined && c.remindersMuted !== null) {
+        if (typeof c.remindersMuted !== 'boolean') {
+          return {
+            ok: false,
+            error: 'Pole "remindersMuted" kosztu musi być wartością logiczną.',
+            itemType: 'cost',
+            itemId: id,
+            field: 'remindersMuted',
+          };
+        }
       }
 
       const typeErr = validateTypeAndSubtypeFields(c, 'cost', id, configuredTypes);
@@ -805,6 +875,33 @@ export function validateProjectFinanceFields(
           itemType: 'cost',
           itemId: id,
           field: 'paidAt',
+        };
+      }
+      if (!isValidOptionalDate(c.orderedAt)) {
+        return {
+          ok: false,
+          error: 'Nieprawidłowy format daty złożenia zamówienia (oczekiwano RRRR-MM-DD).',
+          itemType: 'cost',
+          itemId: id,
+          field: 'orderedAt',
+        };
+      }
+      if (!isValidOptionalDate(c.deliveryDueDate)) {
+        return {
+          ok: false,
+          error: 'Nieprawidłowy format terminu wykonania zamówienia (oczekiwano RRRR-MM-DD).',
+          itemType: 'cost',
+          itemId: id,
+          field: 'deliveryDueDate',
+        };
+      }
+      if (!isValidOptionalDate(c.deliveredAt)) {
+        return {
+          ok: false,
+          error: 'Nieprawidłowy format daty dostarczenia zamówienia (oczekiwano RRRR-MM-DD).',
+          itemType: 'cost',
+          itemId: id,
+          field: 'deliveredAt',
         };
       }
     }

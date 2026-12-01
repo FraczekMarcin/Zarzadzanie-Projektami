@@ -1,0 +1,1583 @@
+import crypto from 'crypto';
+import type {
+  Company,
+  Contractor,
+  ContractorCategoryOption,
+  ContractorOrderStatus,
+  ContractorReminderConfig,
+  CostCategory,
+  CostItem,
+  Project,
+  ProjectTypeOption,
+  Tender,
+} from '../types/index.js';
+import { normalizeClientDisplayName } from './clients.js';
+import { addMoney } from './money.js';
+import {
+  can,
+  canUserUseCompanyPermission,
+  type PermissionCheckContext,
+} from './permissions.js';
+import { getProjectDisplayName, resolveProjectTypeAndSubtype } from './projectMeta.js';
+import { isValidEmail } from './settingsSchema.js';
+import { getTodayIso } from './today.js';
+import {
+  normalizeContractorCategories,
+  SYSTEM_CONTRACTOR_CATEGORY_ID,
+} from './variablesSchema.js';
+
+export const CONTRACTOR_LIMITS = {
+  maxContractors: 1000,
+  idMax: 100,
+  nameMax: 200,
+  nipMax: 20,
+  fieldMax: 200,
+  notesMax: 1000,
+  categoryMaxCount: 20,
+} as const;
+
+export const CONTRACTOR_ORDER_STATUSES: readonly ContractorOrderStatus[] = [
+  'planned',
+  'ordered',
+  'in_progress',
+  'delivered',
+  'accepted',
+] as const;
+
+export const CONTRACTOR_ORDER_STATUS_LABELS: Record<ContractorOrderStatus, string> = {
+  planned: 'Planowane',
+  ordered: 'Zamówione',
+  in_progress: 'W trakcie',
+  delivered: 'Dostarczone',
+  accepted: 'Odebrane',
+};
+
+export const ALLOWED_CONTRACTOR_REMINDER_DAYS: readonly number[] = [14, 7, 3, 1, 0] as const;
+export const DEFAULT_CONTRACTOR_REMINDER_DAYS: readonly number[] = [3, 1, 0] as const;
+
+const CONTRACTOR_ALLOWED_KEYS = new Set<string>([
+  'name',
+  'categoryIds',
+  'nip',
+  'address',
+  'contactPerson',
+  'email',
+  'phone',
+  'notes',
+  'isActive',
+  'reminders',
+]);
+
+const CONTRACTOR_REMINDER_ALLOWED_KEYS = new Set<string>([
+  'enabled',
+  'daysBefore',
+  'includeOverdue',
+]);
+
+const ORDER_PATCH_ALLOWED_KEYS = new Set<string>([
+  'contractorId',
+  'orderStatus',
+  'orderedAt',
+  'deliveryDueDate',
+  'deliveredAt',
+  'remindersMuted',
+]);
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function hasForbiddenKeys(obj: unknown): boolean {
+  if (!obj || typeof obj !== 'object') return false;
+  const proto = Object.getPrototypeOf(obj);
+  if (proto !== Object.prototype && proto !== null && !Array.isArray(obj)) {
+    return true;
+  }
+  for (const key of Object.getOwnPropertyNames(obj)) {
+    if (FORBIDDEN_PROTO_KEYS.has(key)) return true;
+  }
+  for (const key of Object.keys(obj as Record<string, any>)) {
+    if (FORBIDDEN_PROTO_KEYS.has(key)) return true;
+  }
+  return false;
+}
+
+function canUserAccessProject(
+  user: ContractorAccessUser,
+  project: { id: string; memberIds?: string[]; ownerId?: string; companyId?: string } | null | undefined,
+  context?: PermissionCheckContext
+): boolean {
+  if (!user || !project) return false;
+  if (!user.role) {
+    return Array.isArray(project.memberIds) && project.memberIds.includes(user.id);
+  }
+  return can(user, 'projects.view', project, context);
+}
+
+function canUserViewProjectFinance(
+  user: ContractorAccessUser,
+  project: { id?: string; ownerId?: string; memberIds?: string[]; companyId?: string } | null | undefined,
+  context?: PermissionCheckContext
+): boolean {
+  if (!user || !user.role || !project) return false;
+  return can(user, 'finance.view', project, context);
+}
+
+export function normalizeContractorUniqueKey(input: string): string {
+  return normalizeClientDisplayName(input).toLowerCase();
+}
+
+export function isValidIsoCalendarDate(val: unknown): val is string {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (!ISO_DATE_RE.test(trimmed)) return false;
+  const [yStr, mStr, dStr] = trimmed.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+export function normalizeContractorReminderDaysBefore(rawDays: unknown): number[] {
+  if (!Array.isArray(rawDays)) return [...DEFAULT_CONTRACTOR_REMINDER_DAYS];
+  const validSet = new Set<number>();
+  for (const item of rawDays) {
+    const n = typeof item === 'number' ? item : Number(item);
+    if (Number.isInteger(n) && ALLOWED_CONTRACTOR_REMINDER_DAYS.includes(n)) {
+      validSet.add(n);
+    }
+  }
+  return Array.from(validSet).sort((a, b) => b - a);
+}
+
+export function createDefaultContractorReminders(): ContractorReminderConfig {
+  return {
+    enabled: true,
+    daysBefore: [...DEFAULT_CONTRACTOR_REMINDER_DAYS],
+    includeOverdue: true,
+  };
+}
+
+export function normalizeContractorReminders(raw: unknown): ContractorReminderConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return createDefaultContractorReminders();
+  }
+  const obj = raw as Record<string, unknown>;
+  const daysBefore = Array.isArray(obj.daysBefore)
+    ? Array.from(
+        new Set(
+          obj.daysBefore
+            .map((v) => (typeof v === 'number' ? v : Number(v)))
+            .filter((n) => Number.isInteger(n) && ALLOWED_CONTRACTOR_REMINDER_DAYS.includes(n))
+        )
+      ).sort((a, b) => b - a)
+    : [...DEFAULT_CONTRACTOR_REMINDER_DAYS];
+
+  return {
+    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : true,
+    daysBefore,
+    includeOverdue: typeof obj.includeOverdue === 'boolean' ? obj.includeOverdue : true,
+  };
+}
+
+/**
+ * Wspólna funkcja sumująca pozycje kosztowe (CostItem[]) z zachowaniem dokładności co do grosza,
+ * współdzielona między modułem Ekonomia (finance.ts) i Kontrahenci (contractors.ts).
+ */
+export function sumProjectCostItems(
+  costs: readonly Pick<CostItem, 'amountNet' | 'amountGross'>[] | null | undefined
+): {
+  count: number;
+  totalNet: number;
+  totalGross: number;
+} {
+  const list = Array.isArray(costs) ? costs : [];
+  return {
+    count: list.length,
+    totalNet: addMoney(...list.map((c) => Number(c?.amountNet || 0))),
+    totalGross: addMoney(...list.map((c) => Number(c?.amountGross ?? c?.amountNet ?? 0))),
+  };
+}
+
+export interface ValidateContractorPayloadOptions {
+  mode: 'create' | 'patch';
+  existingContractors: Contractor[];
+  contractorCategories?: ContractorCategoryOption[] | null;
+  targetId?: string;
+}
+
+export type ValidateContractorPayloadResult =
+  | {
+      ok: true;
+      data: Partial<Omit<Contractor, 'id' | 'createdAt' | 'updatedAt'>> & {
+        name?: string;
+        categoryIds?: string[];
+        isActive?: boolean;
+        reminders?: ContractorReminderConfig;
+      };
+    }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+      field?: string;
+    };
+
+export function validateContractorPayload(
+  raw: unknown,
+  options: ValidateContractorPayloadOptions
+): ValidateContractorPayloadResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || hasForbiddenKeys(raw)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Nieprawidłowy format danych kontrahenta.',
+    };
+  }
+
+  const input = raw as Record<string, any>;
+  for (const key of Object.keys(input)) {
+    if (!CONTRACTOR_ALLOWED_KEYS.has(key)) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Nieznane pole "${key}" w danych kontrahenta.`,
+        field: key,
+      };
+    }
+  }
+
+  if (
+    options.mode === 'create' &&
+    options.existingContractors.length >= CONTRACTOR_LIMITS.maxContractors
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Osiągnięto maksymalny limit ${CONTRACTOR_LIMITS.maxContractors} kontrahentów w bazie.`,
+    };
+  }
+
+  const categories = normalizeContractorCategories(options.contractorCategories);
+  const validCategoryIds = new Set(categories.map((c) => c.id));
+  const result: Record<string, any> = {};
+
+  const hasName = Object.prototype.hasOwnProperty.call(input, 'name');
+  if (
+    options.mode === 'create' &&
+    (!hasName || typeof input.name !== 'string' || !input.name.trim())
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Nazwa kontrahenta jest wymagana.',
+      field: 'name',
+    };
+  }
+  if (hasName) {
+    if (typeof input.name !== 'string' || !input.name.trim()) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Nazwa kontrahenta nie może być pusta.',
+        field: 'name',
+      };
+    }
+    const cleanName = normalizeClientDisplayName(input.name);
+    if (cleanName.length > CONTRACTOR_LIMITS.nameMax) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Nazwa kontrahenta nie może przekraczać ${CONTRACTOR_LIMITS.nameMax} znaków.`,
+        field: 'name',
+      };
+    }
+    const uniqueKey = normalizeContractorUniqueKey(cleanName);
+    const duplicate = options.existingContractors.find(
+      (c) => c && c.id !== options.targetId && normalizeContractorUniqueKey(c.name) === uniqueKey
+    );
+    if (duplicate) {
+      return {
+        ok: false,
+        status: 409,
+        error: `Kontrahent o nazwie „${duplicate.name}” już istnieje w bazie.`,
+        field: 'name',
+      };
+    }
+    result.name = cleanName;
+  }
+
+  const hasCategoryIds = Object.prototype.hasOwnProperty.call(input, 'categoryIds');
+  if (hasCategoryIds) {
+    if (!Array.isArray(input.categoryIds)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Lista kategorii usług (categoryIds) musi być tablicą.',
+        field: 'categoryIds',
+      };
+    }
+    if (input.categoryIds.length > CONTRACTOR_LIMITS.categoryMaxCount) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Kontrahent może mieć maksymalnie ${CONTRACTOR_LIMITS.categoryMaxCount} kategorii usług.`,
+        field: 'categoryIds',
+      };
+    }
+    const cleanIds: string[] = [];
+    const seen = new Set<string>();
+    for (const rawId of input.categoryIds) {
+      if (typeof rawId !== 'string' || !rawId.trim()) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'Identyfikator kategorii kontrahenta musi być niepustym tekstem.',
+          field: 'categoryIds',
+        };
+      }
+      const trimmedId = rawId.trim();
+      if (!validCategoryIds.has(trimmedId)) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Nieznana kategoria usług kontrahenta "${trimmedId}".`,
+          field: 'categoryIds',
+        };
+      }
+      if (!seen.has(trimmedId)) {
+        seen.add(trimmedId);
+        cleanIds.push(trimmedId);
+      }
+    }
+    result.categoryIds =
+      cleanIds.length > 0 ? cleanIds : [SYSTEM_CONTRACTOR_CATEGORY_ID];
+  } else if (options.mode === 'create') {
+    result.categoryIds = [SYSTEM_CONTRACTOR_CATEGORY_ID];
+  }
+
+  const hasIsActive = Object.prototype.hasOwnProperty.call(input, 'isActive');
+  if (hasIsActive) {
+    if (typeof input.isActive !== 'boolean') {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Pole isActive musi być wartością logiczną.',
+        field: 'isActive',
+      };
+    }
+    result.isActive = input.isActive;
+  } else if (options.mode === 'create') {
+    result.isActive = true;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, 'nip')) {
+    if (input.nip === null || input.nip === '') {
+      result.nip = undefined;
+    } else if (typeof input.nip !== 'string') {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Numer NIP musi być tekstem.',
+        field: 'nip',
+      };
+    } else {
+      const trimmed = input.nip.trim();
+      if (trimmed.length > CONTRACTOR_LIMITS.nipMax) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Numer NIP nie może przekraczać ${CONTRACTOR_LIMITS.nipMax} znaków.`,
+          field: 'nip',
+        };
+      }
+      result.nip = trimmed || undefined;
+    }
+  }
+
+  const textFields: Array<{
+    key: 'address' | 'contactPerson' | 'email' | 'phone';
+    label: string;
+  }> = [
+    { key: 'address', label: 'Adres' },
+    { key: 'contactPerson', label: 'Osoba kontaktowa' },
+    { key: 'email', label: 'E-mail' },
+    { key: 'phone', label: 'Telefon' },
+  ];
+  for (const { key, label } of textFields) {
+    if (!Object.prototype.hasOwnProperty.call(input, key)) continue;
+    const rawVal = input[key];
+    if (rawVal === null || rawVal === '') {
+      result[key] = undefined;
+    } else if (typeof rawVal !== 'string') {
+      return {
+        ok: false,
+        status: 400,
+        error: `Pole „${label}” musi być tekstem.`,
+        field: key,
+      };
+    } else {
+      const trimmed = rawVal.trim();
+      if (trimmed.length > CONTRACTOR_LIMITS.fieldMax) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Pole „${label}” nie może przekraczać ${CONTRACTOR_LIMITS.fieldMax} znaków.`,
+          field: key,
+        };
+      }
+      if (key === 'email' && trimmed && !isValidEmail(trimmed)) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'Podaj prawidłowy adres e-mail kontrahenta.',
+          field: 'email',
+        };
+      }
+      result[key] = trimmed || undefined;
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, 'notes')) {
+    const rawNotes = input.notes;
+    if (rawNotes === null || rawNotes === '') {
+      result.notes = undefined;
+    } else if (typeof rawNotes !== 'string') {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Uwagi kontrahenta muszą być tekstem.',
+        field: 'notes',
+      };
+    } else {
+      const trimmed = rawNotes.trim();
+      if (trimmed.length > CONTRACTOR_LIMITS.notesMax) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Uwagi kontrahenta nie mogą przekraczać ${CONTRACTOR_LIMITS.notesMax} znaków.`,
+          field: 'notes',
+        };
+      }
+      result.notes = trimmed || undefined;
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, 'reminders')) {
+    const rawRem = input.reminders;
+    if (!rawRem || typeof rawRem !== 'object' || Array.isArray(rawRem) || hasForbiddenKeys(rawRem)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Nieprawidłowa struktura konfiguracji przypomnień kontrahenta.',
+        field: 'reminders',
+      };
+    }
+    const remObj = rawRem as Record<string, any>;
+    for (const rKey of Object.keys(remObj)) {
+      if (!CONTRACTOR_REMINDER_ALLOWED_KEYS.has(rKey)) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Nieznane pole "${rKey}" w ustawieniach przypomnień kontrahenta.`,
+          field: `reminders.${rKey}`,
+        };
+      }
+    }
+
+    const baseReminders = createDefaultContractorReminders();
+    if (Object.prototype.hasOwnProperty.call(remObj, 'enabled')) {
+      if (typeof remObj.enabled !== 'boolean') {
+        return {
+          ok: false,
+          status: 400,
+          error: 'Pole reminders.enabled musi być wartością logiczną.',
+          field: 'reminders.enabled',
+        };
+      }
+      baseReminders.enabled = remObj.enabled;
+    }
+    if (Object.prototype.hasOwnProperty.call(remObj, 'includeOverdue')) {
+      if (typeof remObj.includeOverdue !== 'boolean') {
+        return {
+          ok: false,
+          status: 400,
+          error: 'Pole reminders.includeOverdue musi być wartością logiczną.',
+          field: 'reminders.includeOverdue',
+        };
+      }
+      baseReminders.includeOverdue = remObj.includeOverdue;
+    }
+    if (Object.prototype.hasOwnProperty.call(remObj, 'daysBefore')) {
+      if (!Array.isArray(remObj.daysBefore)) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'Pole reminders.daysBefore musi być tablicą dni przed terminem.',
+          field: 'reminders.daysBefore',
+        };
+      }
+      const cleanDays = new Set<number>();
+      for (const item of remObj.daysBefore) {
+        if (
+          typeof item !== 'number' ||
+          !Number.isInteger(item) ||
+          !ALLOWED_CONTRACTOR_REMINDER_DAYS.includes(item)
+        ) {
+          return {
+            ok: false,
+            status: 400,
+            error: `Dozwolone progi przypomnień (daysBefore) to: ${ALLOWED_CONTRACTOR_REMINDER_DAYS.join(', ')}.`,
+            field: 'reminders.daysBefore',
+          };
+        }
+        cleanDays.add(item);
+      }
+      baseReminders.daysBefore = Array.from(cleanDays).sort((a, b) => b - a);
+    }
+    result.reminders = baseReminders;
+  } else if (options.mode === 'create') {
+    result.reminders = createDefaultContractorReminders();
+  }
+
+  return { ok: true, data: result };
+}
+
+export interface ValidateContractorOrderPatchOptions {
+  existingCost: CostItem;
+  contractors: Contractor[];
+  todayIso?: string;
+}
+
+export type ValidateContractorOrderPatchResult =
+  | {
+      ok: true;
+      updatedCost: CostItem;
+      changed: boolean;
+    }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+      field?: string;
+    };
+
+export function applyCostOrderTransitions(
+  prevCost: CostItem | undefined,
+  nextCost: CostItem,
+  contractorsById: Map<string, Contractor>,
+  todayIso: string = getTodayIso()
+): CostItem {
+  const result: CostItem = { ...nextCost };
+
+  if (typeof result.contractorId === 'string' && result.contractorId.trim()) {
+    const cid = result.contractorId.trim();
+    result.contractorId = cid;
+    const matched = contractorsById.get(cid);
+    if (matched) {
+      result.contractorName = matched.name;
+    }
+  } else {
+    delete result.contractorId;
+  }
+
+  const enteringDelivered =
+    result.orderStatus === 'delivered' && prevCost?.orderStatus !== 'delivered';
+  if (
+    (enteringDelivered || result.orderStatus === 'delivered') &&
+    (!result.deliveredAt || !String(result.deliveredAt).trim())
+  ) {
+    result.deliveredAt = todayIso;
+  }
+
+  return result;
+}
+
+export function validateContractorOrderPatch(
+  rawInput: unknown,
+  options: ValidateContractorOrderPatchOptions
+): ValidateContractorOrderPatchResult {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput) || hasForbiddenKeys(rawInput)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Nieprawidłowy format danych zamówienia kontrahenta.',
+    };
+  }
+
+  const input = rawInput as Record<string, any>;
+  for (const key of Object.keys(input)) {
+    if (!ORDER_PATCH_ALLOWED_KEYS.has(key)) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Pole "${key}" nie może być modyfikowane w module zamówień kontrahentów.`,
+        field: key,
+      };
+    }
+  }
+
+  const nextCost: CostItem = { ...options.existingCost };
+  const contractorsById = new Map<string, Contractor>();
+  for (const c of options.contractors || []) {
+    if (c && c.id) contractorsById.set(c.id, c);
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, 'contractorId')) {
+    const rawCid = input.contractorId;
+    if (rawCid === null || rawCid === '') {
+      delete nextCost.contractorId;
+    } else if (typeof rawCid !== 'string' || !rawCid.trim()) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Identyfikator kontrahenta (contractorId) musi być niepustym tekstem.',
+        field: 'contractorId',
+      };
+    } else {
+      const trimmedCid = rawCid.trim();
+      if (trimmedCid.length > CONTRACTOR_LIMITS.idMax) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Identyfikator kontrahenta przekracza limit ${CONTRACTOR_LIMITS.idMax} znaków.`,
+          field: 'contractorId',
+        };
+      }
+      const matched = contractorsById.get(trimmedCid);
+      if (!matched) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Wybrany kontrahent "${trimmedCid}" nie istnieje w bazie.`,
+          field: 'contractorId',
+        };
+      }
+      nextCost.contractorId = matched.id;
+      nextCost.contractorName = matched.name;
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, 'orderStatus')) {
+    const rawStatus = input.orderStatus;
+    if (rawStatus === null || rawStatus === '') {
+      delete nextCost.orderStatus;
+    } else if (
+      typeof rawStatus !== 'string' ||
+      !CONTRACTOR_ORDER_STATUSES.includes(rawStatus as ContractorOrderStatus)
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Nieprawidłowy status zamówienia (dozwolone: ${CONTRACTOR_ORDER_STATUSES.join(', ')}).`,
+        field: 'orderStatus',
+      };
+    } else {
+      nextCost.orderStatus = rawStatus as ContractorOrderStatus;
+    }
+  }
+
+  for (const dateField of ['orderedAt', 'deliveryDueDate', 'deliveredAt'] as const) {
+    if (!Object.prototype.hasOwnProperty.call(input, dateField)) continue;
+    const rawVal = input[dateField];
+    if (rawVal === null || rawVal === '') {
+      delete nextCost[dateField];
+    } else if (!isValidIsoCalendarDate(rawVal)) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Nieprawidłowy format daty w polu "${dateField}" (oczekiwano RRRR-MM-DD).`,
+        field: dateField,
+      };
+    } else {
+      nextCost[dateField] = rawVal.trim();
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, 'remindersMuted')) {
+    const rawMuted = input.remindersMuted;
+    if (rawMuted === null) {
+      delete nextCost.remindersMuted;
+    } else if (typeof rawMuted !== 'boolean') {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Pole remindersMuted musi być wartością logiczną.',
+        field: 'remindersMuted',
+      };
+    } else if (rawMuted) {
+      nextCost.remindersMuted = true;
+    } else {
+      delete nextCost.remindersMuted;
+    }
+  }
+
+  const todayIso = options.todayIso ?? getTodayIso();
+  const finalized = applyCostOrderTransitions(
+    options.existingCost,
+    nextCost,
+    contractorsById,
+    todayIso
+  );
+
+  // Jeśli użytkownik celowo podał deliveredAt podczas zmiany na 'delivered' lub nie podał go,
+  // applyCostOrderTransitions uzupełnia dzisiejszą datę przy braku deliveredAt.
+  const changed = JSON.stringify(options.existingCost) !== JSON.stringify(finalized);
+  return {
+    ok: true,
+    updatedCost: finalized,
+    changed,
+  };
+}
+
+type ContractorAccessUser =
+  | {
+      id: string;
+      role?: string;
+      groupIds?: string[];
+      companyIds?: string[];
+      permissionGrants?: any[];
+      permissionDenials?: any[];
+      effectivePermissions?: any[];
+    }
+  | null
+  | undefined;
+
+export function getContractorProjectCompanyIds(
+  appState: { projects?: any[]; trash?: any[]; tenders?: any[] },
+  contractorId: string
+): string[] {
+  const companyIds = new Set<string>();
+  const scanProject = (proj: Record<string, any> | null | undefined) => {
+    if (!proj || typeof proj !== 'object') return;
+    const compId = typeof proj.companyId === 'string' && proj.companyId.trim() ? proj.companyId.trim() : '';
+    if (!compId) return;
+    const hasCost =
+      Array.isArray(proj.costs) && proj.costs.some((c: any) => c && c.contractorId === contractorId);
+    const hasQuote =
+      Array.isArray(proj.quotations) &&
+      proj.quotations.some((q: any) => q && q.contractorId === contractorId);
+    if (hasCost || hasQuote) {
+      companyIds.add(compId);
+    }
+  };
+
+  for (const p of Array.isArray(appState.projects) ? appState.projects : []) {
+    scanProject(p);
+  }
+  for (const entry of Array.isArray(appState.trash) ? appState.trash : []) {
+    if (entry?.type === 'project') {
+      scanProject(entry?.payload?.project);
+    }
+  }
+  for (const t of Array.isArray(appState.tenders) ? appState.tenders : []) {
+    if (!t || !Array.isArray(t.bidders)) continue;
+    for (const b of t.bidders) {
+      if (
+        b &&
+        b.isOurs === true &&
+        typeof b.companyId === 'string' &&
+        b.companyId.trim() &&
+        Array.isArray(b.components) &&
+        b.components.some((c: any) => c && c.contractorId === contractorId)
+      ) {
+        companyIds.add(b.companyId.trim());
+      }
+    }
+  }
+
+  return Array.from(companyIds);
+}
+
+export function canViewContractorsModule(
+  user: ContractorAccessUser,
+  context?: PermissionCheckContext
+): boolean {
+  if (!user || !user.role) return false;
+  return (
+    can(user, 'contractors.view', undefined, context) ||
+    canUserUseCompanyPermission(user, 'contractors.view', context)
+  );
+}
+
+export function canEditContractorsModule(
+  user: ContractorAccessUser,
+  context?: PermissionCheckContext
+): boolean {
+  if (!user || !user.role) return false;
+  return (
+    can(user, 'contractors.edit', undefined, context) ||
+    canUserUseCompanyPermission(user, 'contractors.edit', context)
+  );
+}
+
+export function canViewContractor(
+  user: ContractorAccessUser,
+  appState: { projects?: any[]; trash?: any[]; tenders?: any[] },
+  contractorId: string,
+  context?: PermissionCheckContext
+): boolean {
+  if (!user || !user.role) return false;
+  if (can(user, 'contractors.view', undefined, context)) return true;
+  if (!canUserUseCompanyPermission(user, 'contractors.view', context)) return false;
+  const projectCompanyIds = getContractorProjectCompanyIds(appState, contractorId);
+  if (projectCompanyIds.length === 0) {
+    return true;
+  }
+  return can(
+    user,
+    'contractors.view',
+    { type: 'contractor', contractor: { projectCompanyIds } },
+    context
+  );
+}
+
+export function canEditContractor(
+  user: ContractorAccessUser,
+  appState: { projects?: any[]; trash?: any[]; tenders?: any[] },
+  contractorId: string,
+  context?: PermissionCheckContext
+): boolean {
+  if (!user || !user.role) return false;
+  if (can(user, 'contractors.edit', undefined, context)) return true;
+  if (!canUserUseCompanyPermission(user, 'contractors.edit', context)) return false;
+  const projectCompanyIds = getContractorProjectCompanyIds(appState, contractorId);
+  if (projectCompanyIds.length === 0) {
+    return true;
+  }
+  return can(
+    user,
+    'contractors.edit',
+    { type: 'contractor', contractor: { projectCompanyIds } },
+    context
+  );
+}
+
+export function filterContractorsForUser(
+  contractors: Contractor[] | null | undefined,
+  user: ContractorAccessUser,
+  appState: { projects?: any[]; trash?: any[]; tenders?: any[] },
+  context?: PermissionCheckContext
+): Contractor[] {
+  if (!user || !user.role || !Array.isArray(contractors)) return [];
+  if (!canViewContractorsModule(user, context)) return [];
+  return contractors
+    .filter((c): c is Contractor => Boolean(c && typeof c.id === 'string' && typeof c.name === 'string'))
+    .filter((c) => canViewContractor(user, appState, c.id, context));
+}
+
+export interface ContractorUsageSummary {
+  costsCount: number;
+  quotationsCount: number;
+  trashCount: number;
+  tendersCount: number;
+  totalCount: number;
+  projects: Array<{ id: string; key: string; name: string }>;
+  tenders: Array<{ id: string; name: string }>;
+}
+
+export function findContractorUsage(
+  appState: { projects?: any[]; trash?: any[]; tenders?: any[] },
+  contractorId: string
+): ContractorUsageSummary {
+  let costsCount = 0;
+  let quotationsCount = 0;
+  let trashCount = 0;
+  let tendersCount = 0;
+  const projectsMap = new Map<string, { id: string; key: string; name: string }>();
+  const tendersMap = new Map<string, { id: string; name: string }>();
+
+  for (const p of Array.isArray(appState.projects) ? appState.projects : []) {
+    if (!p || typeof p !== 'object') continue;
+    let projectUsed = false;
+    for (const c of Array.isArray(p.costs) ? p.costs : []) {
+      if (c && c.contractorId === contractorId) {
+        costsCount += 1;
+        projectUsed = true;
+      }
+    }
+    for (const q of Array.isArray(p.quotations) ? p.quotations : []) {
+      if (q && q.contractorId === contractorId) {
+        quotationsCount += 1;
+        projectUsed = true;
+      }
+    }
+    if (projectUsed && p.id && !projectsMap.has(p.id)) {
+      projectsMap.set(p.id, { id: p.id, key: p.key || '', name: p.name || '' });
+    }
+  }
+
+  for (const entry of Array.isArray(appState.trash) ? appState.trash : []) {
+    if (entry?.type !== 'project' || !entry?.payload?.project) continue;
+    const p = entry.payload.project;
+    for (const c of Array.isArray(p.costs) ? p.costs : []) {
+      if (c && c.contractorId === contractorId) trashCount += 1;
+    }
+    for (const q of Array.isArray(p.quotations) ? p.quotations : []) {
+      if (q && q.contractorId === contractorId) trashCount += 1;
+    }
+  }
+
+  for (const t of Array.isArray(appState.tenders) ? appState.tenders : []) {
+    if (!t || !Array.isArray(t.bidders)) continue;
+    let tenderUsed = false;
+    for (const b of t.bidders) {
+      if (!b || !Array.isArray(b.components)) continue;
+      for (const comp of b.components) {
+        if (comp && comp.contractorId === contractorId) {
+          tendersCount += 1;
+          tenderUsed = true;
+        }
+      }
+    }
+    if (tenderUsed && t.id && !tendersMap.has(t.id)) {
+      tendersMap.set(t.id, { id: t.id, name: t.name || '' });
+    }
+  }
+
+  return {
+    costsCount,
+    quotationsCount,
+    trashCount,
+    tendersCount,
+    totalCount: costsCount + quotationsCount + trashCount + tendersCount,
+    projects: Array.from(projectsMap.values()),
+    tenders: Array.from(tendersMap.values()),
+  };
+}
+
+export function findContractorCategoryUsage(
+  appState: { contractors?: Contractor[] },
+  categoryId: string
+): Array<{ id: string; name: string }> {
+  const matches: Array<{ id: string; name: string }> = [];
+  for (const c of Array.isArray(appState.contractors) ? appState.contractors : []) {
+    if (c && Array.isArray(c.categoryIds) && c.categoryIds.includes(categoryId)) {
+      matches.push({ id: c.id, name: c.name });
+    }
+  }
+  return matches;
+}
+
+export function syncContractorCopiesInState(
+  appState: { projects?: any[]; trash?: any[] },
+  contractor: Contractor
+): { costsUpdated: number; quotationsUpdated: number; trashUpdated: number } {
+  let costsUpdated = 0;
+  let quotationsUpdated = 0;
+  let trashUpdated = 0;
+
+  const syncProject = (proj: Record<string, any>, isTrash: boolean) => {
+    if (!proj || typeof proj !== 'object') return;
+    for (const c of Array.isArray(proj.costs) ? proj.costs : []) {
+      if (c && c.contractorId === contractor.id && c.contractorName !== contractor.name) {
+        c.contractorName = contractor.name;
+        if (isTrash) trashUpdated += 1;
+        else costsUpdated += 1;
+      }
+    }
+    for (const q of Array.isArray(proj.quotations) ? proj.quotations : []) {
+      if (q && q.contractorId === contractor.id && q.companyName !== contractor.name) {
+        q.companyName = contractor.name;
+        if (isTrash) trashUpdated += 1;
+        else quotationsUpdated += 1;
+      }
+    }
+  };
+
+  for (const p of Array.isArray(appState.projects) ? appState.projects : []) {
+    syncProject(p, false);
+  }
+  for (const entry of Array.isArray(appState.trash) ? appState.trash : []) {
+    if (entry?.type === 'project') {
+      syncProject(entry?.payload?.project, true);
+    }
+  }
+
+  return { costsUpdated, quotationsUpdated, trashUpdated };
+}
+
+export type MergeContractorsResult =
+  | {
+      ok: true;
+      source: Contractor;
+      target: Contractor;
+      costsMoved: number;
+      quotationsMoved: number;
+      trashMoved: number;
+      tendersMoved: number;
+    }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+    };
+
+export function mergeContractorsInState(
+  appState: { contractors?: Contractor[]; projects?: any[]; trash?: any[]; tenders?: any[] },
+  sourceId: string,
+  targetId: string
+): MergeContractorsResult {
+  if (!sourceId || !targetId) {
+    return { ok: false, status: 400, error: 'Wskaż obu kontrahentów do scalenia.' };
+  }
+  if (sourceId === targetId) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Nie można scalić tego samego kontrahenta ze samym sobą.',
+    };
+  }
+
+  const contractors = Array.isArray(appState.contractors) ? appState.contractors : [];
+  const sourceIdx = contractors.findIndex((c) => c && c.id === sourceId);
+  const target = contractors.find((c) => c && c.id === targetId);
+  if (sourceIdx === -1 || !target) {
+    return {
+      ok: false,
+      status: 404,
+      error: 'Jeden ze wskazanych kontrahentów nie istnieje w bazie.',
+    };
+  }
+
+  const source = contractors[sourceIdx];
+  let costsMoved = 0;
+  let quotationsMoved = 0;
+  let trashMoved = 0;
+  let tendersMoved = 0;
+
+  // Połącz kategorie i uzupełnij puste dane kontaktowe na celu
+  const mergedCatIds = Array.from(
+    new Set([
+      ...(Array.isArray(target.categoryIds) ? target.categoryIds : []),
+      ...(Array.isArray(source.categoryIds) ? source.categoryIds : []),
+    ])
+  );
+  target.categoryIds =
+    mergedCatIds.length > 0 ? mergedCatIds : [SYSTEM_CONTRACTOR_CATEGORY_ID];
+
+  if (!target.nip && source.nip) target.nip = source.nip;
+  if (!target.address && source.address) target.address = source.address;
+  if (!target.contactPerson && source.contactPerson) target.contactPerson = source.contactPerson;
+  if (!target.email && source.email) target.email = source.email;
+  if (!target.phone && source.phone) target.phone = source.phone;
+  if (!target.notes && source.notes) target.notes = source.notes;
+  target.updatedAt = new Date().toISOString();
+
+  const reassignProject = (proj: Record<string, any>, isTrash: boolean) => {
+    if (!proj || typeof proj !== 'object') return;
+    for (const c of Array.isArray(proj.costs) ? proj.costs : []) {
+      if (c && c.contractorId === source.id) {
+        c.contractorId = target.id;
+        c.contractorName = target.name;
+        if (isTrash) trashMoved += 1;
+        else costsMoved += 1;
+      }
+    }
+    for (const q of Array.isArray(proj.quotations) ? proj.quotations : []) {
+      if (q && q.contractorId === source.id) {
+        q.contractorId = target.id;
+        q.companyName = target.name;
+        if (isTrash) trashMoved += 1;
+        else quotationsMoved += 1;
+      }
+    }
+  };
+
+  for (const p of Array.isArray(appState.projects) ? appState.projects : []) {
+    reassignProject(p, false);
+  }
+  for (const entry of Array.isArray(appState.trash) ? appState.trash : []) {
+    if (entry?.type === 'project') {
+      reassignProject(entry?.payload?.project, true);
+    }
+  }
+
+  for (const t of Array.isArray(appState.tenders) ? appState.tenders : []) {
+    if (!t || !Array.isArray(t.bidders)) continue;
+    for (const b of t.bidders) {
+      if (!b || !Array.isArray(b.components)) continue;
+      for (const comp of b.components) {
+        if (comp && comp.contractorId === source.id) {
+          comp.contractorId = target.id;
+          tendersMoved += 1;
+        }
+      }
+    }
+  }
+
+  contractors.splice(sourceIdx, 1);
+  appState.contractors = contractors;
+  syncContractorCopiesInState(appState, target);
+
+  return {
+    ok: true,
+    source,
+    target,
+    costsMoved,
+    quotationsMoved,
+    trashMoved,
+    tendersMoved,
+  };
+}
+
+export interface ContractorStartupMigrationReport {
+  changed: boolean;
+  createdFromCosts: number;
+  createdFromQuotations: number;
+  linkedCosts: number;
+  linkedQuotations: number;
+  linkedTrash: number;
+  totalContractors: number;
+}
+
+/**
+ * Idempotentna migracja kontrahentów przy starcie serwera:
+ * 1) Zapewnia kategorię systemową 'inne' oraz normalizuje istniejącą listę kontrahentów.
+ * 2) Tworzy rekordy Contractor dla historycznych pozycji kosztów (contractorName)
+ *    oraz ofert kosztowych w wycenach (type === 'koszt', companyName) i ustawia contractorId.
+ */
+export function migrateContractorsOnStartup(appState: {
+  contractors?: Contractor[];
+  variables?: { contractorCategories?: ContractorCategoryOption[] };
+  projects?: any[];
+  trash?: any[];
+}): ContractorStartupMigrationReport {
+  let changed = false;
+  let createdFromCosts = 0;
+  let createdFromQuotations = 0;
+  let linkedCosts = 0;
+  let linkedQuotations = 0;
+  let linkedTrash = 0;
+
+  if (!appState.variables) {
+    appState.variables = {};
+    changed = true;
+  }
+  const normalizedCategories = normalizeContractorCategories(
+    appState.variables.contractorCategories
+  );
+  if (
+    JSON.stringify(appState.variables.contractorCategories) !==
+    JSON.stringify(normalizedCategories)
+  ) {
+    appState.variables.contractorCategories = normalizedCategories;
+    changed = true;
+  }
+  const validCatSet = new Set(normalizedCategories.map((c) => c.id));
+
+  if (!Array.isArray(appState.contractors)) {
+    appState.contractors = [];
+    changed = true;
+  }
+
+  const byKey = new Map<string, Contractor>();
+  const byId = new Map<string, Contractor>();
+  const normalizedList: Contractor[] = [];
+
+  const registerContractor = (raw: any): Contractor | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const rawName = typeof raw.name === 'string' ? normalizeClientDisplayName(raw.name) : '';
+    if (!rawName) return null;
+    const key = normalizeContractorUniqueKey(rawName);
+    if (!key) return null;
+
+    let id =
+      typeof raw.id === 'string' && raw.id.trim()
+        ? raw.id.trim().slice(0, CONTRACTOR_LIMITS.idMax)
+        : `ctr-${normalizedList.length + 1}`;
+    while (byId.has(id)) {
+      id = `${id}-${Math.random().toString(36).slice(2, 6)}`;
+    }
+
+    const rawCats: string[] = Array.isArray(raw.categoryIds)
+      ? raw.categoryIds
+          .filter((cid: unknown): cid is string => typeof cid === 'string' && validCatSet.has(cid.trim()))
+          .map((cid: string) => cid.trim())
+      : [];
+    const categoryIds: string[] =
+      rawCats.length > 0 ? Array.from(new Set(rawCats)) : [SYSTEM_CONTRACTOR_CATEGORY_ID];
+
+    const contractor: Contractor = {
+      id,
+      name: rawName.slice(0, CONTRACTOR_LIMITS.nameMax),
+      categoryIds,
+      ...(typeof raw.nip === 'string' && raw.nip.trim()
+        ? { nip: raw.nip.trim().slice(0, CONTRACTOR_LIMITS.nipMax) }
+        : {}),
+      ...(typeof raw.address === 'string' && raw.address.trim()
+        ? { address: raw.address.trim().slice(0, CONTRACTOR_LIMITS.fieldMax) }
+        : {}),
+      ...(typeof raw.contactPerson === 'string' && raw.contactPerson.trim()
+        ? { contactPerson: raw.contactPerson.trim().slice(0, CONTRACTOR_LIMITS.fieldMax) }
+        : {}),
+      ...(typeof raw.email === 'string' && raw.email.trim()
+        ? { email: raw.email.trim().slice(0, CONTRACTOR_LIMITS.fieldMax) }
+        : {}),
+      ...(typeof raw.phone === 'string' && raw.phone.trim()
+        ? { phone: raw.phone.trim().slice(0, CONTRACTOR_LIMITS.fieldMax) }
+        : {}),
+      ...(typeof raw.notes === 'string' && raw.notes.trim()
+        ? { notes: raw.notes.trim().slice(0, CONTRACTOR_LIMITS.notesMax) }
+        : {}),
+      isActive: raw.isActive !== false,
+      reminders: normalizeContractorReminders(raw.reminders),
+      ...(typeof raw.createdAt === 'string' && raw.createdAt ? { createdAt: raw.createdAt } : {}),
+      ...(typeof raw.updatedAt === 'string' && raw.updatedAt ? { updatedAt: raw.updatedAt } : {}),
+    };
+
+    byKey.set(key, contractor);
+    byId.set(contractor.id, contractor);
+    normalizedList.push(contractor);
+    return contractor;
+  };
+
+  for (const existing of appState.contractors) {
+    if (!existing || typeof existing !== 'object' || typeof existing.name !== 'string') {
+      changed = true;
+      continue;
+    }
+    const key = normalizeContractorUniqueKey(existing.name);
+    if (!key || byKey.has(key)) {
+      changed = true;
+      continue;
+    }
+    const clean = registerContractor(existing);
+    if (
+      clean &&
+      (clean.name !== existing.name ||
+        clean.isActive !== existing.isActive ||
+        JSON.stringify(clean.categoryIds) !== JSON.stringify(existing.categoryIds) ||
+        JSON.stringify(clean.reminders) !== JSON.stringify(existing.reminders))
+    ) {
+      changed = true;
+    }
+  }
+
+  appState.contractors = normalizedList;
+
+  const ensureContractorByName = (
+    rawName: string
+  ): { contractor: Contractor; created: boolean } | null => {
+    const cleanName = normalizeClientDisplayName(rawName).slice(0, CONTRACTOR_LIMITS.nameMax);
+    if (!cleanName) return null;
+    const key = normalizeContractorUniqueKey(cleanName);
+    const existing = byKey.get(key);
+    if (existing) {
+      return { contractor: existing, created: false };
+    }
+    if (appState.contractors!.length >= CONTRACTOR_LIMITS.maxContractors) {
+      return null;
+    }
+    const nowIso = new Date().toISOString();
+    const created = registerContractor({
+      id: `ctr-${crypto.randomUUID().slice(0, 12)}`,
+      name: cleanName,
+      categoryIds: [SYSTEM_CONTRACTOR_CATEGORY_ID],
+      isActive: true,
+      reminders: createDefaultContractorReminders(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    if (!created) return null;
+    return { contractor: created, created: true };
+  };
+
+  const migrateProjectRecords = (proj: Record<string, any>, isTrash: boolean) => {
+    if (!proj || typeof proj !== 'object') return;
+
+    for (const c of Array.isArray(proj.costs) ? proj.costs : []) {
+      if (!c || typeof c !== 'object') continue;
+      if (typeof c.contractorId === 'string' && c.contractorId.trim()) {
+        const found = byId.get(c.contractorId.trim());
+        if (found) {
+          if (c.contractorName !== found.name) {
+            c.contractorName = found.name;
+            changed = true;
+          }
+          continue;
+        }
+      }
+      const rawName = typeof c.contractorName === 'string' ? c.contractorName.trim() : '';
+      if (!rawName) continue;
+      const ensured = ensureContractorByName(rawName);
+      if (!ensured) continue;
+      if (ensured.created) createdFromCosts += 1;
+      c.contractorId = ensured.contractor.id;
+      c.contractorName = ensured.contractor.name;
+      if (isTrash) linkedTrash += 1;
+      else linkedCosts += 1;
+      changed = true;
+    }
+
+    for (const q of Array.isArray(proj.quotations) ? proj.quotations : []) {
+      if (!q || typeof q !== 'object' || q.type !== 'koszt') continue;
+      if (typeof q.contractorId === 'string' && q.contractorId.trim()) {
+        const found = byId.get(q.contractorId.trim());
+        if (found) {
+          if (q.companyName !== found.name) {
+            q.companyName = found.name;
+            changed = true;
+          }
+          continue;
+        }
+      }
+      const rawName = typeof q.companyName === 'string' ? q.companyName.trim() : '';
+      if (!rawName) continue;
+      const ensured = ensureContractorByName(rawName);
+      if (!ensured) continue;
+      if (ensured.created) createdFromQuotations += 1;
+      q.contractorId = ensured.contractor.id;
+      q.companyName = ensured.contractor.name;
+      if (isTrash) linkedTrash += 1;
+      else linkedQuotations += 1;
+      changed = true;
+    }
+  };
+
+  for (const p of Array.isArray(appState.projects) ? appState.projects : []) {
+    migrateProjectRecords(p, false);
+  }
+  for (const entry of Array.isArray(appState.trash) ? appState.trash : []) {
+    if (entry?.type === 'project') {
+      migrateProjectRecords(entry?.payload?.project, true);
+    }
+  }
+
+  return {
+    changed,
+    createdFromCosts,
+    createdFromQuotations,
+    linkedCosts,
+    linkedQuotations,
+    linkedTrash,
+    totalContractors: appState.contractors.length,
+  };
+}
+
+export interface ContractorListSummaryItem extends Contractor {
+  ordersCount: number;
+  totalNet: number | null;
+  totalGross: number | null;
+  hasFinancialAccess: boolean;
+}
+
+export interface ContractorOrderView {
+  costId: string;
+  projectId: string;
+  projectKey: string;
+  projectName: string;
+  projectShortName?: string;
+  companyId?: string;
+  companyName?: string;
+  title: string;
+  category: CostCategory;
+  typeId?: string;
+  subtypeId?: string;
+  typeLabel?: string;
+  subtypeLabel?: string;
+  orderStatus?: ContractorOrderStatus;
+  orderedAt?: string;
+  deliveryDueDate?: string;
+  deliveredAt?: string;
+  remindersMuted?: boolean;
+  daysToDeadline: number | null;
+  date: string;
+  dueDate?: string;
+  status: CostItem['status'];
+  isPaid?: boolean;
+  amountNet?: number;
+  amountGross?: number;
+  vatRate?: number;
+  invoiceNumber?: string;
+  notes?: string;
+  hasFinanceView: boolean;
+  canEditOrder: boolean;
+  projectRevision: number;
+}
+
+function parseDateUtcMs(iso: unknown): number | null {
+  if (!isValidIsoCalendarDate(iso)) return null;
+  const [y, m, d] = iso.trim().split('-').map(Number);
+  return Date.UTC(y, m - 1, d);
+}
+
+export function buildContractorSummaryList(
+  appState: {
+    contractors?: Contractor[];
+    projects?: Project[];
+    trash?: any[];
+    tenders?: Tender[];
+  },
+  user: ContractorAccessUser,
+  permConfig?: PermissionCheckContext
+): ContractorListSummaryItem[] {
+  const accessibleContractors = filterContractorsForUser(
+    appState.contractors,
+    user,
+    appState,
+    permConfig
+  );
+  if (accessibleContractors.length === 0) return [];
+
+  const accessibleProjects = (Array.isArray(appState.projects) ? appState.projects : []).filter(
+    (p) => p && canUserAccessProject(user, p, permConfig)
+  );
+  const hasGlobalFinance = Boolean(user && can(user, 'finance.view', undefined, permConfig));
+
+  return accessibleContractors.map((contractor) => {
+    let ordersCount = 0;
+    const visibleFinanceCosts: CostItem[] = [];
+    let sawFinanceViewOnOrderProject = false;
+
+    for (const proj of accessibleProjects) {
+      const matchingCosts = (Array.isArray(proj.costs) ? proj.costs : []).filter(
+        (c) => c && c.contractorId === contractor.id
+      );
+      if (matchingCosts.length === 0) continue;
+      ordersCount += matchingCosts.length;
+      if (canUserViewProjectFinance(user, proj, permConfig)) {
+        sawFinanceViewOnOrderProject = true;
+        visibleFinanceCosts.push(...matchingCosts);
+      }
+    }
+
+    const hasFinancialAccess = hasGlobalFinance || sawFinanceViewOnOrderProject;
+    const sums = sumProjectCostItems(visibleFinanceCosts);
+
+    return {
+      ...contractor,
+      ordersCount,
+      totalNet: hasFinancialAccess ? sums.totalNet : null,
+      totalGross: hasFinancialAccess ? sums.totalGross : null,
+      hasFinancialAccess,
+    };
+  });
+}
+
+export function buildContractorDetailWithOrders(
+  appState: {
+    projects?: Project[];
+    companies?: Company[];
+    variables?: { projectTypes?: ProjectTypeOption[] };
+  },
+  contractor: Contractor,
+  user: ContractorAccessUser,
+  permConfig?: PermissionCheckContext,
+  todayIso: string = getTodayIso()
+): {
+  contractor: Contractor;
+  orders: ContractorOrderView[];
+  summary: {
+    ordersCount: number;
+    totalNet: number | null;
+    totalGross: number | null;
+    hasFinancialAccess: boolean;
+  };
+} {
+  const accessibleProjects = (Array.isArray(appState.projects) ? appState.projects : []).filter(
+    (p) => p && canUserAccessProject(user, p, permConfig)
+  );
+  const companyMap = new Map<string, Company>();
+  for (const comp of Array.isArray(appState.companies) ? appState.companies : []) {
+    if (comp && comp.id) companyMap.set(comp.id, comp);
+  }
+  const projectTypes = appState.variables?.projectTypes;
+  const todayUtcMs = parseDateUtcMs(todayIso);
+  const hasGlobalFinance = Boolean(user && can(user, 'finance.view', undefined, permConfig));
+
+  const orders: ContractorOrderView[] = [];
+  const visibleFinanceCosts: CostItem[] = [];
+  let sawFinanceView = false;
+
+  for (const proj of accessibleProjects) {
+    const matchingCosts = (Array.isArray(proj.costs) ? proj.costs : []).filter(
+      (c) => c && c.contractorId === contractor.id
+    );
+    if (matchingCosts.length === 0) continue;
+
+    const projectFinanceView = canUserViewProjectFinance(user, proj, permConfig);
+    const projectCanEditOrder = Boolean(
+      user &&
+        (can(user, 'finance.edit', proj, permConfig) ||
+          can(user, 'contractors.edit', { type: 'contractor', companyId: proj.companyId }, permConfig) ||
+          can(user, 'contractors.edit', undefined, permConfig))
+    );
+    if (projectFinanceView) {
+      sawFinanceView = true;
+    }
+    const comp = proj.companyId ? companyMap.get(proj.companyId) : undefined;
+
+    for (const c of matchingCosts) {
+      if (projectFinanceView) {
+        visibleFinanceCosts.push(c);
+      }
+      const meta = resolveProjectTypeAndSubtype(c.typeId, c.subtypeId, projectTypes);
+      const dueMs = parseDateUtcMs(c.deliveryDueDate);
+      const daysToDeadline =
+        dueMs !== null && todayUtcMs !== null ? Math.round((dueMs - todayUtcMs) / MS_PER_DAY) : null;
+
+      orders.push({
+        costId: c.id,
+        projectId: proj.id,
+        projectKey: proj.key || '',
+        projectName: getProjectDisplayName(proj) || proj.name || '',
+        ...(proj.shortName ? { projectShortName: proj.shortName } : {}),
+        ...(proj.companyId ? { companyId: proj.companyId } : {}),
+        ...(comp?.name ? { companyName: comp.name } : {}),
+        title: c.title,
+        category: c.category,
+        ...(c.typeId ? { typeId: c.typeId } : {}),
+        ...(c.subtypeId ? { subtypeId: c.subtypeId } : {}),
+        ...(meta.type?.label ? { typeLabel: meta.type.label } : {}),
+        ...(meta.subtype?.label ? { subtypeLabel: meta.subtype.label } : {}),
+        ...(c.orderStatus ? { orderStatus: c.orderStatus } : {}),
+        ...(c.orderedAt ? { orderedAt: c.orderedAt } : {}),
+        ...(c.deliveryDueDate ? { deliveryDueDate: c.deliveryDueDate } : {}),
+        ...(c.deliveredAt ? { deliveredAt: c.deliveredAt } : {}),
+        ...(c.remindersMuted ? { remindersMuted: true } : {}),
+        daysToDeadline,
+        date: c.date,
+        ...(c.dueDate ? { dueDate: c.dueDate } : {}),
+        status: c.status,
+        ...(c.isPaid !== undefined ? { isPaid: c.isPaid } : {}),
+        ...(c.notes ? { notes: c.notes } : {}),
+        ...(projectFinanceView
+          ? {
+              amountNet: c.amountNet,
+              amountGross: c.amountGross,
+              ...(c.vatRate !== undefined ? { vatRate: c.vatRate } : {}),
+              ...(c.invoiceNumber ? { invoiceNumber: c.invoiceNumber } : {}),
+            }
+          : {}),
+        hasFinanceView: projectFinanceView,
+        canEditOrder: projectCanEditOrder,
+        projectRevision: proj.revision !== undefined ? proj.revision : 1,
+      });
+    }
+  }
+
+  orders.sort((a, b) => {
+    const aDue = a.deliveryDueDate || '9999-12-31';
+    const bDue = b.deliveryDueDate || '9999-12-31';
+    if (aDue !== bDue) return aDue.localeCompare(bDue);
+    return a.title.localeCompare(b.title, 'pl', { sensitivity: 'base' });
+  });
+
+  const hasFinancialAccess = hasGlobalFinance || sawFinanceView;
+  const sums = sumProjectCostItems(visibleFinanceCosts);
+
+  return {
+    contractor,
+    orders,
+    summary: {
+      ordersCount: orders.length,
+      totalNet: hasFinancialAccess ? sums.totalNet : null,
+      totalGross: hasFinancialAccess ? sums.totalGross : null,
+      hasFinancialAccess,
+    },
+  };
+}

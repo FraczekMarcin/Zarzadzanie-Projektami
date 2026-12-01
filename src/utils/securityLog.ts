@@ -59,7 +59,13 @@ export type SecurityEventType =
   | 'client_created'
   | 'client_updated'
   | 'client_deleted'
-  | 'client_merged';
+  | 'client_merged'
+  | 'contractor_created'
+  | 'contractor_updated'
+  | 'contractor_deleted'
+  | 'contractor_merged'
+  | 'contractor_reminders_sent'
+  | 'contractor_reminders_failed';
 
 export type LoginFailureReason =
   | 'bad_password'
@@ -228,6 +234,12 @@ export const SECURITY_EVENT_LABELS: Record<SecurityEventType, string> = {
   client_updated: 'Aktualizacja zamawiającego',
   client_deleted: 'Usunięcie zamawiającego',
   client_merged: 'Scalenie duplikatów zamawiającego',
+  contractor_created: 'Utworzenie kontrahenta',
+  contractor_updated: 'Aktualizacja kontrahenta',
+  contractor_deleted: 'Usunięcie kontrahenta',
+  contractor_merged: 'Scalenie duplikatów kontrahenta',
+  contractor_reminders_sent: 'Wysłano przypomnienia e-mail do kontrahentów',
+  contractor_reminders_failed: 'Błąd wysyłki przypomnień e-mail do kontrahentów',
 };
 
 /**

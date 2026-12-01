@@ -11,8 +11,12 @@ import {
   findTaskTypeUsage,
   findVatRateUsage,
 } from '../../utils/clients.js';
+import { findContractorCategoryUsage } from '../../utils/contractors.js';
 import { isValidEmail } from '../../utils/settingsSchema.js';
-import { validateVariablesUpdate } from '../../utils/variablesSchema.js';
+import {
+  SYSTEM_CONTRACTOR_CATEGORY_ID,
+  validateVariablesUpdate,
+} from '../../utils/variablesSchema.js';
 import { formatSmtpErrorPolish, MailerService } from '../mailer.js';
 import {
   SecurityContext,
@@ -504,6 +508,36 @@ export function registerAdminSettingsRoutes(
         }
       }
 
+      if (validation.patch.contractorCategories) {
+        const nextCatIds = new Set(validation.patch.contractorCategories.map((c) => c.id));
+        const prevCats = Array.isArray(prevVariables.contractorCategories)
+          ? prevVariables.contractorCategories
+          : [];
+        for (const prevCat of prevCats) {
+          if (!nextCatIds.has(prevCat.id)) {
+            if (prevCat.id === SYSTEM_CONTRACTOR_CATEGORY_ID) {
+              return res.status(409).json({
+                error: `Nie można usunąć systemowej kategorii kontrahentów "${prevCat.label}".`,
+                field: 'contractorCategories',
+              });
+            }
+            const usedBy = findContractorCategoryUsage(appState, prevCat.id);
+            if (usedBy.length > 0) {
+              const sample = usedBy
+                .slice(0, 5)
+                .map((c) => c.name)
+                .join(', ');
+              const suffix = usedBy.length > 5 ? ` i ${usedBy.length - 5} innych` : '';
+              return res.status(409).json({
+                error: `Nie można usunąć kategorii kontrahentów "${prevCat.label}", ponieważ jest używana przez kontrahentów: ${sample}${suffix}.`,
+                field: 'contractorCategories',
+                inUseContractors: usedBy,
+              });
+            }
+          }
+        }
+      }
+
       const nextVariables = {
         ...prevVariables,
         ...validation.patch,
@@ -514,6 +548,7 @@ export function registerAdminSettingsRoutes(
       for (const key of [
         'vatRates',
         'clients',
+        'contractorCategories',
         'taskTypes',
         'projectStatuses',
         'projectPriorities',

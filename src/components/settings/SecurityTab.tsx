@@ -62,6 +62,12 @@ const SECURITY_EVENT_LABELS: Record<SecurityEventType, string> = {
   client_updated: 'Aktualizacja zamawiającego',
   client_deleted: 'Usunięcie zamawiającego',
   client_merged: 'Scalenie duplikatów zamawiających',
+  contractor_created: 'Utworzenie kontrahenta',
+  contractor_updated: 'Aktualizacja kontrahenta',
+  contractor_deleted: 'Usunięcie kontrahenta',
+  contractor_merged: 'Scalenie duplikatów kontrahentów',
+  contractor_reminders_sent: 'Wysłano przypomnienia o terminach do kontrahentów',
+  contractor_reminders_failed: 'Błąd wysyłki przypomnień do kontrahentów',
 };
 
 export interface SecurityTabProps {

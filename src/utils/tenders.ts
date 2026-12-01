@@ -3,6 +3,7 @@ import type {
   Bidder,
   Client,
   Company,
+  Contractor,
   Project,
   ProjectMilestone,
   ProjectNumberingScope,
@@ -329,7 +330,8 @@ function validateComponentsArray(
   bidderIsOurs: boolean,
   bidderPrice: number | undefined,
   idFactory: () => string,
-  validSubtypeIds: Set<string> | null
+  validSubtypeIds: Set<string> | null,
+  validContractorIds: Set<string> | null
 ):
   | { ok: true; components: TenderPriceComponent[] | undefined }
   | { ok: false; error: string; field: string } {
@@ -485,7 +487,7 @@ function validateComponentsArray(
       }
     }
 
-    // TODO: Pole contractorId zostanie powiązane z bazą kontrahentów po wdrożeniu modułu kontrahentów — do tego czasu ignorujemy je przy zapisie
+    let contractorId: string | undefined;
     if (rawComp.contractorId !== undefined && rawComp.contractorId !== null && rawComp.contractorId !== '') {
       if (typeof rawComp.contractorId !== 'string') {
         return {
@@ -494,12 +496,23 @@ function validateComponentsArray(
           field: `${compField}.contractorId`,
         };
       }
-      if (rawComp.contractorId.trim().length > TENDER_STRING_LIMITS.componentContractorId) {
+      const trimmedContractorId = rawComp.contractorId.trim();
+      if (trimmedContractorId.length > TENDER_STRING_LIMITS.componentContractorId) {
         return {
           ok: false,
           error: `Identyfikator kontrahenta przekracza limit ${TENDER_STRING_LIMITS.componentContractorId} znaków.`,
           field: `${compField}.contractorId`,
         };
+      }
+      if (trimmedContractorId) {
+        if (validContractorIds && !validContractorIds.has(trimmedContractorId)) {
+          return {
+            ok: false,
+            error: `Wybrany kontrahent "${trimmedContractorId}" nie istnieje w bazie.`,
+            field: `${compField}.contractorId`,
+          };
+        }
+        contractorId = trimmedContractorId;
       }
     }
 
@@ -518,6 +531,7 @@ function validateComponentsArray(
       amount,
       ...(subtypeId ? { subtypeId } : {}),
       kind,
+      ...(contractorId ? { contractorId } : {}),
       ...(compNotesRes.value ? { notes: compNotesRes.value } : {}),
     });
   }
@@ -546,7 +560,8 @@ function validateBiddersArray(
   rawBidders: unknown,
   companies: Company[],
   idFactory: () => string,
-  validSubtypeIds: Set<string> | null
+  validSubtypeIds: Set<string> | null,
+  validContractorIds: Set<string> | null
 ): { ok: true; bidders: Bidder[] } | { ok: false; error: string; field: string } {
   if (!Array.isArray(rawBidders)) {
     return { ok: false, error: 'Lista oferentów (bidders) musi być tablicą.', field: 'bidders' };
@@ -724,7 +739,8 @@ function validateBiddersArray(
       isOurs,
       price,
       idFactory,
-      validSubtypeIds
+      validSubtypeIds,
+      validContractorIds
     );
     if (!componentsRes.ok) {
       return componentsRes;
@@ -751,6 +767,7 @@ export interface ValidateTenderWriteOptions {
   existingTender?: Tender;
   companies?: Company[];
   clients?: Client[];
+  contractors?: Contractor[];
   projectTypes?: ProjectTypeOption[];
   callerId: string;
   nowIso?: string;
@@ -1049,9 +1066,23 @@ export function validateTenderWritePayload(
     }
   }
 
+  const validContractorIds = Array.isArray(options.contractors)
+    ? new Set(
+        options.contractors
+          .filter((c) => c && typeof c.id === 'string' && c.id.trim())
+          .map((c) => c.id.trim())
+      )
+    : null;
+
   let bidders: Bidder[];
   if (rawInput.bidders !== undefined) {
-    const biddersRes = validateBiddersArray(rawInput.bidders, companies, idFactory, validSubtypeIds);
+    const biddersRes = validateBiddersArray(
+      rawInput.bidders,
+      companies,
+      idFactory,
+      validSubtypeIds,
+      validContractorIds
+    );
     if (!biddersRes.ok) {
       return biddersRes;
     }

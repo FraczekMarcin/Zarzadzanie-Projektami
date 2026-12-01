@@ -1172,6 +1172,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       projectId: project.id,
       title: q.title,
       category: moveQuoteCategory,
+      ...(q.contractorId ? { contractorId: q.contractorId } : {}),
       contractorName: q.companyName || undefined,
       amountNet: q.totalNet,
       amountGross: q.totalGross,

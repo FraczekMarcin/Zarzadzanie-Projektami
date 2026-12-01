@@ -33,8 +33,10 @@ import {
   normalizeProjectTypes,
   validateProjectDeliverables,
 } from '../../utils/projectMeta.js';
-import type { Client, ProjectTemplate, Task } from '../../types/index.js';
+import type { Client, Contractor, ProjectTemplate, Task } from '../../types/index.js';
 import { applyClientCopyToProject } from '../../utils/clients.js';
+import { applyCostOrderTransitions } from '../../utils/contractors.js';
+import { getTodayIso } from '../../utils/today.js';
 import {
   addDaysUtc,
   instantiateTemplateForProject,
@@ -109,7 +111,7 @@ function extractItemAmounts(
   };
 }
 
-function buildFinanceAuditDetails(
+export function buildFinanceAuditDetails(
   beforeProject: Record<string, any>,
   afterProject: Record<string, any>
 ): Record<string, any> | null {
@@ -364,9 +366,13 @@ export function registerProjectRoutes(
         resolvedSubtypeId = rawSubtypeId;
       }
 
+      const contractorsList: Contractor[] = Array.isArray(appState.contractors)
+        ? appState.contractors
+        : [];
       const financeValidation = validateProjectFinanceFields(allowed, undefined, {
         company: selectedCompany,
         projectTypes: configuredTypes,
+        contractors: contractorsList,
       });
       if (!financeValidation.ok) {
         return res.status(400).json({
@@ -587,6 +593,32 @@ export function registerProjectRoutes(
       }
       if (newProject.budget === null || newProject.budget === undefined || newProject.budget === '') {
         delete newProject.budget;
+      }
+
+      if (contractorsList.length > 0 || Array.isArray(newProject.costs)) {
+        const contractorsById = new Map<string, Contractor>();
+        for (const ctr of contractorsList) {
+          if (ctr && ctr.id) contractorsById.set(ctr.id, ctr);
+        }
+        const todayIso = getTodayIso();
+        if (Array.isArray(newProject.costs)) {
+          newProject.costs = newProject.costs.map((c: any) =>
+            c && typeof c === 'object'
+              ? applyCostOrderTransitions(undefined, c, contractorsById, todayIso)
+              : c
+          );
+        }
+        if (Array.isArray(newProject.quotations)) {
+          for (const q of newProject.quotations) {
+            if (q && typeof q === 'object' && typeof q.contractorId === 'string') {
+              const matched = contractorsById.get(q.contractorId.trim());
+              if (matched) {
+                q.contractorId = matched.id;
+                q.companyName = matched.name;
+              }
+            }
+          }
+        }
       }
 
       let instantiatedTasks: Task[] = [];
@@ -949,9 +981,13 @@ export function registerProjectRoutes(
           delValidation.deliverables.length > 0 ? delValidation.deliverables : undefined;
       }
 
+      const contractorsList: Contractor[] = Array.isArray(appState.contractors)
+        ? appState.contractors
+        : [];
       const financeValidation = validateProjectFinanceFields(allowedUpdates, project, {
         company: targetCompany,
         projectTypes: configuredTypes,
+        contractors: contractorsList,
       });
       if (!financeValidation.ok) {
         return res.status(400).json({
@@ -1098,6 +1134,54 @@ export function registerProjectRoutes(
         delete project.clientPhone;
       } else if (resolvedPatchClient) {
         applyClientCopyToProject(project, resolvedPatchClient);
+      }
+
+      if (
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'costs') ||
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'quotations')
+      ) {
+        const contractorsById = new Map<string, Contractor>();
+        for (const ctr of contractorsList) {
+          if (ctr && ctr.id) contractorsById.set(ctr.id, ctr);
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(allowedUpdates, 'costs') &&
+          Array.isArray(project.costs)
+        ) {
+          const prevCostsById = new Map<string, any>();
+          for (const prevCost of Array.isArray(beforeFinanceSnapshot.costs)
+            ? beforeFinanceSnapshot.costs
+            : []) {
+            if (prevCost && typeof prevCost.id === 'string') {
+              prevCostsById.set(prevCost.id, prevCost);
+            }
+          }
+          const todayIso = getTodayIso();
+          project.costs = project.costs.map((c: any) =>
+            c && typeof c === 'object'
+              ? applyCostOrderTransitions(
+                  typeof c.id === 'string' ? prevCostsById.get(c.id) : undefined,
+                  c,
+                  contractorsById,
+                  todayIso
+                )
+              : c
+          );
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(allowedUpdates, 'quotations') &&
+          Array.isArray(project.quotations)
+        ) {
+          for (const q of project.quotations) {
+            if (q && typeof q === 'object' && typeof q.contractorId === 'string') {
+              const matched = contractorsById.get(q.contractorId.trim());
+              if (matched) {
+                q.contractorId = matched.id;
+                q.companyName = matched.name;
+              }
+            }
+          }
+        }
       }
 
       if (typeof project.ownerId === 'string' && project.ownerId) {

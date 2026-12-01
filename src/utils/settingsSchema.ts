@@ -39,6 +39,10 @@ export interface StoredTenderReminderSettings {
   includeResolution?: boolean;
 }
 
+export interface StoredContractorReminderSettings {
+  ccOwner?: boolean;
+}
+
 export type SmtpEncryption = 'none' | 'starttls' | 'tls';
 export type SettingSource = 'env' | 'ui' | 'default';
 
@@ -68,6 +72,7 @@ export interface StoredServerSettings {
   reminders?: StoredReminderSettings;
   weeklySummary?: StoredWeeklySummarySettings;
   tenderReminders?: StoredTenderReminderSettings;
+  contractorReminders?: StoredContractorReminderSettings;
   trustedDevices?: {
     enabled?: boolean;
     days?: number;
@@ -144,6 +149,9 @@ export interface AdminSettingsResponse {
     daysBefore: SettingFieldState<number[]>;
     includeResolution: SettingFieldState<boolean>;
   };
+  contractorReminders: {
+    ccOwner: SettingFieldState<boolean>;
+  };
   trustedDevices: {
     enabled: SettingFieldState<boolean>;
     days: SettingFieldState<number>;
@@ -202,6 +210,9 @@ export interface AdminSettingsUpdateInput {
     daysBefore?: unknown;
     includeResolution?: unknown;
   };
+  contractorReminders?: {
+    ccOwner?: unknown;
+  };
   trustedDevices?: {
     enabled?: unknown;
     days?: unknown;
@@ -254,6 +265,9 @@ export interface NormalizedSettingsPatch {
     enabled?: boolean;
     daysBefore?: number[];
     includeResolution?: boolean;
+  };
+  contractorReminders?: {
+    ccOwner?: boolean;
   };
   trustedDevices?: {
     enabled?: boolean;
@@ -312,6 +326,9 @@ export const SERVER_SETTINGS_DEFAULTS = {
     enabled: true,
     daysBefore: [...DEFAULT_TENDER_REMINDER_DAYS],
     includeResolution: false,
+  },
+  contractorReminders: {
+    ccOwner: false,
   },
   trustedDevices: {
     enabled: true,
@@ -876,6 +893,33 @@ export function validateAdminSettingsUpdate(
 
       if (Object.keys(trPatch).length > 0) {
         patch.tenderReminders = trPatch;
+      }
+    }
+  }
+
+  // 6c. Sekcja Contractor Reminders (przypomnienia o terminach zamówień dla kontrahentów)
+  if (body.contractorReminders !== undefined) {
+    if (
+      !body.contractorReminders ||
+      typeof body.contractorReminders !== 'object' ||
+      Array.isArray(body.contractorReminders) ||
+      hasForbiddenKeys(body.contractorReminders)
+    ) {
+      errors.push('Nieprawidłowy format sekcji przypomnień dla kontrahentów.');
+    } else {
+      const crIn = body.contractorReminders;
+      const crPatch: NonNullable<NormalizedSettingsPatch['contractorReminders']> = {};
+
+      if (crIn.ccOwner !== undefined) {
+        if (typeof crIn.ccOwner !== 'boolean') {
+          errors.push('Opcja wysyłki kopii (CC) do kierownika projektu musi być wartością logiczną.');
+        } else {
+          crPatch.ccOwner = crIn.ccOwner;
+        }
+      }
+
+      if (Object.keys(crPatch).length > 0) {
+        patch.contractorReminders = crPatch;
       }
     }
   }

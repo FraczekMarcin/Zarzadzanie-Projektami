@@ -1,0 +1,653 @@
+import crypto from 'crypto';
+import express from 'express';
+import type { Contractor } from '../../types/index.js';
+import { hasForbiddenKeys } from '../../utils/access.js';
+import {
+  buildContractorDetailWithOrders,
+  buildContractorSummaryList,
+  canEditContractor,
+  canEditContractorsModule,
+  canViewContractor,
+  canViewContractorsModule,
+  findContractorUsage,
+  mergeContractorsInState,
+  syncContractorCopiesInState,
+  validateContractorOrderPatch,
+  validateContractorPayload,
+} from '../../utils/contractors.js';
+import { can } from '../../utils/permissions.js';
+import { logger } from '../logger.js';
+import { getClientIp } from '../security.js';
+import { SessionStore } from '../sessions.js';
+import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
+import { buildFinanceAuditDetails } from './projects.js';
+
+export function registerContractorRoutes(
+  app: express.Express,
+  deps: { stateStore: StateStore; sessionStore: SessionStore }
+): void {
+  const { stateStore, sessionStore } = deps;
+  const { requireAuth } = sessionStore;
+  const { securityLogger } = stateStore;
+
+  // GET /api/contractors
+  app.get('/api/contractors', requireAuth, (req, res) => {
+    try {
+      const caller = (req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+
+      if (!canViewContractorsModule(caller, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do przeglądania kontrahentów.',
+        });
+      }
+
+      const activeOnly = req.query.activeOnly === 'true' || req.query.activeOnly === '1';
+      const categoryId =
+        typeof req.query.categoryId === 'string' && req.query.categoryId.trim()
+          ? req.query.categoryId.trim()
+          : '';
+
+      let list = buildContractorSummaryList(appState, caller, permConfig);
+      if (activeOnly) {
+        list = list.filter((c) => c.isActive !== false);
+      }
+      if (categoryId) {
+        list = list.filter((c) => Array.isArray(c.categoryIds) && c.categoryIds.includes(categoryId));
+      }
+
+      return res.json({ contractors: list, total: list.length });
+    } catch (err: any) {
+      logger.error('[Contractors] Błąd pobierania listy kontrahentów:', err?.message || err);
+      return res.status(500).json({ error: 'Nie udało się pobrać listy kontrahentów.' });
+    }
+  });
+
+  // POST /api/contractors/merge (przed /:id)
+  app.post('/api/contractors/merge', requireAuth, async (req, res) => {
+    try {
+      const caller = (req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+
+      if (!canEditContractorsModule(caller, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do scalania kontrahentów.',
+        });
+      }
+      if (hasForbiddenKeys(req.body)) {
+        return res
+          .status(400)
+          .json({ error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).' });
+      }
+
+      const sourceId = typeof req.body?.sourceId === 'string' ? req.body.sourceId.trim() : '';
+      const targetId = typeof req.body?.targetId === 'string' ? req.body.targetId.trim() : '';
+
+      const existingContractors: Contractor[] = Array.isArray(appState.contractors)
+        ? appState.contractors
+        : [];
+      const sourceExists = sourceId && existingContractors.some((c) => c && c.id === sourceId);
+      const targetExists = targetId && existingContractors.some((c) => c && c.id === targetId);
+
+      if (sourceExists && !canEditContractor(caller, appState, sourceId, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do edycji kontrahenta źródłowego.',
+        });
+      }
+      if (targetExists && !canEditContractor(caller, appState, targetId, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do edycji kontrahenta docelowego.',
+        });
+      }
+
+      const prevContractors = structuredClone(appState.contractors || []);
+      const prevProjects = structuredClone(appState.projects || []);
+      const prevTrash = structuredClone(appState.trash || []);
+      const prevTenders = structuredClone(appState.tenders || []);
+      const prevRev = appState.revision || 0;
+
+      const mergeRes = mergeContractorsInState(appState, sourceId, targetId);
+      if (!mergeRes.ok) {
+        return res.status(mergeRes.status).json({ error: mergeRes.error });
+      }
+
+      let newRev: number;
+      try {
+        newRev = stateStore.bumpStateRevision();
+        await stateStore.saveStateAtomicAsync();
+      } catch (saveErr) {
+        appState.contractors = prevContractors;
+        appState.projects = prevProjects;
+        appState.trash = prevTrash;
+        appState.tenders = prevTenders;
+        appState.revision = prevRev;
+        throw saveErr;
+      }
+
+      await securityLogger
+        .record('contractor_merged', {
+          userId: caller.id,
+          ip: getClientIp(req),
+          userAgent: (req.headers['user-agent'] || '').slice(0, 100),
+          details: {
+            sourceId: mergeRes.source.id,
+            sourceName: mergeRes.source.name,
+            targetId: mergeRes.target.id,
+            targetName: mergeRes.target.name,
+            costsMoved: mergeRes.costsMoved,
+            quotationsMoved: mergeRes.quotationsMoved,
+            trashMoved: mergeRes.trashMoved,
+            tendersMoved: mergeRes.tendersMoved,
+          },
+        })
+        .catch(() => {});
+
+      return res.json({
+        success: true,
+        target: mergeRes.target,
+        merged: {
+          sourceId: mergeRes.source.id,
+          sourceName: mergeRes.source.name,
+          targetId: mergeRes.target.id,
+          targetName: mergeRes.target.name,
+          costsMoved: mergeRes.costsMoved,
+          quotationsMoved: mergeRes.quotationsMoved,
+          trashMoved: mergeRes.trashMoved,
+          tendersMoved: mergeRes.tendersMoved,
+        },
+        revision: newRev,
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Contractors] Błąd scalania kontrahentów:', err?.message || err);
+      return res
+        .status(500)
+        .json({ error: err?.message || 'Nie udało się scalić kontrahentów.' });
+    }
+  });
+
+  // PATCH /api/contractors/orders/:projectId/:costId (przed /:id)
+  app.patch('/api/contractors/orders/:projectId/:costId', requireAuth, async (req, res) => {
+    try {
+      const caller = (req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+
+      if (hasForbiddenKeys(req.body)) {
+        return res
+          .status(400)
+          .json({ error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).' });
+      }
+
+      const projects: any[] = Array.isArray(appState.projects) ? appState.projects : [];
+      const project = projects.find((p) => p && p.id === req.params.projectId);
+      if (!project) {
+        return res
+          .status(404)
+          .json({ error: `Projekt o ID "${req.params.projectId}" nie został znaleziony.` });
+      }
+
+      const canEditProjectFinance = can(caller, 'finance.edit', project, permConfig);
+      const canEditProjectContractors = can(
+        caller,
+        'contractors.edit',
+        { type: 'contractor', companyId: project.companyId },
+        permConfig
+      );
+      if (!canEditProjectFinance && !canEditProjectContractors) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do edycji realizacji zamówienia w tym projekcie.',
+        });
+      }
+
+      const costs: any[] = Array.isArray(project.costs) ? project.costs : [];
+      const costIndex = costs.findIndex((c) => c && c.id === req.params.costId);
+      if (costIndex === -1) {
+        return res
+          .status(404)
+          .json({ error: `Pozycja kosztu (zamówienie) o ID "${req.params.costId}" nie została znaleziona.` });
+      }
+
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? { ...req.body }
+        : req.body;
+      const expectedRev =
+        body && typeof body === 'object' && !Array.isArray(body) ? body.expectedRevision : undefined;
+      if (body && typeof body === 'object' && !Array.isArray(body)) {
+        delete body.expectedRevision;
+      }
+
+      const rawIfMatch =
+        req.headers['if-match'] || (expectedRev !== undefined ? String(expectedRev) : null);
+      if (rawIfMatch) {
+        const cleanMatch = String(rawIfMatch).replace(/["W\/]/g, '').trim();
+        const currentRev = String(project.revision !== undefined ? project.revision : 1);
+        if (cleanMatch !== '*' && cleanMatch !== currentRev) {
+          return res.status(409).json({
+            error: 'Konflikt wersji projektu (został zmodyfikowany przez innego użytkownika).',
+            projectRevision: project.revision !== undefined ? project.revision : 1,
+            revision: appState.revision,
+          });
+        }
+      }
+
+      const existingCost = costs[costIndex];
+      const validation = validateContractorOrderPatch(body, {
+        existingCost,
+        contractors: Array.isArray(appState.contractors) ? appState.contractors : [],
+      });
+      if (!validation.ok) {
+        return res.status(validation.status).json({
+          error: validation.error,
+          ...(validation.field ? { field: validation.field } : {}),
+        });
+      }
+
+      const beforeFinanceSnapshot = {
+        id: project.id,
+        key: project.key,
+        budget: project.budget,
+        projectValue: project.projectValue,
+        projectValueGross: project.projectValueGross,
+        projectVatRate: project.projectVatRate,
+        isBaseContractPaid: project.isBaseContractPaid,
+        valueFromMilestones: project.valueFromMilestones,
+        quotations: Array.isArray(project.quotations) ? structuredClone(project.quotations) : project.quotations,
+        costs: Array.isArray(project.costs) ? structuredClone(project.costs) : project.costs,
+        paymentTranches: Array.isArray(project.paymentTranches)
+          ? structuredClone(project.paymentTranches)
+          : project.paymentTranches,
+        milestones: Array.isArray(project.milestones) ? structuredClone(project.milestones) : project.milestones,
+      };
+
+      const prevCosts = structuredClone(project.costs || []);
+      const prevProjectRev = project.revision;
+      const prevRev = appState.revision || 0;
+
+      let newRev: number;
+      try {
+        costs[costIndex] = validation.updatedCost;
+        project.costs = costs;
+        if (validation.changed) {
+          project.revision = (project.revision || 1) + 1;
+          newRev = stateStore.bumpStateRevision();
+          await stateStore.saveStateAtomicAsync();
+        } else {
+          newRev = appState.revision || 0;
+        }
+      } catch (saveErr) {
+        project.costs = prevCosts;
+        project.revision = prevProjectRev;
+        appState.revision = prevRev;
+        throw saveErr;
+      }
+
+      if (validation.changed) {
+        const auditDetails = buildFinanceAuditDetails(beforeFinanceSnapshot, project);
+        if (auditDetails) {
+          await securityLogger
+            .record('finance_changed', {
+              userId: caller.id,
+              ip: getClientIp(req),
+              userAgent: (req.headers['user-agent'] || '').slice(0, 100),
+              details: {
+                ...auditDetails,
+                source: 'contractor_order_patch',
+                costId: validation.updatedCost.id,
+                contractorId: validation.updatedCost.contractorId ?? null,
+              },
+            })
+            .catch(() => {});
+        }
+      }
+
+      const canSeeFinance = can(caller, 'finance.view', project, permConfig);
+      const responseOrder = { ...validation.updatedCost } as Record<string, any>;
+      if (!canSeeFinance) {
+        delete responseOrder.amountNet;
+        delete responseOrder.amountGross;
+        delete responseOrder.vatRate;
+        delete responseOrder.invoiceNumber;
+      }
+
+      return res.json({
+        success: true,
+        order: responseOrder,
+        projectRevision: project.revision !== undefined ? project.revision : 1,
+        revision: newRev,
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Contractors] Błąd aktualizacji zamówienia kontrahenta:', err?.message || err);
+      return res
+        .status(500)
+        .json({ error: err?.message || 'Nie udało się zaktualizować zamówienia kontrahenta.' });
+    }
+  });
+
+  // GET /api/contractors/:id
+  app.get('/api/contractors/:id', requireAuth, (req, res) => {
+    try {
+      const caller = (req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+
+      if (!canViewContractorsModule(caller, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do przeglądania kontrahentów.',
+        });
+      }
+
+      const contractors: Contractor[] = Array.isArray(appState.contractors)
+        ? appState.contractors
+        : [];
+      const contractor = contractors.find((c) => c && c.id === req.params.id);
+      if (!contractor) {
+        return res
+          .status(404)
+          .json({ error: `Kontrahent o ID "${req.params.id}" nie został znaleziony.` });
+      }
+
+      if (!canViewContractor(caller, appState, contractor.id, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do podglądu tego kontrahenta.',
+        });
+      }
+
+      const detail = buildContractorDetailWithOrders(appState, contractor, caller, permConfig);
+      return res.json(detail);
+    } catch (err: any) {
+      logger.error('[Contractors] Błąd pobierania szczegółów kontrahenta:', err?.message || err);
+      return res.status(500).json({ error: 'Nie udało się pobrać szczegółów kontrahenta.' });
+    }
+  });
+
+  // POST /api/contractors
+  app.post('/api/contractors', requireAuth, async (req, res) => {
+    try {
+      const caller = (req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+
+      if (!canEditContractorsModule(caller, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do zarządzania bazą kontrahentów.',
+        });
+      }
+      if (hasForbiddenKeys(req.body)) {
+        return res
+          .status(400)
+          .json({ error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).' });
+      }
+
+      const existingContractors: Contractor[] = Array.isArray(appState.contractors)
+        ? appState.contractors
+        : [];
+      const validation = validateContractorPayload(req.body || {}, {
+        mode: 'create',
+        existingContractors,
+        contractorCategories: appState.variables?.contractorCategories,
+      });
+      if (!validation.ok) {
+        return res.status(validation.status).json({
+          error: validation.error,
+          ...(validation.field ? { field: validation.field } : {}),
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const newContractor: Contractor = {
+        id: `ctr-${crypto.randomUUID().slice(0, 12)}`,
+        name: validation.data.name!,
+        categoryIds: validation.data.categoryIds!,
+        ...(validation.data.nip ? { nip: validation.data.nip } : {}),
+        ...(validation.data.address ? { address: validation.data.address } : {}),
+        ...(validation.data.contactPerson ? { contactPerson: validation.data.contactPerson } : {}),
+        ...(validation.data.email ? { email: validation.data.email } : {}),
+        ...(validation.data.phone ? { phone: validation.data.phone } : {}),
+        ...(validation.data.notes ? { notes: validation.data.notes } : {}),
+        isActive: validation.data.isActive !== false,
+        reminders: validation.data.reminders!,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const prevContractors = [...existingContractors];
+      const prevRev = appState.revision || 0;
+      let newRev: number;
+      try {
+        existingContractors.push(newContractor);
+        appState.contractors = existingContractors;
+        newRev = stateStore.bumpStateRevision();
+        await stateStore.saveStateAtomicAsync();
+      } catch (saveErr) {
+        appState.contractors = prevContractors;
+        appState.revision = prevRev;
+        throw saveErr;
+      }
+
+      await securityLogger
+        .record('contractor_created', {
+          userId: caller.id,
+          ip: getClientIp(req),
+          userAgent: (req.headers['user-agent'] || '').slice(0, 100),
+          details: {
+            contractorId: newContractor.id,
+            name: newContractor.name,
+            categoryIds: newContractor.categoryIds,
+          },
+        })
+        .catch(() => {});
+
+      return res.status(201).json({
+        success: true,
+        contractor: newContractor,
+        revision: newRev,
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Contractors] Błąd tworzenia kontrahenta:', err?.message || err);
+      return res.status(500).json({ error: err?.message || 'Nie udało się utworzyć kontrahenta.' });
+    }
+  });
+
+  // PATCH /api/contractors/:id
+  app.patch('/api/contractors/:id', requireAuth, async (req, res) => {
+    try {
+      const caller = (req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+
+      if (!canEditContractorsModule(caller, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do edycji kontrahentów.',
+        });
+      }
+      if (hasForbiddenKeys(req.body)) {
+        return res
+          .status(400)
+          .json({ error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).' });
+      }
+
+      const existingContractors: Contractor[] = Array.isArray(appState.contractors)
+        ? appState.contractors
+        : [];
+      const index = existingContractors.findIndex((c) => c && c.id === req.params.id);
+      if (index === -1) {
+        return res
+          .status(404)
+          .json({ error: `Kontrahent o ID "${req.params.id}" nie został znaleziony.` });
+      }
+
+      const existing = existingContractors[index];
+      if (!canEditContractor(caller, appState, existing.id, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do edycji tego kontrahenta.',
+        });
+      }
+
+      const validation = validateContractorPayload(req.body || {}, {
+        mode: 'patch',
+        existingContractors,
+        contractorCategories: appState.variables?.contractorCategories,
+        targetId: existing.id,
+      });
+      if (!validation.ok) {
+        return res.status(validation.status).json({
+          error: validation.error,
+          ...(validation.field ? { field: validation.field } : {}),
+        });
+      }
+
+      const prevContractors = structuredClone(appState.contractors || []);
+      const prevProjects = structuredClone(appState.projects || []);
+      const prevTrash = structuredClone(appState.trash || []);
+      const prevRev = appState.revision || 0;
+
+      const updated: Contractor = {
+        ...existing,
+        updatedAt: new Date().toISOString(),
+      };
+      for (const [k, v] of Object.entries(validation.data)) {
+        if (v === undefined) {
+          delete (updated as any)[k];
+        } else {
+          (updated as any)[k] = v;
+        }
+      }
+
+      let syncStats: { costsUpdated: number; quotationsUpdated: number; trashUpdated: number };
+      let newRev: number;
+      try {
+        existingContractors[index] = updated;
+        appState.contractors = existingContractors;
+        syncStats = syncContractorCopiesInState(appState, updated);
+        newRev = stateStore.bumpStateRevision();
+        await stateStore.saveStateAtomicAsync();
+      } catch (saveErr) {
+        appState.contractors = prevContractors;
+        appState.projects = prevProjects;
+        appState.trash = prevTrash;
+        appState.revision = prevRev;
+        throw saveErr;
+      }
+
+      await securityLogger
+        .record('contractor_updated', {
+          userId: caller.id,
+          ip: getClientIp(req),
+          userAgent: (req.headers['user-agent'] || '').slice(0, 100),
+          details: {
+            contractorId: updated.id,
+            name: updated.name,
+            isActive: updated.isActive,
+            categoryIds: updated.categoryIds,
+            syncStats,
+          },
+        })
+        .catch(() => {});
+
+      return res.json({
+        success: true,
+        contractor: updated,
+        syncStats,
+        revision: newRev,
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Contractors] Błąd aktualizacji kontrahenta:', err?.message || err);
+      return res
+        .status(500)
+        .json({ error: err?.message || 'Nie udało się zaktualizować kontrahenta.' });
+    }
+  });
+
+  // DELETE /api/contractors/:id
+  app.delete('/api/contractors/:id', requireAuth, async (req, res) => {
+    try {
+      const caller = (req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+
+      if (!canEditContractorsModule(caller, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do usuwania kontrahentów.',
+        });
+      }
+
+      const existingContractors: Contractor[] = Array.isArray(appState.contractors)
+        ? appState.contractors
+        : [];
+      const index = existingContractors.findIndex((c) => c && c.id === req.params.id);
+      if (index === -1) {
+        return res
+          .status(404)
+          .json({ error: `Kontrahent o ID "${req.params.id}" nie został znaleziony.` });
+      }
+
+      const target = existingContractors[index];
+      if (!canEditContractor(caller, appState, target.id, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do usunięcia tego kontrahenta.',
+        });
+      }
+
+      const usage = findContractorUsage(appState, target.id);
+      if (usage.totalCount > 0) {
+        const parts: string[] = [];
+        if (usage.costsCount > 0) parts.push(`koszty projektów: ${usage.costsCount}`);
+        if (usage.quotationsCount > 0) parts.push(`wyceny projektów: ${usage.quotationsCount}`);
+        if (usage.trashCount > 0) parts.push(`kosz projektów: ${usage.trashCount}`);
+        if (usage.tendersCount > 0) parts.push(`przetargi: ${usage.tendersCount}`);
+        return res.status(409).json({
+          error: `Nie można usunąć kontrahenta „${target.name}”, ponieważ jest powiązany (${parts.join(', ')}). Możesz oznaczyć go jako nieaktywnego (isActive: false).`,
+          usage,
+        });
+      }
+
+      const prevContractors = [...existingContractors];
+      const prevRev = appState.revision || 0;
+      let newRev: number;
+      try {
+        existingContractors.splice(index, 1);
+        appState.contractors = existingContractors;
+        newRev = stateStore.bumpStateRevision();
+        await stateStore.saveStateAtomicAsync();
+      } catch (saveErr) {
+        appState.contractors = prevContractors;
+        appState.revision = prevRev;
+        throw saveErr;
+      }
+
+      await securityLogger
+        .record('contractor_deleted', {
+          userId: caller.id,
+          ip: getClientIp(req),
+          userAgent: (req.headers['user-agent'] || '').slice(0, 100),
+          details: { contractorId: target.id, name: target.name },
+        })
+        .catch(() => {});
+
+      return res.json({
+        success: true,
+        revision: newRev,
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Contractors] Błąd usuwania kontrahenta:', err?.message || err);
+      return res.status(500).json({ error: err?.message || 'Nie udało się usunąć kontrahenta.' });
+    }
+  });
+}

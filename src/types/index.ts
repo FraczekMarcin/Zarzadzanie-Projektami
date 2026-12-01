@@ -94,6 +94,7 @@ export interface QuotationItem {
   paidAmount?: number;
   isChosenOffer?: boolean; // Wycena kosztowa przeniesiona do kosztów jako wybrana oferta
   linkedCostId?: string; // ID powiązanej pozycji kosztu
+  contractorId?: string; // ID kontrahenta powiązanego z ofertą kosztową
   scheduledTaskId?: string; // ID zadania w harmonogramie utworzonego z terminu płatności
   notes?: string;
 }
@@ -106,6 +107,41 @@ export type CostCategory =
   | 'oplaty_urzedowe' // Opłaty skarbowe, wypisy i wyrysy z rejestru gruntów
   | 'inne'; // Inne koszty operacyjne
 
+export type ContractorOrderStatus =
+  | 'planned'
+  | 'ordered'
+  | 'in_progress'
+  | 'delivered'
+  | 'accepted';
+
+export interface ContractorCategoryOption {
+  id: string;
+  label: string;
+  isSystem?: boolean;
+}
+
+export interface ContractorReminderConfig {
+  enabled: boolean;
+  daysBefore: number[];
+  includeOverdue: boolean;
+}
+
+export interface Contractor {
+  id: string;
+  name: string;
+  categoryIds: string[];
+  nip?: string;
+  address?: string;
+  contactPerson?: string;
+  email?: string;
+  phone?: string;
+  notes?: string;
+  isActive: boolean;
+  reminders: ContractorReminderConfig;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface CostItem {
   id: string;
   projectId: string;
@@ -115,7 +151,13 @@ export interface CostItem {
   amountNet: number;
   amountGross: number;
   vatRate?: number; // Stawka VAT (%)
-  contractorName?: string; // np. Geodeta, Rzeczoznawca PPOŻ
+  contractorId?: string; // ID powiązanego kontrahenta (podwykonawcy)
+  contractorName?: string; // np. Geodeta, Rzeczoznawca PPOŻ (kopia wyświetlana)
+  orderStatus?: ContractorOrderStatus;
+  orderedAt?: string; // Data złożenia zamówienia YYYY-MM-DD
+  deliveryDueDate?: string; // Termin wykonania zamówienia YYYY-MM-DD
+  deliveredAt?: string; // Data dostarczenia zamówienia YYYY-MM-DD
+  remindersMuted?: boolean; // Wyciszenie przypomnień e-mail dla tego zamówienia
   invoiceNumber?: string;
   date: string;
   dueDate?: string; // Termin płatności YYYY-MM-DD
@@ -335,7 +377,6 @@ export interface TenderPriceComponent {
   amount: number;
   subtypeId?: string;
   kind: TenderPriceComponentKind;
-  // TODO: Pole contractorId zostanie powiązane z bazą kontrahentów po wdrożeniu modułu kontrahentów
   contractorId?: string;
   notes?: string;
 }

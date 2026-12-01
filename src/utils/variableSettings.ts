@@ -1,4 +1,5 @@
 import type {
+  ContractorCategoryOption,
   ProjectDeadlineSettings,
   ProjectPriorityOption,
   ProjectStatusOption,
@@ -13,6 +14,7 @@ import {
   ClientRecord,
   createDefaultVariablesState,
   DEFAULT_CLIENTS,
+  DEFAULT_CONTRACTOR_CATEGORIES,
   DEFAULT_DEADLINE_WARNING_DAYS,
   DEFAULT_PROJECT_DEADLINE_SETTINGS,
   DEFAULT_PROJECT_PRIORITIES,
@@ -22,6 +24,7 @@ import {
   DEFAULT_VAT_RATES,
   normalizeVariablesState,
   ServerVariablesState,
+  SYSTEM_CONTRACTOR_CATEGORY_ID,
   TaskTypeColor,
   TaskTypeDefinition,
   VARIABLES_LIMITS,
@@ -30,6 +33,7 @@ import {
 
 export type {
   ClientRecord,
+  ContractorCategoryOption,
   ProjectDeadlineSettings,
   ProjectPriorityOption,
   ProjectStatusOption,
@@ -43,6 +47,7 @@ export type {
 
 export {
   DEFAULT_CLIENTS,
+  DEFAULT_CONTRACTOR_CATEGORIES,
   DEFAULT_DEADLINE_WARNING_DAYS,
   DEFAULT_PROJECT_DEADLINE_SETTINGS,
   DEFAULT_PROJECT_PRIORITIES,
@@ -50,6 +55,7 @@ export {
   DEFAULT_PROJECT_TYPES,
   DEFAULT_TASK_TYPES,
   DEFAULT_VAT_RATES,
+  SYSTEM_CONTRACTOR_CATEGORY_ID,
   VARIABLES_LIMITS,
 };
 
@@ -110,6 +116,7 @@ export function setServerVariables(incoming: Partial<ServerVariablesState> | nul
     projectStatuses: normalized.projectStatuses,
     projectPriorities: normalized.projectPriorities,
     projectTypes: normalized.projectTypes,
+    contractorCategories: normalized.contractorCategories,
     deadlineWarningDays: normalized.deadlineWarningDays,
     projectDeadline: normalized.projectDeadline,
     initialized: Boolean(incoming.initialized),
@@ -149,6 +156,10 @@ export function getProjectPriorities(): ProjectPriorityOption[] {
 
 export function getProjectTypes(): ProjectTypeOption[] {
   return currentVariablesState.projectTypes;
+}
+
+export function getContractorCategories(): ContractorCategoryOption[] {
+  return currentVariablesState.contractorCategories;
 }
 
 export function getDeadlineWarningDays(): number {

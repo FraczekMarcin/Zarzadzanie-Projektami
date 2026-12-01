@@ -1,0 +1,1016 @@
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import fs from 'fs';
+import path from 'path';
+import os from 'os';
+import http from 'http';
+import nodemailer from 'nodemailer';
+import { createApp, CreateAppOptions } from '../../server.js';
+import type { Contractor, CostItem, Project, User } from '../types/index.js';
+import { computeProjectFinance } from '../utils/finance.js';
+import {
+  CONTRACTOR_LIMITS,
+  migrateContractorsOnStartup,
+  sumProjectCostItems,
+  validateContractorOrderPatch,
+  validateContractorPayload,
+} from '../utils/contractors.js';
+import {
+  buildContractorReminderDigests,
+  renderContractorReminderEmail,
+} from '../utils/contractorReminders.js';
+import { validateAdminSettingsUpdate } from '../utils/settingsSchema.js';
+import { addDaysIso, getTodayIso } from '../utils/today.js';
+
+const TEST_APP_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const ADMIN_PASS = 'Księżyc-Wiosna-2026!';
+const USER_PASS = 'Jesień-Kwiaty-2026!';
+
+function extractSessionCookie(res: Response): string {
+  const anyHeaders = res.headers as any;
+  const setCookies: string[] =
+    typeof anyHeaders.getSetCookie === 'function'
+      ? anyHeaders.getSetCookie()
+      : res.headers.get('set-cookie')
+      ? [res.headers.get('set-cookie') as string]
+      : [];
+  for (const raw of setCookies) {
+    if (/(?:__Host-zp_session|zp_session)=([^;]+)/.test(raw)) {
+      return raw.split(';')[0];
+    }
+  }
+  return '';
+}
+
+async function startTestServer(overrides: Partial<CreateAppOptions> = {}) {
+  const dataDir = overrides.dataDir || fs.mkdtempSync(path.join(os.tmpdir(), 'zp-contractors-'));
+  const shouldCleanupDir = !overrides.dataDir;
+  const instance = await createApp({
+    dataDir,
+    appSecret: TEST_APP_SECRET,
+    port: 0,
+    isProduction: true,
+    setupToken: '',
+    googleSyncDisableTimers: true,
+    backupWatchDisableTimers: true,
+    diskWatchDisableTimers: true,
+    trashCleanupDisableTimers: true,
+    remindersDisableTimers: true,
+    weeklySummaryDisableTimers: true,
+    tenderRemindersDisableTimers: true,
+    contractorRemindersDisableTimers: true,
+    trustedDevicesDisableTimers: true,
+    ...overrides,
+  });
+
+  const httpServer = http.createServer(instance.app);
+  await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
+  const addr = httpServer.address();
+  if (!addr || typeof addr === 'string') {
+    await instance.close();
+    throw new Error('Brak portu testowego');
+  }
+
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}`,
+    dataDir,
+    close: async () => {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      await instance.close();
+      if (shouldCleanupDir) {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
+async function setupAdmin(baseUrl: string, email = 'admin@pracownia.pl') {
+  const res = await fetch(`${baseUrl}/api/auth/setup-admin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Administrator',
+      email,
+      password: ADMIN_PASS,
+      department: 'Architektura',
+    }),
+  });
+  expect(res.status).toBe(200);
+  return { cookie: extractSessionCookie(res), data: await res.json() };
+}
+
+async function createAndLoginUser(
+  baseUrl: string,
+  adminCookie: string,
+  email: string,
+  role: 'project_manager' | 'developer' | 'viewer',
+  name = `User ${role}`
+): Promise<{ id: string; cookie: string }> {
+  const createRes = await fetch(`${baseUrl}/api/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({
+      name,
+      email,
+      password: USER_PASS,
+      role,
+      department: 'Branża',
+    }),
+  });
+  expect(createRes.status).toBe(200);
+  const created = await createRes.json();
+
+  const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password: USER_PASS }),
+  });
+  expect(loginRes.status).toBe(200);
+  return { id: created.user.id, cookie: extractSessionCookie(loginRes) };
+}
+
+describe('Moduł Kontrahenci — logika domenowa, migracja i przypomnienia', () => {
+  it('waliduje unikalność nazwy bez wielkości liter, limit 1000 oraz spójność sum kosztów z finance.ts', () => {
+    const existing: Contractor[] = [
+      {
+        id: 'ctr-1',
+        name: 'Geo-Pomiar Sp. z o.o.',
+        categoryIds: ['geodeta'],
+        isActive: true,
+        reminders: { enabled: true, daysBefore: [3, 1, 0], includeOverdue: true },
+      },
+    ];
+
+    const dupRes = validateContractorPayload(
+      { name: '  geo-pomiar   sp. z o.o. ', categoryIds: ['geodeta'] },
+      { mode: 'create', existingContractors: existing }
+    );
+    expect(dupRes.ok).toBe(false);
+    if (!dupRes.ok) {
+      expect(dupRes.status).toBe(409);
+      expect(dupRes.field).toBe('name');
+    }
+
+    const tooMany = Array.from({ length: CONTRACTOR_LIMITS.maxContractors }, (_, idx) => ({
+      ...existing[0],
+      id: `ctr-${idx}`,
+      name: `Kontrahent ${idx}`,
+    }));
+    const limitRes = validateContractorPayload(
+      { name: 'Nowy Kontrahent' },
+      { mode: 'create', existingContractors: tooMany }
+    );
+    expect(limitRes.ok).toBe(false);
+
+    const costs: CostItem[] = [
+      {
+        id: 'c1',
+        projectId: 'p1',
+        title: 'Mapa do celów projektowych',
+        category: 'podwykonawca',
+        date: '2026-06-01',
+        amountNet: 1234.56,
+        amountGross: 1518.51,
+        status: 'planned',
+      },
+      {
+        id: 'c2',
+        projectId: 'p1',
+        title: 'Opinia geotechniczna',
+        category: 'podwykonawca',
+        date: '2026-06-02',
+        amountNet: 765.44,
+        amountGross: 941.49,
+        status: 'incurred',
+      },
+    ];
+
+    const costSums = sumProjectCostItems(costs);
+    const finance = computeProjectFinance({ costs } as unknown as Project);
+    expect(costSums.totalNet).toBe(finance.directCostsNet);
+    expect(costSums.totalGross).toBe(finance.directCostsGross);
+    expect(costSums.totalNet).toBe(2000);
+    expect(costSums.totalGross).toBe(2460);
+  });
+
+  it('waliduje patch zamówienia (daty, statusy, zakaz pól finansowych) i automatycznie ustawia deliveredAt', () => {
+    const baseCost: CostItem = {
+      id: 'cost-1',
+      projectId: 'p1',
+      title: 'Badania gruntu',
+      category: 'podwykonawca',
+      date: '2026-05-01',
+      amountNet: 5000,
+      amountGross: 6150,
+      status: 'planned',
+    };
+    const contractors: Contractor[] = [
+      {
+        id: 'ctr-geo',
+        name: 'Geolog Ekspert',
+        categoryIds: ['geolog'],
+        isActive: true,
+        reminders: { enabled: true, daysBefore: [3, 1, 0], includeOverdue: true },
+      },
+    ];
+
+    const badDate = validateContractorOrderPatch(
+      { deliveryDueDate: '2026-02-30' },
+      { existingCost: baseCost, contractors }
+    );
+    expect(badDate.ok).toBe(false);
+
+    const forbiddenField = validateContractorOrderPatch(
+      { amountNet: 9999 },
+      { existingCost: baseCost, contractors }
+    );
+    expect(forbiddenField.ok).toBe(false);
+
+    const okDelivered = validateContractorOrderPatch(
+      {
+        contractorId: 'ctr-geo',
+        orderStatus: 'delivered',
+        orderedAt: '2026-05-10',
+        deliveryDueDate: '2026-05-20',
+      },
+      { existingCost: baseCost, contractors, todayIso: '2026-05-19' }
+    );
+    expect(okDelivered.ok).toBe(true);
+    if (okDelivered.ok) {
+      expect(okDelivered.updatedCost.contractorId).toBe('ctr-geo');
+      expect(okDelivered.updatedCost.contractorName).toBe('Geolog Ekspert');
+      expect(okDelivered.updatedCost.deliveredAt).toBe('2026-05-19');
+      expect(okDelivered.updatedCost.amountNet).toBe(5000);
+    }
+  });
+
+  it('wykonuje idempotentną migrację startową z historycznych kosztów i wycen', () => {
+    const state: any = {
+      variables: {},
+      projects: [
+        {
+          id: 'p1',
+          key: '2026-A',
+          name: 'Budowa A',
+          costs: [
+            {
+              id: 'c1',
+              title: 'Geodezja',
+              category: 'podwykonawca',
+              contractorName: 'Geo-Team S.C.',
+              date: '2026-05-01',
+              amountNet: 1000,
+              amountGross: 1230,
+              status: 'planned',
+            },
+          ],
+          quotations: [
+            {
+              id: 'q1',
+              type: 'koszt',
+              title: 'Oferta geodezyjna',
+              companyName: '  geo-team   s.c. ',
+              totalNet: 900,
+              totalGross: 1107,
+            },
+            {
+              id: 'q2',
+              type: 'przychód',
+              title: 'Oferta własna',
+              companyName: 'Zamawiający X',
+              totalNet: 10000,
+              totalGross: 12300,
+            },
+          ],
+        },
+      ],
+      trash: [
+        {
+          id: 'tr1',
+          type: 'project',
+          payload: {
+            project: {
+              id: 'p2',
+              costs: [
+                {
+                  id: 'c2',
+                  title: 'Rzeczoznawca',
+                  category: 'podwykonawca',
+                  contractorName: 'Rzeczoznawca Jan',
+                  date: '2026-04-01',
+                  amountNet: 400,
+                  amountGross: 492,
+                  status: 'incurred',
+                },
+              ],
+            },
+          },
+        },
+      ],
+    };
+
+    const first = migrateContractorsOnStartup(state);
+    expect(first.changed).toBe(true);
+    expect(first.totalContractors).toBe(2);
+    expect(first.linkedCosts).toBe(1);
+    expect(first.linkedQuotations).toBe(1);
+    expect(first.linkedTrash).toBe(1);
+    expect(state.projects[0].costs[0].contractorId).toBeTruthy();
+    expect(state.projects[0].quotations[0].contractorId).toBe(state.projects[0].costs[0].contractorId);
+    expect(state.projects[0].quotations[1].contractorId).toBeUndefined();
+
+    const second = migrateContractorsOnStartup(state);
+    expect(second.changed).toBe(false);
+    expect(second.totalContractors).toBe(2);
+  });
+
+  it('buduje i renderuje przypomnienia do kontrahentów (upcoming + overdue max 3 dni, zero kwot, XSS-safe)', () => {
+    const now = Date.parse('2026-06-10T09:00:00.000Z'); // 11:00 Warsaw
+    const users: User[] = [
+      {
+        id: 'u-owner',
+        name: 'Anna Prowadząca',
+        email: 'anna@pracownia.pl',
+        role: 'project_manager',
+        department: 'A',
+        initials: 'AP',
+      },
+    ];
+    const contractors: Contractor[] = [
+      {
+        id: 'ctr-1',
+        name: 'Geodezja <Test>',
+        contactPerson: 'Piotr "Geodeta"',
+        email: 'biuro@geodezja.pl',
+        categoryIds: ['geodeta'],
+        isActive: true,
+        reminders: { enabled: true, daysBefore: [3, 1, 0], includeOverdue: true },
+      },
+    ];
+    const projects = [
+      {
+        id: 'p1',
+        key: '2026-P1',
+        name: 'Pełna nazwa inwestycji',
+        shortName: 'Obwodnica Północna',
+        ownerId: 'u-owner',
+        memberIds: ['u-owner'],
+        status: 'active',
+        priority: 'medium',
+        startDate: '2026-01-01',
+        dueDate: '2026-12-31',
+        durationDays: 365,
+        progress: 20,
+        color: '#000',
+        costs: [
+          {
+            id: 'c-due-3',
+            title: 'Pomiar sytuacyjny',
+            category: 'podwykonawca',
+            contractorId: 'ctr-1',
+            orderStatus: 'ordered',
+            deliveryDueDate: '2026-06-13', // +3 dni
+            date: '2026-06-01',
+            amountNet: 12345.67,
+            amountGross: 15185.17,
+            vatRate: 23,
+            invoiceNumber: 'FV/999/SECRET',
+            status: 'planned',
+          },
+          {
+            id: 'c-overdue-2',
+            title: 'Profil podłużny',
+            category: 'podwykonawca',
+            contractorId: 'ctr-1',
+            orderStatus: 'in_progress',
+            deliveryDueDate: '2026-06-08', // -2 dni
+            date: '2026-06-01',
+            amountNet: 4321,
+            amountGross: 5314.83,
+            status: 'planned',
+          },
+          {
+            id: 'c-overdue-4',
+            title: 'Zbyt stare zaległe',
+            category: 'podwykonawca',
+            contractorId: 'ctr-1',
+            orderStatus: 'ordered',
+            deliveryDueDate: '2026-06-06', // -4 dni -> pominięte (>3 dni po terminie)
+            date: '2026-06-01',
+            amountNet: 777,
+            amountGross: 955.71,
+            status: 'planned',
+          },
+          {
+            id: 'c-delivered',
+            title: 'Już dostarczone',
+            category: 'podwykonawca',
+            contractorId: 'ctr-1',
+            orderStatus: 'delivered',
+            deliveryDueDate: '2026-06-10',
+            date: '2026-06-01',
+            amountNet: 888,
+            amountGross: 1092.24,
+            status: 'planned',
+          },
+          {
+            id: 'c-muted',
+            title: 'Wyciszone',
+            category: 'podwykonawca',
+            contractorId: 'ctr-1',
+            orderStatus: 'ordered',
+            deliveryDueDate: '2026-06-10',
+            remindersMuted: true,
+            date: '2026-06-01',
+            amountNet: 999,
+            amountGross: 1228.77,
+            status: 'planned',
+          },
+        ],
+      },
+    ] as unknown as Project[];
+
+    const digests = buildContractorReminderDigests({
+      contractors,
+      projects,
+      users,
+      now,
+      settings: { timezone: 'Europe/Warsaw' },
+    });
+
+    expect(digests).toHaveLength(1);
+    expect(digests[0].items.map((i) => i.costId)).toEqual(['c-overdue-2', 'c-due-3']);
+    expect(digests[0].ownerEmails).toEqual(['anna@pracownia.pl']);
+
+    const mail = renderContractorReminderEmail(digests[0], 'https://pm.pracownia.pl');
+    expect(mail.text).toContain('[2026-P1] Obwodnica Północna');
+    expect(mail.text).toContain('Anna Prowadząca');
+    expect(mail.text).toContain('anna@pracownia.pl');
+    expect(mail.html).toContain('Geodezja &lt;Test&gt;');
+
+    // W wiadomości nie mogą znaleźć się żadne kwoty ani numery faktur
+    for (const forbidden of ['12345', '15185', '4321', '5314', 'FV/999/SECRET', 'PLN', 'zł']) {
+      expect(mail.subject).not.toContain(forbidden);
+      expect(mail.text).not.toContain(forbidden);
+      expect(mail.html).not.toContain(forbidden);
+    }
+
+    const settingsOk = validateAdminSettingsUpdate(
+      { contractorReminders: { ccOwner: true } },
+      { idleMinutes: 120, maxHours: 12 }
+    );
+    expect(settingsOk.ok).toBe(true);
+    expect(settingsOk.patch.contractorReminders?.ccOwner).toBe(true);
+  });
+});
+
+describe('API Kontrahenci (/api/contractors, zamówienia, scalanie, kategorie i przypomnienia SMTP)', () => {
+  const servers: Array<{ close: () => Promise<void> }> = [];
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    while (servers.length > 0) {
+      const s = servers.pop()!;
+      await s.close();
+    }
+  });
+
+  it('obsługuje pełny CRUD, blokadę delete 409, scalanie (koszty, wyceny, przetargi) oraz ochronę usunięcia kategorii', async () => {
+    const srv = await startTestServer();
+    servers.push(srv);
+    const { cookie: adminCookie } = await setupAdmin(srv.baseUrl);
+
+    // Utwórz firmę
+    const compRes = await fetch(`${srv.baseUrl}/api/companies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ name: 'Pracownia Główna', letter: 'A', vatPayer: true }),
+    });
+    expect(compRes.status).toBe(201);
+    const { company } = await compRes.json();
+
+    // Utwórz 2 kontrahentów
+    const c1Res = await fetch(`${srv.baseUrl}/api/contractors`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Biuro Geodezyjne Alfa',
+        categoryIds: ['geodeta'],
+        email: 'alfa@geodeta.pl',
+      }),
+    });
+    expect(c1Res.status).toBe(201);
+    const { contractor: c1 } = await c1Res.json();
+
+    const c2Res = await fetch(`${srv.baseUrl}/api/contractors`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Biuro Geodezyjne Alfa-Duplikat',
+        categoryIds: ['geolog'],
+        phone: '+48 500 600 700',
+      }),
+    });
+    expect(c2Res.status).toBe(201);
+    const { contractor: c2 } = await c2Res.json();
+
+    // Próba usunięcia kategorii systemowej 'inne' lub używanej 'geodeta' -> 409
+    const delCatRes = await fetch(`${srv.baseUrl}/api/admin/variables`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        contractorCategories: [
+          { id: 'geolog', label: 'Geolog' },
+          { id: 'inne', label: 'Inne', isSystem: true },
+        ],
+      }),
+    });
+    expect(delCatRes.status).toBe(409);
+
+    // Projekt z kosztem dla c2 oraz wyceną kosztową dla c2
+    const projRes = await fetch(`${srv.baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Inwestycja Testowa',
+        companyId: company.id,
+        costs: [
+          {
+            id: 'cost-a',
+            title: 'Odwierty',
+            category: 'podwykonawca',
+            contractorId: c2.id,
+            orderStatus: 'ordered',
+            deliveryDueDate: '2026-07-01',
+            date: '2026-06-01',
+            amountNet: 2000,
+            amountGross: 2460,
+            vatRate: 23,
+            status: 'planned',
+          },
+        ],
+        quotations: [
+          {
+            id: 'q-a',
+            type: 'koszt',
+            title: 'Wycena badań',
+            status: 'sent',
+            quantity: 1,
+            unitPriceNet: 1800,
+            vatRate: 23,
+            contractorId: c2.id,
+            totalNet: 1800,
+            totalGross: 2214,
+          },
+        ],
+      }),
+    });
+    expect(projRes.status).toBe(201);
+    const { project } = await projRes.json();
+    expect(project.costs[0].contractorName).toBe('Biuro Geodezyjne Alfa-Duplikat');
+    expect(project.quotations[0].companyName).toBe('Biuro Geodezyjne Alfa-Duplikat');
+
+    // Przetarg ze składową przypisaną do c2
+    const tenderRes = await fetch(`${srv.baseUrl}/api/tenders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Przetarg z podwykonawcą',
+        contractingAuthority: 'Gmina Testowa',
+        resolutionDate: '2026-07-15',
+        status: 'announced',
+        bidders: [
+          {
+            id: 'b-our',
+            name: 'Nasza Firma',
+            isOurs: true,
+            companyId: company.id,
+            price: 10000,
+            components: [
+              {
+                id: 'comp-1',
+                name: 'Geologia',
+                amount: 10000,
+                kind: 'subcontract',
+                contractorId: c2.id,
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    expect(tenderRes.status).toBe(201);
+    const { tender } = await tenderRes.json();
+
+    // DELETE używanego kontrahenta -> 409
+    const delBusy = await fetch(`${srv.baseUrl}/api/contractors/${c2.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: adminCookie },
+    });
+    expect(delBusy.status).toBe(409);
+    const delBusyData = await delBusy.json();
+    expect(delBusyData.usage.totalCount).toBe(3);
+
+    // PATCH kontrahenta synchronizuje nazwę w projektach
+    const renameRes = await fetch(`${srv.baseUrl}/api/contractors/${c2.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ name: 'Biuro Alfa-Beta' }),
+    });
+    expect(renameRes.status).toBe(200);
+    const renameData = await renameRes.json();
+    expect(renameData.syncStats.costsUpdated).toBe(1);
+    expect(renameData.syncStats.quotationsUpdated).toBe(1);
+
+    // Scal c2 -> c1
+    const mergeRes = await fetch(`${srv.baseUrl}/api/contractors/merge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ sourceId: c2.id, targetId: c1.id }),
+    });
+    expect(mergeRes.status).toBe(200);
+    const mergeData = await mergeRes.json();
+    expect(mergeData.merged.costsMoved).toBe(1);
+    expect(mergeData.merged.quotationsMoved).toBe(1);
+    expect(mergeData.merged.tendersMoved).toBe(1);
+    expect(mergeData.target.categoryIds.sort()).toEqual(['geodeta', 'geolog']);
+    expect(mergeData.target.phone).toBe('+48 500 600 700');
+
+    // Sprawdź czy przetarg wskazuje teraz na c1
+    const checkTender = await fetch(`${srv.baseUrl}/api/tenders/${tender.id}`, {
+      headers: { Cookie: adminCookie },
+    });
+    const checkTenderData = await checkTender.json();
+    expect(checkTenderData.tender.bidders[0].components[0].contractorId).toBe(c1.id);
+
+    // PATCH zamówienia przez dedykowany endpoint (If-Match + auto deliveredAt)
+    const detailBefore = await fetch(`${srv.baseUrl}/api/contractors/${c1.id}`, {
+      headers: { Cookie: adminCookie },
+    });
+    expect(detailBefore.status).toBe(200);
+    const detailBeforeData = await detailBefore.json();
+    expect(detailBeforeData.orders).toHaveLength(1);
+    const rev = detailBeforeData.orders[0].projectRevision;
+
+    const stalePatch = await fetch(
+      `${srv.baseUrl}/api/contractors/orders/${project.id}/cost-a`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': '"999"',
+          Cookie: adminCookie,
+        },
+        body: JSON.stringify({ orderStatus: 'delivered' }),
+      }
+    );
+    expect(stalePatch.status).toBe(409);
+
+    const okOrderPatch = await fetch(
+      `${srv.baseUrl}/api/contractors/orders/${project.id}/cost-a`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': `"${rev}"`,
+          Cookie: adminCookie,
+        },
+        body: JSON.stringify({ orderStatus: 'delivered', remindersMuted: true }),
+      }
+    );
+    expect(okOrderPatch.status).toBe(200);
+    const okOrderData = await okOrderPatch.json();
+    expect(okOrderData.order.orderStatus).toBe('delivered');
+    expect(okOrderData.order.deliveredAt).toBe(getTodayIso());
+    expect(okOrderData.order.remindersMuted).toBe(true);
+  });
+
+  it('egzekwuje RBAC, maskowanie kwot przy braku finance.view oraz wysyła przypomnienia z ccOwner i bez kwot', async () => {
+    const sentMails: any[] = [];
+    vi.spyOn(nodemailer, 'createTransport').mockReturnValue({
+      sendMail: async (mail: any) => {
+        sentMails.push(mail);
+        return { messageId: 'mock-id' };
+      },
+    } as any);
+
+    const srv = await startTestServer();
+    servers.push(srv);
+    const { cookie: adminCookie, data: adminData } = await setupAdmin(srv.baseUrl, 'boss@pracownia.pl');
+
+    // Skonfiguruj SMTP i ccOwner=true
+    const smtpRes = await fetch(`${srv.baseUrl}/api/admin/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        currentPassword: ADMIN_PASS,
+        smtp: {
+          host: 'smtp.example.com',
+          port: 587,
+          encryption: 'starttls',
+          fromAddress: 'noreply@pracownia.pl',
+        },
+        contractorReminders: {
+          ccOwner: true,
+        },
+      }),
+    });
+    expect(smtpRes.status).toBe(200);
+
+    // Utwórz 2 firmy i 2 użytkowników:
+    // uTech ma contractors.view i contractors.edit przez companyIds (tylko Firma A) + projects.view, BEZ finance.view
+    const compARes = await fetch(`${srv.baseUrl}/api/companies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ name: 'Firma A', letter: 'A', vatPayer: true }),
+    });
+    expect(compARes.status).toBe(201);
+    const { company: compA } = await compARes.json();
+
+    const compBRes = await fetch(`${srv.baseUrl}/api/companies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ name: 'Firma B', letter: 'B', vatPayer: true }),
+    });
+    expect(compBRes.status).toBe(201);
+    const { company: compB } = await compBRes.json();
+
+    const uTech = await createAndLoginUser(
+      srv.baseUrl,
+      adminCookie,
+      'tech@pracownia.pl',
+      'viewer',
+      'Koordynator Tech'
+    );
+
+    // Nadaj uTech członkostwo w Firmie A + uprawnienia contractors.view/edit dla członków firm
+    const permRes = await fetch(`${srv.baseUrl}/api/admin/permissions`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        currentPassword: ADMIN_PASS,
+        companyMemberPermissions: ['projects.view', 'contractors.view', 'contractors.edit'],
+      }),
+    });
+    expect(permRes.status).toBe(200);
+
+    const assignRes = await fetch(`${srv.baseUrl}/api/admin/users/${uTech.id}/access`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        companyIds: [compA.id],
+      }),
+    });
+    expect(assignRes.status).toBe(200);
+
+    // Kontrahent A (powiązany z Firmą A) i Kontrahent B (powiązany z Firmą B)
+    const ctrARes = await fetch(`${srv.baseUrl}/api/contractors`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Podwykonawca Firmy A',
+        email: 'poda@example.com',
+        categoryIds: ['geodeta'],
+      }),
+    });
+    const { contractor: ctrA } = await ctrARes.json();
+
+    const ctrBRes = await fetch(`${srv.baseUrl}/api/contractors`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Podwykonawca Firmy B',
+        email: 'podb@example.com',
+        categoryIds: ['geolog'],
+        reminders: { enabled: false, daysBefore: [3, 1, 0], includeOverdue: true },
+      }),
+    });
+    const { contractor: ctrB } = await ctrBRes.json();
+
+    const uViewer = await createAndLoginUser(
+      srv.baseUrl,
+      adminCookie,
+      'plainviewer@pracownia.pl',
+      'viewer',
+      'Zwykły Viewer'
+    );
+
+    const dueTomorrow = addDaysIso(getTodayIso(), 1);
+    const pARes = await fetch(`${srv.baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Projekt Firmy A',
+        shortName: 'Inwestycja A',
+        companyId: compA.id,
+        ownerId: adminData.user.id,
+        memberIds: [adminData.user.id, uTech.id],
+        costs: [
+          {
+            id: 'cost-a-1',
+            title: 'Mapa sytuacyjna',
+            category: 'podwykonawca',
+            contractorId: ctrA.id,
+            orderStatus: 'in_progress',
+            deliveryDueDate: dueTomorrow,
+            date: getTodayIso(),
+            amountNet: 4500,
+            amountGross: 5535,
+            vatRate: 23,
+            status: 'planned',
+          },
+        ],
+      }),
+    });
+    expect(pARes.status).toBe(201);
+
+    const pBRes = await fetch(`${srv.baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Projekt Firmy B',
+        companyId: compB.id,
+        costs: [
+          {
+            id: 'cost-b-1',
+            title: 'Badania B',
+            category: 'podwykonawca',
+            contractorId: ctrB.id,
+            orderStatus: 'ordered',
+            deliveryDueDate: dueTomorrow,
+            date: getTodayIso(),
+            amountNet: 3000,
+            amountGross: 3690,
+            status: 'planned',
+          },
+        ],
+      }),
+    });
+    expect(pBRes.status).toBe(201);
+
+    // uTech widzi tylko Kontrahenta A (Firma B -> 403), bez kwot (null)
+    const techListRes = await fetch(`${srv.baseUrl}/api/contractors`, {
+      headers: { Cookie: uTech.cookie },
+    });
+    expect(techListRes.status).toBe(200);
+    const techList = await techListRes.json();
+    expect(techList.contractors.map((c: any) => c.id)).toEqual([ctrA.id]);
+    expect(techList.contractors[0].ordersCount).toBe(1);
+    expect(techList.contractors[0].totalNet).toBeNull();
+    expect(techList.contractors[0].totalGross).toBeNull();
+
+    const techForbiddenB = await fetch(`${srv.baseUrl}/api/contractors/${ctrB.id}`, {
+      headers: { Cookie: uTech.cookie },
+    });
+    expect(techForbiddenB.status).toBe(403);
+
+    const techDetailA = await fetch(`${srv.baseUrl}/api/contractors/${ctrA.id}`, {
+      headers: { Cookie: uTech.cookie },
+    });
+    expect(techDetailA.status).toBe(200);
+    const techDetailAData = await techDetailA.json();
+    expect(techDetailAData.summary.hasFinancialAccess).toBe(false);
+    expect(techDetailAData.summary.totalNet).toBeNull();
+    expect(techDetailAData.orders[0].amountNet).toBeUndefined();
+    expect(techDetailAData.orders[0].amountGross).toBeUndefined();
+
+    // uTech może zaktualizować status zamówienia bez finance.edit (bo ma contractors.edit w Firmie A)
+    const projAId = techDetailAData.orders[0].projectId;
+    const techOrderPatch = await fetch(
+      `${srv.baseUrl}/api/contractors/orders/${projAId}/cost-a-1`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: uTech.cookie },
+        body: JSON.stringify({ orderStatus: 'ordered' }),
+      }
+    );
+    expect(techOrderPatch.status).toBe(200);
+
+    // Zwykły viewer bez contractors.edit nie ma dostępu do przypomnień -> 403
+    const viewerForbidden = await fetch(`${srv.baseUrl}/api/contractor-reminders/run-now`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: uViewer.cookie },
+      body: JSON.stringify({ force: false }),
+    });
+    expect(viewerForbidden.status).toBe(403);
+
+    // Ręczne uruchomienie przypomnień (uTech ma contractors.edit, więc może!)
+    const runRes = await fetch(`${srv.baseUrl}/api/contractor-reminders/run-now`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: uTech.cookie },
+      body: JSON.stringify({ force: false }),
+    });
+    expect(runRes.status).toBe(200);
+    const runData = await runRes.json();
+    expect(runData.sentCount).toBe(1);
+  });
+
+  it('wysyła maile przypomnień z ccOwner=true i replyTo oraz wykonuje deduplikację', async () => {
+    const sentMails: any[] = [];
+    vi.spyOn(nodemailer, 'createTransport').mockReturnValue({
+      sendMail: async (mail: any) => {
+        sentMails.push(mail);
+        return { messageId: 'mock-id' };
+      },
+    } as any);
+
+    const srv = await startTestServer();
+    servers.push(srv);
+    const { cookie: adminCookie, data: adminData } = await setupAdmin(srv.baseUrl, 'owner@pracownia.pl');
+
+    await fetch(`${srv.baseUrl}/api/admin/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        currentPassword: ADMIN_PASS,
+        smtp: {
+          host: 'smtp.example.com',
+          port: 587,
+          encryption: 'starttls',
+          fromAddress: 'noreply@pracownia.pl',
+        },
+        contractorReminders: {
+          ccOwner: true,
+        },
+      }),
+    });
+
+    const compRes = await fetch(`${srv.baseUrl}/api/companies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ name: 'Pracownia', letter: 'P', vatPayer: true }),
+    });
+    expect(compRes.status).toBe(201);
+    const { company } = await compRes.json();
+
+    const ctrRes = await fetch(`${srv.baseUrl}/api/contractors`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Geolog Sp. z o.o.',
+        email: 'geolog@example.com',
+        categoryIds: ['geolog'],
+      }),
+    });
+    const { contractor } = await ctrRes.json();
+
+    await fetch(`${srv.baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Budowa Szkoły',
+        shortName: 'Szkoła',
+        companyId: company.id,
+        ownerId: adminData.user.id,
+        costs: [
+          {
+            id: 'cost-rem-1',
+            title: 'Dokumentacja geologiczna',
+            category: 'podwykonawca',
+            contractorId: contractor.id,
+            orderStatus: 'ordered',
+            deliveryDueDate: getTodayIso(), // termin dziś (0)
+            date: getTodayIso(),
+            amountNet: 8888,
+            amountGross: 10932.24,
+            status: 'planned',
+          },
+        ],
+      }),
+    });
+
+    const firstRun = await fetch(`${srv.baseUrl}/api/admin/contractor-reminders/run-now`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ force: false }),
+    });
+    expect(firstRun.status).toBe(200);
+    const firstJson = await firstRun.json();
+    expect(firstJson.sentCount).toBe(1);
+    expect(sentMails).toHaveLength(1);
+    expect(sentMails[0].to).toBe('geolog@example.com');
+    expect(sentMails[0].cc).toBe('owner@pracownia.pl');
+    expect(sentMails[0].replyTo).toBe('owner@pracownia.pl');
+    expect(sentMails[0].text).not.toContain('8888');
+    expect(sentMails[0].text).not.toContain('10932');
+
+    // Drugi przebieg tego samego dnia -> pominięty przez deduplikację
+    const secondRun = await fetch(`${srv.baseUrl}/api/contractor-reminders/run-now`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ force: false }),
+    });
+    expect(secondRun.status).toBe(200);
+    const secondJson = await secondRun.json();
+    expect(secondJson.sentCount).toBe(0);
+    expect(sentMails).toHaveLength(1);
+
+    // Status endpoint
+    const statusRes = await fetch(`${srv.baseUrl}/api/contractor-reminders/status`, {
+      headers: { Cookie: adminCookie },
+    });
+    expect(statusRes.status).toBe(200);
+    const statusJson = await statusRes.json();
+    expect(statusJson.ccOwner).toBe(true);
+    expect(statusJson.smtpConfigured).toBe(true);
+  });
+});

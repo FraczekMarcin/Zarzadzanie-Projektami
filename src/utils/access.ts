@@ -10,6 +10,7 @@ import {
   sanitizePermissionArray,
 } from './permissions.js';
 import { filterClientsForUser } from './clients.js';
+import { filterContractorsForUser } from './contractors.js';
 
 /**
  * Lista pól projektu o charakterze finansowym oraz danych klienta / zamawiającego,
@@ -322,6 +323,7 @@ export function filterStateForUser(
     reminderState: _reminderState,
     weeklySummaryState: _weeklySummaryState,
     tenderReminderState: _tenderReminderState,
+    contractorReminderState: _contractorReminderState,
     trustedDevices: _trustedDevices,
     ...safeState
   } = state;
@@ -331,6 +333,7 @@ export function filterStateForUser(
       variables: _variables,
       companies: _companies,
       clients: _clients,
+      contractors: _contractors,
       projectNumbering: _projectNumbering,
       ...unauthSafeState
     } = safeState;
@@ -339,6 +342,7 @@ export function filterStateForUser(
       projects: [],
       companies: [],
       clients: [],
+      contractors: [],
       tasks: [],
       comments: [],
       activityLogs: [],
@@ -362,6 +366,12 @@ export function filterStateForUser(
   }
 
   const filteredClients = filterClientsForUser(safeState.clients, user, permContext);
+  const filteredContractors = filterContractorsForUser(
+    safeState.contractors,
+    user,
+    state,
+    permContext
+  );
 
   const allProjects = Array.isArray(safeState.projects) ? safeState.projects : [];
   const allTasks = Array.isArray(safeState.tasks) ? safeState.tasks : [];
@@ -373,6 +383,7 @@ export function filterStateForUser(
       ...safeState,
       ...(filteredVariables !== undefined ? { variables: filteredVariables } : {}),
       clients: filteredClients,
+      contractors: filteredContractors,
       companies: filterCompaniesForUser(safeState.companies, user, allProjects, permContext),
       projects: allProjects.map((p: any) => filterProjectForUser(p, user, permContext)),
     };
@@ -416,6 +427,7 @@ export function filterStateForUser(
     ...safeState,
     ...(filteredVariables !== undefined ? { variables: filteredVariables } : {}),
     clients: filteredClients,
+    contractors: filteredContractors,
     companies: filterCompaniesForUser(safeState.companies, user, allProjects, permContext),
     projects: accessibleProjects,
     tasks: filteredTasks,

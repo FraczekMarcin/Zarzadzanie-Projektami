@@ -284,6 +284,7 @@ export function registerTenderRoutes(
         mode: 'create',
         companies: appState.companies || [],
         clients: clientsList,
+        contractors: appState.contractors || [],
         projectTypes: appState.variables?.projectTypes,
         callerId: caller.id,
       });
@@ -416,6 +417,7 @@ export function registerTenderRoutes(
         existingTender: existing,
         companies: appState.companies || [],
         clients: clientsList,
+        contractors: appState.contractors || [],
         projectTypes: appState.variables?.projectTypes,
         callerId: caller.id,
       });

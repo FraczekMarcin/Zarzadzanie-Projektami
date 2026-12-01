@@ -21,6 +21,7 @@ import {
   subtractMoney,
   toGrosze,
 } from './money.js';
+import { sumProjectCostItems } from './contractors.js';
 import { isProjectStatusClosed } from './projectMeta.js';
 import { getTodayIso } from './today.js';
 export {
@@ -206,8 +207,9 @@ export function computeProjectFinance(
   const nominalTotalRevenueGross = addMoney(nominalBaseProjectValueGross, nominalTotalQuotationGross);
   const totalRevenueGross = isVatExempt ? totalRevenueNet : nominalTotalRevenueGross;
 
-  const nominalDirectCostsNet = addMoney(...costs.map((c) => c.amountNet || 0));
-  const nominalDirectCostsGross = addMoney(...costs.map((c) => c.amountGross || 0));
+  const directCostSums = sumProjectCostItems(costs);
+  const nominalDirectCostsNet = directCostSums.totalNet;
+  const nominalDirectCostsGross = directCostSums.totalGross;
 
   const nominalQuoteCostsNet = addMoney(...costQuotesUnlinked.map((q) => q.totalNet || 0));
   const nominalQuoteCostsGross = addMoney(...costQuotesUnlinked.map((q) => q.totalGross || 0));

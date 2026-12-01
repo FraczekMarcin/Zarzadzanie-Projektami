@@ -18,6 +18,7 @@ import { resolveTypeAndSubtypeBySubtypeId } from './projectMeta.js';
 import type {
   Client,
   Company,
+  Contractor,
   PermissionConfig,
   ProjectNumberingSettings,
   ProjectTemplate,
@@ -30,6 +31,7 @@ export interface AppState {
   tasks: any[];
   projects: any[];
   clients?: Client[];
+  contractors?: Contractor[];
   tenders?: Tender[];
   projectTemplates?: ProjectTemplate[];
   companies?: Company[];
@@ -42,6 +44,7 @@ export interface AppState {
   reminderState?: any;
   weeklySummaryState?: any;
   tenderReminderState?: any;
+  contractorReminderState?: any;
   trustedDevices?: TrustedDeviceRecord[];
   variables?: ServerVariablesState;
   updatedAt?: string;
@@ -62,6 +65,7 @@ export function normalizeStateStructure(raw?: any): AppState {
         tasks: [],
         projects: [],
         clients: [],
+        contractors: [],
         tenders: [],
         projectTemplates: [],
         companies: [],
@@ -79,6 +83,7 @@ export function normalizeStateStructure(raw?: any): AppState {
   if (!Array.isArray(state.tasks)) state.tasks = [];
   if (!Array.isArray(state.projects)) state.projects = [];
   if (!Array.isArray(state.clients)) state.clients = [];
+  if (!Array.isArray(state.contractors)) state.contractors = [];
   if (!Array.isArray(state.tenders)) state.tenders = [];
   if (!Array.isArray(state.projectTemplates)) state.projectTemplates = [];
   if (!Array.isArray(state.companies)) state.companies = [];

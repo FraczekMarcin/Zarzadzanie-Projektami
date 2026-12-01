@@ -3,6 +3,8 @@ import type { SettingsService } from './settings.js';
 
 export interface SendMailInput {
   to: string | string[];
+  cc?: string | string[];
+  replyTo?: string;
   subject: string;
   text: string;
   html?: string;
@@ -109,9 +111,15 @@ export function createMailer(settingsService: SettingsService): MailerService {
     const transporter = nodemailer.createTransport(transportOptions);
     const recipients = Array.isArray(mail.to) ? mail.to.join(', ') : mail.to;
 
+    const ccRecipients = Array.isArray(mail.cc)
+      ? mail.cc.filter(Boolean).join(', ')
+      : mail.cc;
+
     await transporter.sendMail({
       from: smtp.from,
       to: recipients,
+      ...(ccRecipients ? { cc: ccRecipients } : {}),
+      ...(mail.replyTo ? { replyTo: mail.replyTo } : {}),
       subject: mail.subject,
       text: mail.text,
       html: mail.html,
