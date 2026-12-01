@@ -2,6 +2,7 @@ export interface DeepLinkTarget {
   type: 'task' | 'project' | 'view';
   id: string;
   tenderId?: string;
+  contractorId?: string;
 }
 
 export interface StoredPendingDeepLink extends DeepLinkTarget {
@@ -74,6 +75,15 @@ export function parseDeepLink(search: string | null | undefined): DeepLinkTarget
       }
       return { type: 'view', id: 'tenders' };
     }
+    if (rawView === 'contractors') {
+      if (params.has('contractor')) {
+        const allContractors = params.getAll('contractor');
+        if (allContractors.length === 1 && isValidDeepLinkId(allContractors[0])) {
+          return { type: 'view', id: 'contractors', contractorId: allContractors[0] };
+        }
+      }
+      return { type: 'view', id: 'contractors' };
+    }
   }
 
   return null;
@@ -91,6 +101,12 @@ export function savePendingDeepLink(
       id: target.id,
       ...(target.type === 'view' && target.id === 'tenders' && target.tenderId && isValidDeepLinkId(target.tenderId)
         ? { tenderId: target.tenderId }
+        : {}),
+      ...(target.type === 'view' &&
+      target.id === 'contractors' &&
+      target.contractorId &&
+      isValidDeepLinkId(target.contractorId)
+        ? { contractorId: target.contractorId }
         : {}),
       storedAt: nowMs,
     };
@@ -117,7 +133,10 @@ export function readPendingDeepLink(
       typeof parsed !== 'object' ||
       (parsed.type !== 'task' && parsed.type !== 'project' && parsed.type !== 'view') ||
       !isValidDeepLinkId(parsed.id) ||
-      (parsed.type === 'view' && parsed.id !== 'economy' && parsed.id !== 'tenders') ||
+      (parsed.type === 'view' &&
+        parsed.id !== 'economy' &&
+        parsed.id !== 'tenders' &&
+        parsed.id !== 'contractors') ||
       typeof parsed.storedAt !== 'number' ||
       !Number.isFinite(parsed.storedAt)
     ) {
@@ -139,6 +158,12 @@ export function readPendingDeepLink(
       typeof parsed.tenderId === 'string' &&
       isValidDeepLinkId(parsed.tenderId)
         ? { tenderId: parsed.tenderId }
+        : {}),
+      ...(parsed.type === 'view' &&
+      parsed.id === 'contractors' &&
+      typeof parsed.contractorId === 'string' &&
+      isValidDeepLinkId(parsed.contractorId)
+        ? { contractorId: parsed.contractorId }
         : {}),
     };
   } catch {
@@ -164,10 +189,11 @@ export function buildUrlWithoutDeepLinkParams(currentHref: string): string {
     url.searchParams.delete('task');
     url.searchParams.delete('project');
     const viewParam = url.searchParams.get('view');
-    if (viewParam === 'economy' || viewParam === 'tenders') {
+    if (viewParam === 'economy' || viewParam === 'tenders' || viewParam === 'contractors') {
       url.searchParams.delete('view');
     }
     url.searchParams.delete('tender');
+    url.searchParams.delete('contractor');
     const search = url.searchParams.toString();
     return `${url.pathname}${search ? `?${search}` : ''}${url.hash}`;
   } catch {

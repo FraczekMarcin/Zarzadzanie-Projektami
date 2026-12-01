@@ -3,7 +3,9 @@ import express from 'express';
 import type { Contractor } from '../../types/index.js';
 import { hasForbiddenKeys } from '../../utils/access.js';
 import {
+  CONTRACTOR_LIMITS,
   buildContractorDetailWithOrders,
+  buildContractorOrdersFeed,
   buildContractorSummaryList,
   canEditContractor,
   canEditContractorsModule,
@@ -11,22 +13,30 @@ import {
   canViewContractorsModule,
   findContractorUsage,
   mergeContractorsInState,
+  parseContractorsCsv,
   syncContractorCopiesInState,
   validateContractorOrderPatch,
   validateContractorPayload,
 } from '../../utils/contractors.js';
 import { can } from '../../utils/permissions.js';
+import type { ContractorReminderService } from '../contractorReminders.js';
 import { logger } from '../logger.js';
 import { getClientIp } from '../security.js';
 import { SessionStore } from '../sessions.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
 import { buildFinanceAuditDetails } from './projects.js';
 
+const MAX_CSV_IMPORT_LENGTH = 2 * 1024 * 1024;
+
 export function registerContractorRoutes(
   app: express.Express,
-  deps: { stateStore: StateStore; sessionStore: SessionStore }
+  deps: {
+    stateStore: StateStore;
+    sessionStore: SessionStore;
+    contractorReminderService?: ContractorReminderService;
+  }
 ): void {
-  const { stateStore, sessionStore } = deps;
+  const { stateStore, sessionStore, contractorReminderService } = deps;
   const { requireAuth } = sessionStore;
   const { securityLogger } = stateStore;
 
@@ -61,6 +71,146 @@ export function registerContractorRoutes(
     } catch (err: any) {
       logger.error('[Contractors] Błąd pobierania listy kontrahentów:', err?.message || err);
       return res.status(500).json({ error: 'Nie udało się pobrać listy kontrahentów.' });
+    }
+  });
+
+  // GET /api/contractors/orders (przed /:id)
+  app.get('/api/contractors/orders', requireAuth, (req, res) => {
+    try {
+      const caller = (req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+
+      if (!canViewContractorsModule(caller, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do przeglądania zamówień kontrahentów.',
+        });
+      }
+
+      const feed = buildContractorOrdersFeed(appState, caller, permConfig);
+      return res.json(feed);
+    } catch (err: any) {
+      logger.error('[Contractors] Błąd pobierania listy zamówień kontrahentów:', err?.message || err);
+      return res.status(500).json({ error: 'Nie udało się pobrać zamówień kontrahentów.' });
+    }
+  });
+
+  // POST /api/contractors/import (przed /:id)
+  app.post('/api/contractors/import', requireAuth, async (req, res) => {
+    try {
+      const caller = (req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+
+      if (!canEditContractorsModule(caller, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do importu kontrahentów.',
+        });
+      }
+      if (hasForbiddenKeys(req.body)) {
+        return res
+          .status(400)
+          .json({ error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).' });
+      }
+
+      const csvText = typeof req.body?.csvText === 'string' ? req.body.csvText : '';
+      const dryRun = Boolean(req.body?.dryRun);
+      if (!csvText.trim()) {
+        return res.status(400).json({ error: 'Przekaż zawartość pliku CSV do zaimportowania.' });
+      }
+      if (csvText.length > MAX_CSV_IMPORT_LENGTH) {
+        return res.status(400).json({ error: 'Plik CSV jest zbyt duży (maks. 2 MB).' });
+      }
+
+      const existingContractors: Contractor[] = Array.isArray(appState.contractors)
+        ? appState.contractors
+        : [];
+      const parsed = parseContractorsCsv(
+        csvText,
+        existingContractors,
+        appState.variables?.contractorCategories
+      );
+
+      if (dryRun) {
+        return res.json({
+          success: true,
+          dryRun: true,
+          delimiter: parsed.delimiter,
+          totalRows: parsed.rows.length,
+          validCount: parsed.validPayloads.length,
+          errorCount: parsed.errors.length,
+          rows: parsed.rows,
+          errors: parsed.errors,
+        });
+      }
+
+      if (existingContractors.length + parsed.validPayloads.length > CONTRACTOR_LIMITS.maxContractors) {
+        return res.status(400).json({
+          error: `Import przekracza maksymalny limit ${CONTRACTOR_LIMITS.maxContractors} kontrahentów w bazie.`,
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const created: Contractor[] = parsed.validPayloads.map((payload) => ({
+        id: `ctr-${crypto.randomUUID().slice(0, 12)}`,
+        name: payload.name,
+        categoryIds: payload.categoryIds,
+        ...(payload.nip ? { nip: payload.nip } : {}),
+        ...(payload.address ? { address: payload.address } : {}),
+        ...(payload.contactPerson ? { contactPerson: payload.contactPerson } : {}),
+        ...(payload.email ? { email: payload.email } : {}),
+        ...(payload.phone ? { phone: payload.phone } : {}),
+        ...(payload.notes ? { notes: payload.notes } : {}),
+        isActive: true,
+        reminders: { enabled: true, daysBefore: [3, 1, 0], includeOverdue: true },
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }));
+
+      let newRev = appState.revision || 0;
+      if (created.length > 0) {
+        const prevContractors = [...existingContractors];
+        const prevRev = appState.revision || 0;
+        try {
+          existingContractors.push(...created);
+          appState.contractors = existingContractors;
+          newRev = stateStore.bumpStateRevision();
+          await stateStore.saveStateAtomicAsync();
+        } catch (saveErr) {
+          appState.contractors = prevContractors;
+          appState.revision = prevRev;
+          throw saveErr;
+        }
+
+        await securityLogger
+          .record('contractor_created', {
+            userId: caller.id,
+            ip: getClientIp(req),
+            userAgent: (req.headers['user-agent'] || '').slice(0, 100),
+            details: {
+              source: 'csv_import',
+              importedCount: created.length,
+              errorCount: parsed.errors.length,
+            },
+          })
+          .catch(() => {});
+      }
+
+      return res.status(created.length > 0 ? 201 : 200).json({
+        success: true,
+        dryRun: false,
+        importedCount: created.length,
+        errorCount: parsed.errors.length,
+        errors: parsed.errors,
+        contractors: created,
+        revision: newRev,
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Contractors] Błąd importu CSV kontrahentów:', err?.message || err);
+      return res.status(500).json({ error: err?.message || 'Nie udało się zaimportować kontrahentów.' });
     }
   });
 
@@ -365,6 +515,96 @@ export function registerContractorRoutes(
     } catch (err: any) {
       logger.error('[Contractors] Błąd pobierania szczegółów kontrahenta:', err?.message || err);
       return res.status(500).json({ error: 'Nie udało się pobrać szczegółów kontrahenta.' });
+    }
+  });
+
+  // GET /api/contractors/:id/reminder-preview
+  app.get('/api/contractors/:id/reminder-preview', requireAuth, (req, res) => {
+    try {
+      const caller = (req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+
+      if (!canViewContractorsModule(caller, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do podglądu przypomnień kontrahenta.',
+        });
+      }
+      const contractors: Contractor[] = Array.isArray(appState.contractors)
+        ? appState.contractors
+        : [];
+      const contractor = contractors.find((c) => c && c.id === req.params.id);
+      if (!contractor) {
+        return res
+          .status(404)
+          .json({ error: `Kontrahent o ID "${req.params.id}" nie został znaleziony.` });
+      }
+      if (!canViewContractor(caller, appState, contractor.id, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do podglądu tego kontrahenta.',
+        });
+      }
+      if (!contractorReminderService) {
+        return res.status(503).json({ error: 'Serwis przypomnień do kontrahentów jest niedostępny.' });
+      }
+
+      const previewRes = contractorReminderService.previewManualReminder(contractor.id);
+      if (!previewRes.ok) {
+        return res.status(previewRes.status).json({ error: previewRes.error });
+      }
+      return res.json({ success: true, preview: previewRes.preview });
+    } catch (err: any) {
+      logger.error('[Contractors] Błąd podglądu przypomnienia:', err?.message || err);
+      return res.status(500).json({ error: 'Nie udało się przygotować podglądu przypomnienia.' });
+    }
+  });
+
+  // POST /api/contractors/:id/remind-now
+  app.post('/api/contractors/:id/remind-now', requireAuth, async (req, res) => {
+    try {
+      const caller = (req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+
+      if (!canEditContractorsModule(caller, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do wysyłania przypomnień kontrahentom.',
+        });
+      }
+      const contractors: Contractor[] = Array.isArray(appState.contractors)
+        ? appState.contractors
+        : [];
+      const contractor = contractors.find((c) => c && c.id === req.params.id);
+      if (!contractor) {
+        return res
+          .status(404)
+          .json({ error: `Kontrahent o ID "${req.params.id}" nie został znaleziony.` });
+      }
+      if (!canEditContractor(caller, appState, contractor.id, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do wysyłki przypomnienia dla tego kontrahenta.',
+        });
+      }
+      if (!contractorReminderService) {
+        return res.status(503).json({ error: 'Serwis przypomnień do kontrahentów jest niedostępny.' });
+      }
+
+      const sendRes = await contractorReminderService.sendManualReminder(contractor.id, caller.id);
+      if (!sendRes.ok) {
+        return res.status(sendRes.status).json({ error: sendRes.error });
+      }
+      const detail = buildContractorDetailWithOrders(appState, contractor, caller, permConfig);
+      return res.json({
+        success: true,
+        ...sendRes.result,
+        sentReminders: detail.sentReminders,
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Contractors] Błąd wysyłki ręcznego przypomnienia:', err?.message || err);
+      return res.status(500).json({ error: err?.message || 'Nie udało się wysłać przypomnienia.' });
     }
   });
 

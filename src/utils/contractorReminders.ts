@@ -284,6 +284,168 @@ export function buildContractorReminderDigests(params: {
   return digests;
 }
 
+export type ManualContractorReminderDigestResult =
+  | {
+      ok: true;
+      digest: ContractorReminderDigest;
+      subject: string;
+      text: string;
+      html: string;
+      cc: string[];
+      replyTo?: string;
+    }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+    };
+
+export function buildManualContractorReminderDigest(params: {
+  contractor: Contractor;
+  projects: Project[];
+  users: User[];
+  now: Date | number;
+  settings: Pick<ContractorReminderSettings, 'timezone' | 'appBaseUrl' | 'ccOwner'>;
+}): ManualContractorReminderDigestResult {
+  const { contractor, projects, users, now, settings } = params;
+  const cleanEmail = typeof contractor.email === 'string' ? contractor.email.trim() : '';
+  if (!cleanEmail || !isValidEmail(cleanEmail)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Kontrahent nie ma ustawionego prawidłowego adresu e-mail.',
+    };
+  }
+
+  const safeTz = isValidIanaTimezone(settings.timezone) ? settings.timezone.trim() : 'Europe/Warsaw';
+  const todayStr = localDateString(now, safeTz);
+  const todayUtcMs = parseDateOnlyUtcMs(todayStr);
+  if (todayUtcMs === null) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Nie udało się określić bieżącej daty w strefie czasowej systemu.',
+    };
+  }
+
+  const usersById = new Map<string, User>();
+  for (const u of Array.isArray(users) ? users : []) {
+    if (u && u.id) usersById.set(u.id, u);
+  }
+
+  const activeProjects = (Array.isArray(projects) ? projects : []).filter(
+    (p) => p && !p.isArchived
+  );
+
+  const items: ContractorReminderDigestItem[] = [];
+  const ownerEmailsSet = new Set<string>();
+  const studioContactsMap = new Map<string, { name: string; email?: string }>();
+
+  for (const proj of activeProjects) {
+    const costs = Array.isArray(proj.costs) ? proj.costs : [];
+    if (costs.length === 0) continue;
+
+    const owner = proj.ownerId ? usersById.get(proj.ownerId) : undefined;
+    const ownerName = owner?.name?.trim() || undefined;
+    const rawOwnerEmail = typeof owner?.email === 'string' ? owner.email.trim() : '';
+    const ownerEmail = rawOwnerEmail && isValidEmail(rawOwnerEmail) ? rawOwnerEmail : undefined;
+
+    for (const cost of costs) {
+      if (!cost || !cost.id) continue;
+      if (cost.contractorId !== contractor.id) continue;
+      if (cost.orderStatus === 'delivered' || cost.orderStatus === 'accepted') continue;
+      if (cost.remindersMuted === true) continue;
+      if (!isValidIsoCalendarDate(cost.deliveryDueDate)) continue;
+
+      const dueMs = parseDateOnlyUtcMs(cost.deliveryDueDate);
+      if (dueMs === null) continue;
+
+      const diffDays = Math.round((dueMs - todayUtcMs) / MS_PER_DAY);
+      const kind: 'upcoming' | 'overdue' = diffDays < 0 ? 'overdue' : 'upcoming';
+      const recordKey = `manual::${contractor.id}::${proj.id}::${cost.id}::${todayStr}::${cleanEmail.toLowerCase()}`;
+
+      if (ownerEmail) {
+        ownerEmailsSet.add(ownerEmail);
+      }
+      if (ownerName || ownerEmail) {
+        const contactKey = `${ownerName || ''}::${ownerEmail || ''}`;
+        if (!studioContactsMap.has(contactKey)) {
+          studioContactsMap.set(contactKey, {
+            name: ownerName || ownerEmail || 'Pracownia projektowa',
+            ...(ownerEmail ? { email: ownerEmail } : {}),
+          });
+        }
+      }
+
+      items.push({
+        recordKey,
+        projectId: proj.id,
+        projectKey: proj.key || '',
+        projectName: getProjectDisplayName(proj) || proj.name || '',
+        ...(proj.shortName ? { projectShortName: proj.shortName } : {}),
+        costId: cost.id,
+        orderTitle: cost.title || '(Bez tytułu)',
+        deliveryDueDate: cost.deliveryDueDate.trim(),
+        kind,
+        daysOffset: diffDays,
+        ...(cost.orderStatus ? { orderStatus: cost.orderStatus } : {}),
+        ...(ownerName ? { ownerName } : {}),
+        ...(ownerEmail ? { ownerEmail } : {}),
+      });
+    }
+  }
+
+  if (items.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        'Brak otwartych, niewyciszonych zamówień z ustawionym terminem wykonania dla tego kontrahenta.',
+    };
+  }
+
+  items.sort((a, b) => {
+    if (a.daysOffset !== b.daysOffset) return a.daysOffset - b.daysOffset;
+    if (a.deliveryDueDate !== b.deliveryDueDate) {
+      return a.deliveryDueDate.localeCompare(b.deliveryDueDate);
+    }
+    const pCmp = a.projectKey.localeCompare(b.projectKey, 'pl', { sensitivity: 'base' });
+    if (pCmp !== 0) return pCmp;
+    return a.orderTitle.localeCompare(b.orderTitle, 'pl', { sensitivity: 'base' });
+  });
+
+  const digest: ContractorReminderDigest = {
+    contractor: {
+      id: contractor.id,
+      name: contractor.name,
+      email: cleanEmail,
+      ...(contractor.contactPerson ? { contactPerson: contractor.contactPerson } : {}),
+    },
+    date: todayStr,
+    timezone: safeTz,
+    items,
+    ownerEmails: Array.from(ownerEmailsSet),
+    studioContacts: Array.from(studioContactsMap.values()),
+  };
+
+  const rendered = renderContractorReminderEmail(digest, settings.appBaseUrl);
+  const recipientLower = cleanEmail.toLowerCase();
+  const cc = settings.ccOwner
+    ? digest.ownerEmails.filter((e) => e.toLowerCase() !== recipientLower)
+    : [];
+  const replyTo = digest.ownerEmails.length > 0 ? digest.ownerEmails[0] : undefined;
+
+  return {
+    ok: true,
+    digest,
+    subject: rendered.subject,
+    text: rendered.text,
+    html: rendered.html,
+    cc,
+    ...(replyTo ? { replyTo } : {}),
+  };
+}
+
 /**
  * Renderuje wiadomość e-mail z przypomnieniem o terminach zleceń dla kontrahenta.
  * KRYTYCZNE: W treści i tytule NIGDY nie umieszczamy żadnych kwot, cen, stawek VAT ani wartości umów.

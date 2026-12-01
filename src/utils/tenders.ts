@@ -4,6 +4,7 @@ import type {
   Client,
   Company,
   Contractor,
+  CostItem,
   Project,
   ProjectMilestone,
   ProjectNumberingScope,
@@ -525,13 +526,15 @@ function validateComponentsArray(
       return compNotesRes;
     }
 
+    const effectiveContractorId = kind === 'subcontract' ? contractorId : undefined;
+
     normalized.push({
       id: compId,
       name: compName,
       amount,
       ...(subtypeId ? { subtypeId } : {}),
       kind,
-      ...(contractorId ? { contractorId } : {}),
+      ...(effectiveContractorId ? { contractorId: effectiveContractorId } : {}),
       ...(compNotesRes.value ? { notes: compNotesRes.value } : {}),
     });
   }
@@ -1640,6 +1643,7 @@ export interface BuildProjectFromTenderOptions {
   trashedProjects?: TrashEntry[];
   companies?: Company[];
   clients?: Client[];
+  contractors?: Contractor[];
   projectNumberingScope?: ProjectNumberingScope;
   defaultCompanyId?: string;
   vatRates?: VatRateOption[];
@@ -1947,8 +1951,54 @@ export function buildProjectFromTender(
       ? opts.clients.find((c) => c && c.id === tender.clientId)
       : undefined;
 
+  const contractorsById = new Map<string, Contractor>();
+  for (const ctr of Array.isArray(opts.contractors) ? opts.contractors : []) {
+    if (ctr && ctr.id) contractorsById.set(ctr.id, ctr);
+  }
+
+  const subcontractCosts: CostItem[] =
+    Array.isArray(winner.components) && winner.components.length > 0
+      ? winner.components
+          .filter((c) => c && c.kind === 'subcontract')
+          .map((c) => {
+            const { typeId, subtypeId } = resolveTypeAndSubtypeBySubtypeId(
+              c.subtypeId,
+              configuredTypes
+            );
+            const matchedContractor = c.contractorId
+              ? contractorsById.get(c.contractorId)
+              : undefined;
+            const costId = `cost-${idFactory().slice(0, 12)}`;
+            return {
+              id: costId,
+              projectId: '',
+              title: c.name,
+              category: 'podwykonawca',
+              amountNet: 0,
+              amountGross: 0,
+              vatRate: effectiveVatRate,
+              ...(matchedContractor
+                ? { contractorId: matchedContractor.id, contractorName: matchedContractor.name }
+                : c.contractorId
+                  ? { contractorId: c.contractorId }
+                  : {}),
+              orderStatus: 'planned',
+              date: startDate,
+              status: 'planned',
+              ...(typeId ? { typeId } : {}),
+              ...(subtypeId ? { subtypeId } : {}),
+              ...(c.notes ? { notes: c.notes } : {}),
+            } satisfies CostItem;
+          })
+      : [];
+
+  const projectId = idFactory();
+  for (const sc of subcontractCosts) {
+    sc.projectId = projectId;
+  }
+
   const project: Project = {
-    id: idFactory(),
+    id: projectId,
     key,
     ...(selectedCompany ? { companyId: selectedCompany.id } : {}),
     name: tender.name,
@@ -1975,6 +2025,7 @@ export function buildProjectFromTender(
     ...(copiedMilestones && copiedMilestones.length > 0
       ? { milestones: copiedMilestones, valueFromMilestones: true }
       : {}),
+    ...(subcontractCosts.length > 0 ? { costs: subcontractCosts } : {}),
     revision: 1,
   };
 

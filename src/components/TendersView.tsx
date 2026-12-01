@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import type { Client, Company, Project, ProjectTemplate, Task, User } from '../types';
+import type { Client, Company, Contractor, Project, ProjectTemplate, Task, User } from '../types';
 import type { NotificationToast } from '../hooks/useAuthSession';
 import { getProjectDisplayName } from '../utils/projectMeta';
 import { ProjectNameLabel } from './ProjectNameLabel';
@@ -72,6 +72,8 @@ interface TendersViewProps {
   companies: Company[];
   clients: Client[];
   onClientCreated?: (client: Client) => void;
+  contractors?: Contractor[];
+  onContractorCreated?: (contractor: Contractor) => void;
   projects: Project[];
   currentUser: User;
   onProjectCreated: (params: {
@@ -105,6 +107,8 @@ export const TendersView: React.FC<TendersViewProps> = ({
   companies,
   clients,
   onClientCreated,
+  contractors = [],
+  onContractorCreated,
   projects,
   currentUser,
   onProjectCreated,
@@ -1185,6 +1189,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
           isOpen={Boolean(detailTender)}
           tender={detailTender}
           companies={companies}
+          contractors={contractors}
           projects={projects}
           currentUser={currentUser}
           onClose={() => setDetailTender(null)}
@@ -1201,8 +1206,10 @@ export const TendersView: React.FC<TendersViewProps> = ({
           initialTender={formState.editingTender}
           companies={companies}
           clients={clients}
+          contractors={contractors}
           currentUser={currentUser}
           onClientCreated={onClientCreated}
+          onContractorCreated={onContractorCreated}
           onClose={() => setFormState({ isOpen: false, editingTender: null })}
           onSaved={handleTenderSaved}
         />

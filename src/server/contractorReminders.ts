@@ -2,6 +2,7 @@ import {
   PersistedContractorReminderSentRecord,
   PersistedContractorReminderState,
   buildContractorReminderDigests,
+  buildManualContractorReminderDigest,
   computeNextContractorRemindersAt,
   renderContractorReminderEmail,
   shouldRunContractorRemindersNow,
@@ -45,6 +46,28 @@ export interface ContractorReminderPreviewResult {
   date: string;
 }
 
+export interface ManualContractorReminderPreviewPayload {
+  contractorId: string;
+  contractorName: string;
+  to: string;
+  cc: string[];
+  subject: string;
+  text: string;
+  html: string;
+  ordersCount: number;
+  date: string;
+  smtpConfigured: boolean;
+}
+
+export interface ManualContractorReminderSendResult {
+  sent: boolean;
+  to: string;
+  cc: string[];
+  subject: string;
+  ordersCount: number;
+  sentAt: string;
+}
+
 export interface ContractorReminderService {
   stop: () => void;
   getStatus: () => ContractorReminderStatusPayload;
@@ -56,6 +79,18 @@ export interface ContractorReminderService {
     email?: string;
     role?: string;
   }) => Promise<ContractorReminderPreviewResult>;
+  previewManualReminder: (
+    contractorId: string
+  ) =>
+    | { ok: true; preview: ManualContractorReminderPreviewPayload }
+    | { ok: false; status: number; error: string };
+  sendManualReminder: (
+    contractorId: string,
+    callerId?: string
+  ) => Promise<
+    | { ok: true; result: ManualContractorReminderSendResult }
+    | { ok: false; status: number; error: string }
+  >;
 }
 
 function defaultDelay(ms: number): Promise<void> {
@@ -472,6 +507,152 @@ export function createContractorReminderService(deps: {
     };
   }
 
+  function previewManualReminder(
+    contractorId: string
+  ):
+    | { ok: true; preview: ManualContractorReminderPreviewPayload }
+    | { ok: false; status: number; error: string } {
+    const appState = stateStore.ensureStateStructure();
+    const contractors = Array.isArray(appState.contractors) ? appState.contractors : [];
+    const contractor = contractors.find((c: any) => c && c.id === contractorId);
+    if (!contractor) {
+      return { ok: false, status: 404, error: `Kontrahent o ID "${contractorId}" nie został znaleziony.` };
+    }
+
+    const settings = settingsService.getEffectiveContractorReminderSettings();
+    const built = buildManualContractorReminderDigest({
+      contractor,
+      projects: Array.isArray(appState.projects) ? appState.projects : [],
+      users: Array.isArray(appState.users) ? appState.users : [],
+      now: now(),
+      settings,
+    });
+    if (!built.ok) {
+      return built;
+    }
+
+    return {
+      ok: true,
+      preview: {
+        contractorId: contractor.id,
+        contractorName: contractor.name,
+        to: built.digest.contractor.email,
+        cc: built.cc,
+        subject: built.subject,
+        text: built.text,
+        html: built.html,
+        ordersCount: built.digest.items.length,
+        date: built.digest.date,
+        smtpConfigured: mailer.isMailConfigured(),
+      },
+    };
+  }
+
+  async function sendManualReminder(
+    contractorId: string,
+    callerId?: string
+  ): Promise<
+    | { ok: true; result: ManualContractorReminderSendResult }
+    | { ok: false; status: number; error: string }
+  > {
+    if (!mailer.isMailConfigured()) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Serwer SMTP nie jest skonfigurowany. Skonfiguruj pocztę w Ustawieniach > Poczta (SMTP).',
+      };
+    }
+
+    const appState = stateStore.ensureStateStructure();
+    const contractors = Array.isArray(appState.contractors) ? appState.contractors : [];
+    const contractor = contractors.find((c: any) => c && c.id === contractorId);
+    if (!contractor) {
+      return { ok: false, status: 404, error: `Kontrahent o ID "${contractorId}" nie został znaleziony.` };
+    }
+
+    const currentMs = now();
+    const currentIso = new Date(currentMs).toISOString();
+    const settings = settingsService.getEffectiveContractorReminderSettings();
+    const built = buildManualContractorReminderDigest({
+      contractor,
+      projects: Array.isArray(appState.projects) ? appState.projects : [],
+      users: Array.isArray(appState.users) ? appState.users : [],
+      now: currentMs,
+      settings,
+    });
+    if (!built.ok) {
+      return built;
+    }
+
+    const smtpPassword = settingsService.getRuntimeSmtpConfig().password;
+    try {
+      await mailer.sendMail({
+        to: built.digest.contractor.email,
+        ...(built.cc.length > 0 ? { cc: built.cc } : {}),
+        ...(built.replyTo ? { replyTo: built.replyTo } : {}),
+        subject: built.subject,
+        text: built.text,
+        html: built.html,
+      });
+    } catch (err: any) {
+      const msg = formatSmtpErrorPolish(err, smtpPassword);
+      await stateStore.securityLogger
+        .record('contractor_reminders_failed', {
+          userId: callerId,
+          details: { manual: true, contractorId: contractor.id, error: msg },
+        })
+        .catch(() => {});
+      return { ok: false, status: 500, error: msg };
+    }
+
+    const persisted = getOrInitContractorReminderState(appState);
+    const prevPersisted = structuredClone(persisted);
+    try {
+      for (const item of built.digest.items) {
+        persisted.sentRecords.push({
+          key: `${item.recordKey}::${currentIso}`,
+          contractorId: contractor.id,
+          projectId: item.projectId,
+          costId: item.costId,
+          kind: item.kind,
+          daysOffset: item.daysOffset,
+          targetDate: item.deliveryDueDate,
+          recipientEmail: built.digest.contractor.email,
+          sentAt: currentIso,
+        });
+      }
+      await persistState(persisted);
+    } catch (persistErr: any) {
+      appState.contractorReminderState = prevPersisted;
+      logger.warn(
+        `[ContractorReminders] Wysłano ręczne przypomnienie (${contractor.id}), ale zapis historii nie powiódł się: ${persistErr?.message || persistErr}`
+      );
+    }
+
+    await stateStore.securityLogger
+      .record('contractor_reminders_sent', {
+        userId: callerId,
+        details: {
+          manual: true,
+          contractorId: contractor.id,
+          ordersCount: built.digest.items.length,
+        },
+      })
+      .catch(() => {});
+
+    return {
+      ok: true,
+      result: {
+        sent: true,
+        to: built.digest.contractor.email,
+        cc: built.cc,
+        subject: built.subject,
+        ordersCount: built.digest.items.length,
+        sentAt: currentIso,
+      },
+    };
+  }
+
   function stop(): void {
     stopped = true;
   }
@@ -482,5 +663,7 @@ export function createContractorReminderService(deps: {
     tick,
     runNow,
     sendPreview,
+    previewManualReminder,
+    sendManualReminder,
   };
 }

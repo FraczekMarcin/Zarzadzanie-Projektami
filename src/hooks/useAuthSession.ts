@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { User, Project, Task, ActivityLog, Comment, Company, ProjectNumberingSettings, Client } from '../types';
+import { User, Project, Task, ActivityLog, Comment, Company, ProjectNumberingSettings, Client, Contractor } from '../types';
 import { INITIAL_PROJECTS, INITIAL_TASKS, INITIAL_ACTIVITY } from '../data/initialData';
 import { isDemoUser } from '../utils/demoData';
 import { clearPendingDeepLink } from '../utils/deepLink';
@@ -40,6 +40,7 @@ export interface NotificationToast {
 interface UseAuthSessionParams {
   setProjects: React.Dispatch<React.SetStateAction<Project[]>>;
   setClients?: React.Dispatch<React.SetStateAction<Client[]>>;
+  setContractors?: React.Dispatch<React.SetStateAction<Contractor[]>>;
   setCompanies?: React.Dispatch<React.SetStateAction<Company[]>>;
   setProjectNumbering?: React.Dispatch<React.SetStateAction<ProjectNumberingSettings>>;
   setProgressWeighting?: React.Dispatch<React.SetStateAction<ProgressWeighting>>;
@@ -55,6 +56,7 @@ interface UseAuthSessionParams {
 export function useAuthSession({
   setProjects,
   setClients,
+  setContractors,
   setCompanies,
   setProjectNumbering,
   setProgressWeighting,
@@ -211,6 +213,9 @@ export function useAuthSession({
         if (data && data.state) {
           if (Array.isArray(data.state.projects)) setProjects(data.state.projects);
           if (Array.isArray(data.state.clients) && setClients) setClients(data.state.clients);
+          if (Array.isArray(data.state.contractors) && setContractors) {
+            setContractors(data.state.contractors);
+          }
           if (Array.isArray(data.state.companies) && setCompanies) setCompanies(data.state.companies);
           if (data.state.projectNumbering && setProjectNumbering) {
             setProjectNumbering(data.state.projectNumbering);
@@ -256,6 +261,7 @@ export function useAuthSession({
     // 4. Wyczyść stan React (projects, companies, tasks, comments, activityLogs, currentUser) do wartości początkowych
     setProjects(INITIAL_PROJECTS);
     if (setClients) setClients([]);
+    if (setContractors) setContractors([]);
     if (setCompanies) setCompanies([]);
     if (setProjectNumbering) setProjectNumbering({ scope: 'year' });
     if (setProgressWeighting) setProgressWeighting(DEFAULT_PROGRESS_WEIGHTING);

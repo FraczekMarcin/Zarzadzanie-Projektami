@@ -14,6 +14,7 @@ import {
   KeyRound,
   Bell,
   Building2,
+  Briefcase,
   Layers,
   ShieldCheck,
 } from 'lucide-react';
@@ -21,8 +22,9 @@ import { useFocusTrap } from '../utils/useFocusTrap';
 import { ThemeMode, getThemePreference, setThemePreference } from '../utils/theme';
 import { CURRENT_APP_VERSION } from '../data/dockerConfig';
 import { getAutoBackupConfig, saveAutoBackupConfig } from '../utils/autoBackup';
-import { User, Project, Task, Company, ProjectNumberingSettings, Client } from '../types';
+import { User, Project, Task, Company, ProjectNumberingSettings, Client, Contractor } from '../types';
 import { can } from '../utils/permissions';
+import { canEditContractorsModule } from '../utils/contractors';
 import { copyToClipboard } from '../utils/clipboard';
 import { useVariables } from '../hooks/useVariables';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
@@ -75,11 +77,15 @@ const PermissionsTab = lazy(() =>
 const ClientsTab = lazy(() =>
   import('./settings/ClientsTab').then((m) => ({ default: m.ClientsTab }))
 );
+const ContractorsSettingsTab = lazy(() =>
+  import('./settings/ContractorsSettingsTab').then((m) => ({ default: m.ContractorsSettingsTab }))
+);
 
 export type SettingsTab =
   | 'theme'
   | 'variables'
   | 'clients'
+  | 'contractors'
   | 'companies'
   | 'templates'
   | 'users'
@@ -101,6 +107,7 @@ interface SettingsModalProps {
   tasks?: Task[];
   companies?: Company[];
   clients?: Client[];
+  contractors?: Contractor[];
   projectNumbering?: ProjectNumberingSettings;
   onRefreshState?: () => Promise<void> | void;
   currentUser: User | null;
@@ -138,6 +145,7 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
   tasks = [],
   companies = [],
   clients = [],
+  contractors = [],
   projectNumbering = { scope: 'year' },
   onRefreshState,
   currentUser,
@@ -356,6 +364,29 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
                   </div>
                   <span className={`text-[10px] font-mono ${activeTab === 'clients' ? 'text-sky-100' : 'text-slate-600 dark:text-slate-400'}`}>
                     {clients.length}
+                  </span>
+                </button>
+              )}
+
+              {/* Contractors Tab (Admin or contractors.edit) */}
+              {(currentUser?.role === 'admin' || canEditContractorsModule(currentUser)) && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'contractors'}
+                  onClick={() => setActiveTab('contractors')}
+                  className={`w-full px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-colors ${
+                    activeTab === 'contractors'
+                      ? 'bg-sky-700 text-white shadow-xs'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Briefcase className={`w-4 h-4 shrink-0 ${activeTab === 'contractors' ? 'text-white' : 'text-sky-700 dark:text-sky-400'}`} aria-hidden="true" />
+                    <span>Kontrahenci</span>
+                  </div>
+                  <span className={`text-[10px] font-mono ${activeTab === 'contractors' ? 'text-sky-100' : 'text-slate-600 dark:text-slate-400'}`}>
+                    {contractors.length}
                   </span>
                 </button>
               )}
@@ -658,6 +689,16 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
                   <ClientsTab
                     isOpen={isOpen}
                     currentUser={currentUser}
+                    onRefreshState={onRefreshState}
+                  />
+                )}
+
+              {activeTab === 'contractors' &&
+                (currentUser?.role === 'admin' || canEditContractorsModule(currentUser)) && (
+                  <ContractorsSettingsTab
+                    isOpen={isOpen}
+                    currentUser={currentUser}
+                    contractors={contractors}
                     onRefreshState={onRefreshState}
                   />
                 )}

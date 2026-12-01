@@ -18,6 +18,7 @@ interface UseDeepLinkParams {
   onOpenProject: (project: Project) => void;
   onOpenEconomy?: () => void;
   onOpenTenders?: (tenderId?: string) => void;
+  onOpenContractors?: (contractorId?: string) => void;
   onNotifyMissing: (message: string) => void;
 }
 
@@ -30,6 +31,7 @@ export function useDeepLink({
   onOpenProject,
   onOpenEconomy,
   onOpenTenders,
+  onOpenContractors,
   onNotifyMissing,
 }: UseDeepLinkParams): void {
   const initialUrlTargetRef = useRef<DeepLinkTarget | null>(null);
@@ -98,6 +100,11 @@ export function useDeepLink({
 
     if (target.type === 'view' && target.id === 'tenders') {
       onOpenTenders?.(target.tenderId);
+      return;
     }
-  }, [isAuthenticated, hasLoadedState, tasks, projects, onOpenTask, onOpenProject, onOpenEconomy, onOpenTenders, onNotifyMissing]);
+
+    if (target.type === 'view' && target.id === 'contractors') {
+      onOpenContractors?.(target.contractorId);
+    }
+  }, [isAuthenticated, hasLoadedState, tasks, projects, onOpenTask, onOpenProject, onOpenEconomy, onOpenTenders, onOpenContractors, onNotifyMissing]);
 }

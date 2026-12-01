@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Task, Project, User, ActivityLog, Comment, Company, ProjectNumberingSettings, Client } from '../types';
+import { Task, Project, User, ActivityLog, Comment, Company, ProjectNumberingSettings, Client, Contractor } from '../types';
 import type { NotificationToast } from './useAuthSession';
 import { attemptSilentDeviceLogin } from '../utils/deviceLoginClient';
 import { setAppTimezone, setServerVariables } from '../utils/variableSettings';
@@ -35,6 +35,7 @@ interface UseServerSyncParams {
   setUsers: React.Dispatch<React.SetStateAction<User[]>>;
   setProjects: React.Dispatch<React.SetStateAction<Project[]>>;
   setClients?: React.Dispatch<React.SetStateAction<Client[]>>;
+  setContractors?: React.Dispatch<React.SetStateAction<Contractor[]>>;
   setCompanies?: React.Dispatch<React.SetStateAction<Company[]>>;
   setProjectNumbering?: React.Dispatch<React.SetStateAction<ProjectNumberingSettings>>;
   setProgressWeighting?: React.Dispatch<React.SetStateAction<ProgressWeighting>>;
@@ -54,6 +55,7 @@ export function useServerSync({
   setUsers,
   setProjects,
   setClients,
+  setContractors,
   setCompanies,
   setProjectNumbering,
   setProgressWeighting,
@@ -117,6 +119,9 @@ export function useServerSync({
         }
         if (Array.isArray(s.clients) && setClients) {
           setClients(s.clients);
+        }
+        if (Array.isArray(s.contractors) && setContractors) {
+          setContractors(s.contractors);
         }
         if (Array.isArray(s.companies) && setCompanies) {
           setCompanies(s.companies);

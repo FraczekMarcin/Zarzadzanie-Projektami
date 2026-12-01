@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback, Suspense, lazy } from 'react';
-import { Task, Project, ProjectDeliverable, ActivityLog, Comment, ProjectTemplate, Company, ProjectNumberingSettings, Client } from './types';
+import { Task, Project, ProjectDeliverable, ActivityLog, Comment, ProjectTemplate, Company, ProjectNumberingSettings, Client, Contractor } from './types';
 import { INITIAL_PROJECTS, INITIAL_TASKS, INITIAL_ACTIVITY } from './data/initialData';
 import type { SettingsTab } from './components/SettingsModal';
 import { useAuthSession, NotificationToast } from './hooks/useAuthSession';
@@ -19,6 +19,7 @@ const loadKanbanView = () => import('./components/KanbanView').then((m) => ({ de
 const loadProjectsOverview = () => import('./components/ProjectsOverview').then((m) => ({ default: m.ProjectsOverview }));
 const loadEconomyView = () => import('./components/EconomyView').then((m) => ({ default: m.EconomyView }));
 const loadTendersView = () => import('./components/TendersView').then((m) => ({ default: m.TendersView }));
+const loadContractorsView = () => import('./components/ContractorsView').then((m) => ({ default: m.ContractorsView }));
 const loadTrashView = () => import('./components/TrashView').then((m) => ({ default: m.TrashView }));
 const loadTaskModal = () => import('./components/TaskModal').then((m) => ({ default: m.TaskModal }));
 const loadTaskDetailDrawer = () => import('./components/TaskDetailDrawer').then((m) => ({ default: m.TaskDetailDrawer }));
@@ -39,6 +40,7 @@ const KanbanView = lazy(loadKanbanView);
 const ProjectsOverview = lazy(loadProjectsOverview);
 const EconomyView = lazy(loadEconomyView);
 const TendersView = lazy(loadTendersView);
+const ContractorsView = lazy(loadContractorsView);
 const TrashView = lazy(loadTrashView);
 const TaskModal = lazy(loadTaskModal);
 const TaskDetailDrawer = lazy(loadTaskDetailDrawer);
@@ -107,11 +109,13 @@ import {
   RotateCcw,
   Info,
   Trash2,
-  AlertTriangle
+  AlertTriangle,
+  Building2
 } from 'lucide-react';
 import { canAccessTenders } from './utils/tenderUi';
+import { canViewContractorsModule } from './utils/contractors';
 
-type ActiveView = 'gantt' | 'calendar' | 'tasks' | 'tree' | 'kanban' | 'projects' | 'economy' | 'tenders' | 'trash';
+type ActiveView = 'gantt' | 'calendar' | 'tasks' | 'tree' | 'kanban' | 'projects' | 'economy' | 'tenders' | 'contractors' | 'trash';
 
 const VIEW_PRELOADERS: Record<ActiveView, () => Promise<unknown>> = {
   gantt: loadGanttChart,
@@ -122,6 +126,7 @@ const VIEW_PRELOADERS: Record<ActiveView, () => Promise<unknown>> = {
   projects: loadProjectsOverview,
   economy: loadEconomyView,
   tenders: loadTendersView,
+  contractors: loadContractorsView,
   trash: loadTrashView,
 };
 
@@ -204,11 +209,16 @@ export default function App() {
 
   const [comments, setComments] = useState<Comment[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
+  const [contractors, setContractors] = useState<Contractor[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [projectNumbering, setProjectNumbering] = useState<ProjectNumberingSettings>({ scope: 'year' });
 
   const handleClientCreated = (created: Client) => {
     setClients((prev) => (prev.some((c) => c.id === created.id) ? prev : [...prev, created]));
+  };
+
+  const handleContractorCreated = (created: Contractor) => {
+    setContractors((prev) => (prev.some((c) => c.id === created.id) ? prev : [...prev, created]));
   };
 
   // UI state
@@ -259,6 +269,7 @@ export default function App() {
   const [trashRetentionDays, setTrashRetentionDays] = useState<number>(30);
   const [pendingDetailProjectId, setPendingDetailProjectId] = useState<string | null>(null);
   const [pendingTenderDetailId, setPendingTenderDetailId] = useState<string | null>(null);
+  const [pendingContractorDetailId, setPendingContractorDetailId] = useState<string | null>(null);
   const [tendersUpcoming7dCount, setTendersUpcoming7dCount] = useState<number>(0);
   const [smtpConfigured, setSmtpConfigured] = useState<boolean | null>(null);
   const [isSmtpBannerDismissed, setIsSmtpBannerDismissed] = useState<boolean>(() => {
@@ -307,6 +318,7 @@ export default function App() {
   } = useAuthSession({
     setProjects,
     setClients,
+    setContractors,
     setCompanies,
     setProjectNumbering,
     setProgressWeighting,
@@ -329,6 +341,11 @@ export default function App() {
 
   const canViewTenders = useMemo(
     () => canAccessTenders(currentUser),
+    [currentUser]
+  );
+
+  const canViewContractors = useMemo(
+    () => canViewContractorsModule(currentUser),
     [currentUser]
   );
 
@@ -371,6 +388,9 @@ export default function App() {
       if (canViewTenders) {
         preloadView('tenders');
       }
+      if (canViewContractors) {
+        preloadView('contractors');
+      }
       loadTaskDetailDrawer().catch(() => {});
       loadTaskModal().catch(() => {});
     };
@@ -391,7 +411,7 @@ export default function App() {
 
     const timerId = window.setTimeout(preloadRemainingViews, 1500);
     return () => window.clearTimeout(timerId);
-  }, [isAuthenticated, canViewEconomy, canViewTenders]);
+  }, [isAuthenticated, canViewEconomy, canViewTenders, canViewContractors]);
 
   const refreshUpcomingTendersCount = useCallback(async () => {
     if (!isAuthenticated || !canViewTenders) {
@@ -485,6 +505,7 @@ export default function App() {
     setUsers,
     setProjects,
     setClients,
+    setContractors,
     setCompanies,
     setProjectNumbering,
     setProgressWeighting,
@@ -690,10 +711,13 @@ export default function App() {
     if (hasLoadedState && activeView === 'tenders' && !canViewTenders) {
       setActiveView('gantt');
     }
+    if (hasLoadedState && activeView === 'contractors' && !canViewContractors) {
+      setActiveView('gantt');
+    }
     if (hasLoadedState && activeView === 'trash' && !canViewTrash) {
       setActiveView('gantt');
     }
-  }, [hasLoadedState, activeView, canViewEconomy, canViewTenders, canViewTrash]);
+  }, [hasLoadedState, activeView, canViewEconomy, canViewTenders, canViewContractors, canViewTrash]);
 
   useDeepLink({
     isAuthenticated,
@@ -725,6 +749,19 @@ export default function App() {
       } else {
         setNotificationToast({
           message: 'Brak uprawnienia: tenders.view. Poproś administratora.',
+          type: 'error',
+        });
+      }
+    },
+    onOpenContractors: (contractorId) => {
+      if (canViewContractors) {
+        setActiveView('contractors');
+        if (contractorId) {
+          setPendingContractorDetailId(contractorId);
+        }
+      } else {
+        setNotificationToast({
+          message: 'Brak uprawnienia: contractors.view. Poproś administratora.',
           type: 'error',
         });
       }
@@ -1253,6 +1290,24 @@ export default function App() {
             </button>
           )}
 
+          {canViewContractors && (
+            <button
+              type="button"
+              onClick={() => setActiveView('contractors')}
+              onMouseEnter={() => preloadView('contractors')}
+              onFocus={() => preloadView('contractors')}
+              aria-current={activeView === 'contractors' ? 'page' : undefined}
+              className={`flex items-center gap-1.5 transition-colors whitespace-nowrap py-1 ${
+                activeView === 'contractors'
+                  ? 'text-sky-700 dark:text-sky-400 border-b-2 border-sky-700 dark:border-sky-400 font-bold'
+                  : 'hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Kontrahenci</span>
+            </button>
+          )}
+
           {canViewTrash && (
             <button
               type="button"
@@ -1694,6 +1749,20 @@ export default function App() {
                 )}
               </button>
             )}
+            {canViewContractors && (
+              <button
+                type="button"
+                aria-pressed={activeView === 'contractors'}
+                onClick={() => setActiveView('contractors')}
+                onMouseEnter={() => preloadView('contractors')}
+                onFocus={() => preloadView('contractors')}
+                className={`px-2 py-1 text-[11px] font-medium rounded ${
+                  activeView === 'contractors' ? 'bg-white dark:bg-slate-700 shadow-xs font-bold text-sky-700 dark:text-sky-300' : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Kontrahenci
+              </button>
+            )}
             {canViewTrash && (
               <button
                 type="button"
@@ -1854,6 +1923,8 @@ export default function App() {
               companies={companies}
               clients={clients}
               onClientCreated={handleClientCreated}
+              contractors={contractors}
+              onContractorCreated={handleContractorCreated}
               projectNumbering={projectNumbering}
               tasks={sortedTasks}
               users={users}
@@ -1881,6 +1952,14 @@ export default function App() {
               companies={companies}
               clients={clients}
               onClientCreated={handleClientCreated}
+              contractors={contractors}
+              onContractorCreated={handleContractorCreated}
+              onOpenContractor={(contractorId) => {
+                if (canViewContractors) {
+                  setPendingContractorDetailId(contractorId);
+                  setActiveView('contractors');
+                }
+              }}
               tasks={sortedTasks}
               users={users}
               currentUser={currentUser}
@@ -1903,6 +1982,8 @@ export default function App() {
               companies={companies}
               clients={clients}
               onClientCreated={handleClientCreated}
+              contractors={contractors}
+              onContractorCreated={handleContractorCreated}
               projects={projectsWithProgress}
               currentUser={currentUser}
               pendingDetailTenderId={pendingTenderDetailId}
@@ -1920,6 +2001,23 @@ export default function App() {
                   type,
                   ...(action ? { action } : {}),
                 })
+              }
+            />
+          )}
+
+          {activeView === 'contractors' && canViewContractors && (
+            <ContractorsView
+              currentUser={currentUser}
+              companies={companies}
+              onRefreshState={() => fetchFreshState(false)}
+              pendingContractorId={pendingContractorDetailId}
+              onConsumePendingContractor={() => setPendingContractorDetailId(null)}
+              onOpenSettingsTab={() => {
+                setSettingsTab('contractors');
+                setIsSettingsModalOpen(true);
+              }}
+              onNotify={(msg, type = 'info') =>
+                setNotificationToast({ message: msg, type })
               }
             />
           )}
@@ -2059,6 +2157,7 @@ export default function App() {
             tasks={sortedTasks}
             companies={companies}
             clients={clients}
+            contractors={contractors}
             projectNumbering={projectNumbering}
             onRefreshState={() => fetchFreshState(false)}
             currentUser={currentUser}

@@ -1,5 +1,5 @@
 import React, { useId, useMemo, useRef, useState } from 'react';
-import type { Company, Project, User } from '../types';
+import type { Company, Contractor, Project, User } from '../types';
 import { ProjectNameLabel } from './ProjectNameLabel';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { useFocusTrap } from '../utils/useFocusTrap';
@@ -40,6 +40,7 @@ interface TenderDetailModalProps {
   isOpen: boolean;
   tender: TenderDetail | null;
   companies: Company[];
+  contractors?: Contractor[];
   projects: Project[];
   currentUser: User;
   onClose: () => void;
@@ -53,6 +54,7 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
   isOpen,
   tender,
   companies,
+  contractors = [],
   projects,
   currentUser,
   onClose,
@@ -578,6 +580,12 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
                               >
                                 {comp.kind === 'subcontract' ? 'Podwykonawstwo' : 'Własne'}
                               </span>
+                              {comp.kind === 'subcontract' && comp.contractorId && (
+                                <div className="mt-1 text-[10px] text-slate-600 dark:text-slate-300 font-medium">
+                                  {contractors.find((ct) => ct.id === comp.contractorId)?.name ||
+                                    comp.contractorId}
+                                </div>
+                              )}
                             </td>
                             <td className="px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300">
                               {comp.subtypeId

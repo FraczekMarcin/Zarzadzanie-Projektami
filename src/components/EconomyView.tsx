@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef, useEffect, useId, Suspense, lazy } fr
 import type {
   Client,
   Company,
+  Contractor,
   CostCategory,
   CostItem,
   PaymentTranche,
@@ -15,6 +16,10 @@ import type { FinancePatchSaveResult } from '../hooks/useServerSync';
 import type { FormSubmitResult } from '../hooks/useFormSubmit';
 import type { FinancialsModalTab } from './ProjectFinancialsModal';
 import { canEditFinance } from '../utils/access';
+import {
+  CONTRACTOR_ORDER_STATUS_LABELS,
+  canViewContractorsModule,
+} from '../utils/contractors';
 import { computeProjectTypeBreakdown, isPaymentOverdue } from '../utils/finance';
 import { calcGrossFromNet } from '../utils/money';
 import { getTodayIso } from '../utils/today';
@@ -145,6 +150,9 @@ interface EconomyViewProps {
   companies?: Company[];
   clients?: Client[];
   onClientCreated?: (client: Client) => void;
+  contractors?: Contractor[];
+  onContractorCreated?: (contractor: Contractor) => void;
+  onOpenContractor?: (contractorId: string) => void;
   tasks: Task[];
   users: User[];
   currentUser: User;
@@ -168,6 +176,9 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   companies = [],
   clients = [],
   onClientCreated,
+  contractors = [],
+  onContractorCreated,
+  onOpenContractor,
   tasks,
   users,
   currentUser,
@@ -1645,7 +1656,38 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                                 const typeTxt = resolveItemTypeLabel(c.typeId, c.subtypeId);
                                 return typeTxt ? <span>Rodzaj: {typeTxt}</span> : null;
                               })()}
-                              {c.contractorName && <span>Wykonawca: {c.contractorName}</span>}
+                              {(() => {
+                                const resolvedContractorName =
+                                  c.contractorName ||
+                                  (c.contractorId
+                                    ? contractors.find((ct) => ct.id === c.contractorId)?.name
+                                    : undefined) ||
+                                  '';
+                                if (!resolvedContractorName) return null;
+                                if (
+                                  c.contractorId &&
+                                  onOpenContractor &&
+                                  canViewContractorsModule(currentUser)
+                                ) {
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenContractor(c.contractorId!)}
+                                      className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-300 hover:underline font-medium"
+                                      title="Otwórz kartę kontrahenta"
+                                    >
+                                      <span>Wykonawca: {resolvedContractorName}</span>
+                                      <ExternalLink className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                    </button>
+                                  );
+                                }
+                                return <span>Wykonawca: {resolvedContractorName}</span>;
+                              })()}
+                              {c.orderStatus && (
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 font-medium">
+                                  Zlecenie: {CONTRACTOR_ORDER_STATUS_LABELS[c.orderStatus] || c.orderStatus}
+                                </span>
+                              )}
                               <span
                                 className={`px-1.5 py-0.5 rounded font-semibold ${
                                   paid
@@ -1663,6 +1705,25 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                                   {c.dueDate || 'Brak'}
                                 </strong>
                               </span>
+                              {c.deliveryDueDate && (() => {
+                                const delEval = evaluateProjectDeadline(c.deliveryDueDate, projectDeadline, {
+                                  isClosed: c.orderStatus === 'delivered' || c.orderStatus === 'accepted',
+                                  timezone: appTimezone,
+                                });
+                                return (
+                                  <span
+                                    className={
+                                      delEval.isRed
+                                        ? 'text-rose-700 dark:text-rose-300 font-semibold'
+                                        : 'text-slate-600 dark:text-slate-300'
+                                    }
+                                  >
+                                    Wykonanie:{' '}
+                                    <strong className="font-mono">{c.deliveryDueDate}</strong>
+                                    {delEval.showCounter && delEval.text ? ` (${delEval.text})` : ''}
+                                  </span>
+                                );
+                              })()}
                               {overdue && (
                                 <span className="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 font-semibold">
                                   Po terminie
@@ -1996,6 +2057,8 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
               companies={companies}
               clients={clients}
               onClientCreated={onClientCreated}
+              contractors={contractors}
+              onContractorCreated={onContractorCreated}
               tasks={tasks}
               currentUser={currentUser}
               isAdmin={currentUser.role === 'admin'}

@@ -631,6 +631,7 @@ export function registerTenderRoutes(
           trashedProjects: appState.trash || [],
           companies: appState.companies || [],
           clients: appState.clients || [],
+          contractors: appState.contractors || [],
           projectNumberingScope:
             appState.projectNumbering?.scope === 'company' ? 'company' : 'year',
           defaultCompanyId: appState.projectNumbering?.defaultCompanyId,

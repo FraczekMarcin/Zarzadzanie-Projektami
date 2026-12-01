@@ -241,7 +241,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     registerTemplateRoutes(app, { stateStore, sessionStore });
     registerCompanyRoutes(app, { stateStore, sessionStore });
     registerClientRoutes(app, { stateStore, sessionStore });
-    registerContractorRoutes(app, { stateStore, sessionStore });
+    registerContractorRoutes(app, { stateStore, sessionStore, contractorReminderService });
     registerTrashRoutes(app, { stateStore, sessionStore, settingsService });
     registerCommentRoutes(app, { stateStore, sessionStore });
     registerUserRoutes(app, { config, stateStore, sessionStore, security, trustedDevicesService });

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
 import {
   Client,
+  Contractor,
   Project,
   ProjectDeliverable,
   Task,
@@ -153,6 +154,8 @@ interface ProjectsOverviewProps {
   companies?: Company[];
   clients?: Client[];
   onClientCreated?: (client: Client) => void;
+  contractors?: Contractor[];
+  onContractorCreated?: (contractor: Contractor) => void;
   projectNumbering?: ProjectNumberingSettings;
   tasks: Task[];
   users: User[];
@@ -188,6 +191,8 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   companies = [],
   clients = [],
   onClientCreated,
+  contractors = [],
+  onContractorCreated,
   projectNumbering = { scope: 'year' },
   tasks,
   users,
@@ -2024,6 +2029,8 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
             companies={companies}
             clients={clients}
             onClientCreated={onClientCreated}
+            contractors={contractors}
+            onContractorCreated={onContractorCreated}
             tasks={tasks}
             currentUser={currentUser}
             isAdmin={currentUser?.role === 'admin'}

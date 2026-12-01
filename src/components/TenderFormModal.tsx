@@ -2,6 +2,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type {
   Client,
   Company,
+  Contractor,
   TenderPriceBasis,
   TenderPriceComponentKind,
   TenderStatus,
@@ -14,6 +15,7 @@ import { parseApiErrorResponse, useFormSubmit } from '../hooks/useFormSubmit';
 import { DiscardChangesModal } from './DiscardChangesModal';
 import { FormError } from './FormError';
 import { ClientCombobox } from './ClientCombobox';
+import { ContractorCombobox } from './ContractorCombobox';
 import {
   formatMoney,
   formatQuantity,
@@ -42,6 +44,7 @@ interface ComponentFormRow {
   amountText: string;
   subtypeId: string;
   kind: TenderPriceComponentKind;
+  contractorId: string;
   notes: string;
 }
 
@@ -81,8 +84,10 @@ interface TenderFormModalProps {
   initialTender: TenderDetail | null;
   companies: Company[];
   clients: Client[];
+  contractors?: Contractor[];
   currentUser: User | null;
   onClientCreated?: (client: Client) => void;
+  onContractorCreated?: (contractor: Contractor) => void;
   onClose: () => void;
   onSaved: (saved: TenderDetail, isCreate: boolean, revision?: number) => void;
 }
@@ -157,6 +162,7 @@ function createInitialFormState(tender: TenderDetail | null): TenderFormState {
             amountText: toInputDecimal(c.amount),
             subtypeId: c.subtypeId || '',
             kind: c.kind === 'subcontract' ? 'subcontract' : 'own',
+            contractorId: c.kind === 'subcontract' ? c.contractorId || '' : '',
             notes: c.notes || '',
           }))
         : [],
@@ -169,8 +175,10 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
   initialTender,
   companies,
   clients,
+  contractors = [],
   currentUser,
   onClientCreated,
+  onContractorCreated,
   onClose,
   onSaved,
 }) => {
@@ -330,6 +338,7 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
               amountText: '',
               subtypeId: '',
               kind: 'own',
+              contractorId: '',
               notes: '',
             },
           ],
@@ -354,6 +363,7 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
               amountText: toInputDecimal(roundMoney(diff)),
               subtypeId: '',
               kind: 'own',
+              contractorId: '',
               notes: '',
             },
           ],
@@ -515,6 +525,9 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
             amount: parsedCompAmount ?? 0,
             ...(comp.subtypeId ? { subtypeId: comp.subtypeId } : {}),
             kind: comp.kind === 'subcontract' ? 'subcontract' : 'own',
+            ...(comp.kind === 'subcontract' && comp.contractorId
+              ? { contractorId: comp.contractorId }
+              : {}),
             ...(compNotes ? { notes: compNotes } : {}),
           });
         }
@@ -1322,12 +1335,15 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
                                           <select
                                             id={`${uid}-ckind-${comp.id}`}
                                             value={comp.kind}
-                                            onChange={(e) =>
+                                            onChange={(e) => {
+                                              const nextKind =
+                                                e.target.value === 'subcontract' ? 'subcontract' : 'own';
                                               updateComponentRow(row.id, comp.id, (c) => ({
                                                 ...c,
-                                                kind: e.target.value === 'subcontract' ? 'subcontract' : 'own',
-                                              }))
-                                            }
+                                                kind: nextKind,
+                                                contractorId: nextKind === 'subcontract' ? c.contractorId : '',
+                                              }));
+                                            }}
                                             className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2 py-1 text-[11px]"
                                           >
                                             <option value="own">Własne</option>
@@ -1384,6 +1400,30 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
                                           </button>
                                         </div>
                                       </div>
+
+                                      {comp.kind === 'subcontract' && (
+                                        <div>
+                                          <ContractorCombobox
+                                            id={`${uid}-ccontractor-${comp.id}`}
+                                            label="Podwykonawca / kontrahent"
+                                            contractors={contractors}
+                                            value={comp.contractorId}
+                                            activeOnly={true}
+                                            allowClear={true}
+                                            compact={true}
+                                            currentUser={currentUser}
+                                            onContractorCreated={onContractorCreated}
+                                            allLabel="Brak przypisanego kontrahenta"
+                                            placeholder="Wybierz podwykonawcę dla tej składowej..."
+                                            onChange={(cid) =>
+                                              updateComponentRow(row.id, comp.id, (c) => ({
+                                                ...c,
+                                                contractorId: cid,
+                                              }))
+                                            }
+                                          />
+                                        </div>
+                                      )}
 
                                       <div>
                                         <input
