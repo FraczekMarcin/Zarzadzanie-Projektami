@@ -1317,4 +1317,109 @@ describe('Integracyjne testy API /api/tenders', () => {
       source: 'tender',
     });
   });
+
+  it('waliduje contractorId na składowych podwykonawstwa, czyści dla own oraz tworzy zaplanowane CostItem przy kopiowaniu do projektu', async () => {
+    const contractors = [
+      {
+        id: 'ctr-geo',
+        name: 'Geo-Partner Sp. z o.o.',
+        categoryIds: ['geodeta'],
+        isActive: true,
+        reminders: { enabled: true, daysBefore: [3, 1, 0], includeOverdue: true },
+      },
+    ];
+
+    const invalidContractorRes = validateTenderWritePayload(
+      {
+        name: 'Przetarg z błędnym podwykonawcą',
+        contractingAuthority: 'Gmina',
+        resolutionDate: '2026-11-15',
+        bidders: [
+          {
+            id: 'b1',
+            name: 'Nasza',
+            isOurs: true,
+            price: 1000,
+            components: [
+              { id: 'c1', name: 'Mapa', amount: 1000, kind: 'subcontract', contractorId: 'nie-istnieje' },
+            ],
+          },
+        ],
+      },
+      { mode: 'create', callerId: 'u-1', contractors }
+    );
+    expect(invalidContractorRes.ok).toBe(false);
+
+    const ownStripsContractorRes = validateTenderWritePayload(
+      {
+        name: 'Przetarg własny',
+        contractingAuthority: 'Gmina',
+        resolutionDate: '2026-11-15',
+        bidders: [
+          {
+            id: 'b1',
+            name: 'Nasza',
+            isOurs: true,
+            price: 1000,
+            components: [
+              { id: 'c1', name: 'Projekt', amount: 1000, kind: 'own', contractorId: 'ctr-geo' },
+            ],
+          },
+        ],
+      },
+      { mode: 'create', callerId: 'u-1', contractors }
+    );
+    expect(ownStripsContractorRes.ok).toBe(true);
+    if (ownStripsContractorRes.ok) {
+      expect(ownStripsContractorRes.tender?.bidders?.[0].components?.[0].contractorId).toBeUndefined();
+    }
+
+    const built = buildProjectFromTender({
+      tender: makeSampleTender({
+        id: 't-sub-cost',
+        priceBasis: 'net',
+        status: 'resolved',
+        winnerBidderId: 'our',
+        bidders: [
+          {
+            id: 'our',
+            name: 'Nasza',
+            isOurs: true,
+            price: 50_000,
+            components: [
+              { id: 'c-own', name: 'Projekt budowlany', amount: 35_000, kind: 'own' },
+              {
+                id: 'c-sub',
+                name: 'Geodezja powykonawcza',
+                amount: 15_000,
+                kind: 'subcontract',
+                contractorId: 'ctr-geo',
+                notes: 'Zakres wg SIWZ',
+              },
+            ],
+          },
+        ],
+      }),
+      callerId: 'u-1',
+      projects: [],
+      companies: [],
+      contractors,
+      todayIso: '2026-11-22',
+    });
+    expect(built.ok).toBe(true);
+    if (built.ok) {
+      expect(built.project.costs).toHaveLength(1);
+      expect(built.project.costs?.[0]).toMatchObject({
+        title: 'Geodezja powykonawcza',
+        category: 'podwykonawca',
+        amountNet: 0,
+        amountGross: 0,
+        contractorId: 'ctr-geo',
+        contractorName: 'Geo-Partner Sp. z o.o.',
+        orderStatus: 'planned',
+        status: 'planned',
+        notes: 'Zakres wg SIWZ',
+      });
+    }
+  });
 });

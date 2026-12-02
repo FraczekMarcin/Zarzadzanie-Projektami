@@ -1272,8 +1272,8 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                                   </div>
                                 )}
                               </td>
-                              <td className="py-2 px-3 text-right tabular-nums">{formatPln(valT)}</td>
-                              <td className="py-2 px-3 text-right tabular-nums">{formatPln(accT)}</td>
+                              <td className="py-2 px-3 text-right tabular-nums text-slate-900 dark:text-slate-100">{formatPln(valT)}</td>
+                              <td className="py-2 px-3 text-right tabular-nums text-slate-900 dark:text-slate-100">{formatPln(accT)}</td>
                               <td className="py-2 px-3 text-right tabular-nums text-emerald-700 dark:text-emerald-400">
                                 {formatPln(paidT)}
                               </td>
@@ -1315,8 +1315,8 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                                         </div>
                                       )}
                                     </td>
-                                    <td className="py-1.5 px-3 text-right tabular-nums">{formatPln(valS)}</td>
-                                    <td className="py-1.5 px-3 text-right tabular-nums">{formatPln(accS)}</td>
+                                    <td className="py-1.5 px-3 text-right tabular-nums text-slate-800 dark:text-slate-200">{formatPln(valS)}</td>
+                                    <td className="py-1.5 px-3 text-right tabular-nums text-slate-800 dark:text-slate-200">{formatPln(accS)}</td>
                                     <td className="py-1.5 px-3 text-right tabular-nums text-emerald-700 dark:text-emerald-400">
                                       {formatPln(paidS)}
                                     </td>

@@ -47,6 +47,7 @@ const SETTINGS_TABS: Array<{ key: string; name: string }> = [
   { key: 'settings-variables', name: 'Zmienne & Terminy' },
   { key: 'settings-templates', name: 'Szablony projektów' },
   { key: 'settings-companies', name: 'Firmy' },
+  { key: 'settings-contractors', name: 'Kontrahenci' },
   { key: 'settings-users', name: 'Użytkownicy & Zgody' },
   { key: 'settings-permissions', name: 'Uprawnienia' },
   { key: 'settings-security', name: 'Dziennik bezpieczeństwa' },
@@ -418,6 +419,59 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
     });
     expect(tenderCreatedStatus).toBe(201);
 
+    // Utworzenie kontrahenta referencyjnego i kosztu-zamówienia do audytu modułu Kontrahenci
+    const contractorCreatedStatus = await page.evaluate(async () => {
+      const cRes = await fetch('/api/contractors', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Biuro Geodezyjne A11y',
+          categoryIds: ['geodeta'],
+          contactPerson: 'Jan Kowalski',
+          email: 'geodezja@a11y.pl',
+          phone: '+48 500 100 200',
+        }),
+      });
+      if (!cRes.ok) return cRes.status;
+      const { contractor } = await cRes.json();
+      const stateRes = await fetch('/api/state', { credentials: 'same-origin' });
+      if (!stateRes.ok) return stateRes.status;
+      const stateData = await stateRes.json();
+      const target = stateData?.state?.projects?.[0];
+      if (!target) return 404;
+      const patchRes = await fetch(`/api/projects/${target.id}`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': `"${target.revision ?? 1}"`,
+        },
+        body: JSON.stringify({
+          costs: [
+            ...(Array.isArray(target.costs) ? target.costs : []),
+            {
+              id: 'cost-ctr-a11y',
+              projectId: target.id,
+              title: 'Mapa do celów projektowych A11y',
+              category: 'podwykonawca',
+              contractorId: contractor.id,
+              contractorName: contractor.name,
+              orderStatus: 'ordered',
+              deliveryDueDate: '2026-12-20',
+              date: '2026-12-01',
+              amountNet: 2500,
+              amountGross: 3075,
+              vatRate: 23,
+              status: 'planned',
+            },
+          ],
+        }),
+      });
+      return patchRes.status;
+    });
+    expect(contractorCreatedStatus).toBe(200);
+
     // Wylogowanie i skan ekranu logowania w trybie jasnym i ciemnym
     await page.getByRole('button', { name: 'Wyloguj się z systemu' }).click();
     await expect(page.getByRole('button', { name: 'Zaloguj do pracowni' })).toBeVisible();
@@ -587,6 +641,23 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
 
       await tenderDetailDialog.getByRole('button', { name: 'Zamknij szczegóły przetargu' }).click();
       await expect(tenderDetailDialog).toHaveCount(0);
+
+      // 7c. Kontrahenci (lista, szczegóły kontrahenta oraz Wg terminów)
+      await nav.getByRole('button', { name: 'Kontrahenci', exact: true }).click();
+      await expect(nav.getByRole('button', { name: 'Kontrahenci', exact: true })).toHaveAttribute('aria-current', 'page');
+      await expect(page.getByRole('button', { name: 'Biuro Geodezyjne A11y' })).toBeVisible();
+      await scanView(page, scanResults, 'contractors-list', 'Kontrahenci: Lista kontrahentów', theme);
+
+      await page.getByRole('button', { name: 'Biuro Geodezyjne A11y' }).click();
+      const contractorDrawer = page.getByRole('dialog', { name: 'Biuro Geodezyjne A11y' });
+      await expect(contractorDrawer).toBeVisible();
+      await scanView(page, scanResults, 'contractor-detail-drawer', 'Kontrahenci: Szczegóły kontrahenta', theme);
+      await contractorDrawer.getByRole('button', { name: 'Zamknij panel kontrahenta' }).click();
+      await expect(contractorDrawer).toHaveCount(0);
+
+      await page.getByRole('tab', { name: 'Wg terminów' }).click();
+      await expect(page.getByText('Mapa do celów projektowych A11y')).toBeVisible();
+      await scanView(page, scanResults, 'contractors-deadlines', 'Kontrahenci: Wg terminów', theme);
 
       // 8. Kosz
       await nav.getByRole('button', { name: 'Kosz', exact: true }).click();

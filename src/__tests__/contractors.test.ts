@@ -9,7 +9,10 @@ import type { Contractor, CostItem, Project, User } from '../types/index.js';
 import { computeProjectFinance } from '../utils/finance.js';
 import {
   CONTRACTOR_LIMITS,
+  buildContractorOrdersFeed,
+  buildContractorSummaryList,
   migrateContractorsOnStartup,
+  parseContractorsCsv,
   sumProjectCostItems,
   validateContractorOrderPatch,
   validateContractorPayload,
@@ -1012,5 +1015,287 @@ describe('API Kontrahenci (/api/contractors, zamówienia, scalanie, kategorie i 
     const statusJson = await statusRes.json();
     expect(statusJson.ccOwner).toBe(true);
     expect(statusJson.smtpConfigured).toBe(true);
+  });
+
+  it('wylicza metryki summary, feed zamówień Wg terminów i parsuje CSV kontrahentów', () => {
+    const todayIso = '2026-06-10';
+    const adminUser = {
+      id: 'u-adm',
+      name: 'Admin',
+      email: 'adm@pracownia.pl',
+      role: 'admin',
+      department: 'A',
+      initials: 'AD',
+    } as User;
+    const noFinanceUser = {
+      id: 'u-nf',
+      name: 'Tech',
+      email: 'nf@pracownia.pl',
+      role: 'viewer',
+      department: 'B',
+      initials: 'NF',
+      companyIds: ['comp-1'],
+    } as User;
+
+    const contractors: Contractor[] = [
+      {
+        id: 'ctr-1',
+        name: 'Geo-Mapa',
+        categoryIds: ['geodeta'],
+        isActive: true,
+        reminders: { enabled: true, daysBefore: [3, 1, 0], includeOverdue: true },
+      },
+      {
+        id: 'ctr-2',
+        name: 'Hydro-Geolog',
+        categoryIds: ['geolog'],
+        isActive: true,
+        reminders: { enabled: true, daysBefore: [3, 1, 0], includeOverdue: true },
+      },
+    ];
+
+    const projects: Project[] = [
+      {
+        id: 'p-1',
+        key: '2026-1',
+        name: 'Obwodnica',
+        shortName: 'Obw',
+        companyId: 'comp-1',
+        status: 'active',
+        priority: 'medium',
+        startDate: '2026-06-01',
+        dueDate: '2026-12-31',
+        durationDays: 200,
+        progress: 10,
+        color: '#000',
+        costs: [
+          {
+            id: 'c-over',
+            projectId: 'p-1',
+            title: 'Pomiar zaległy',
+            category: 'podwykonawca',
+            contractorId: 'ctr-1',
+            orderStatus: 'ordered',
+            deliveryDueDate: '2026-06-08',
+            date: '2026-06-01',
+            amountNet: 1000,
+            amountGross: 1230,
+            status: 'planned',
+          },
+          {
+            id: 'c-week',
+            projectId: 'p-1',
+            title: 'Profil w tym tygodniu',
+            category: 'podwykonawca',
+            contractorId: 'ctr-1',
+            orderStatus: 'in_progress',
+            deliveryDueDate: '2026-06-14',
+            date: '2026-06-01',
+            amountNet: 2000,
+            amountGross: 2460,
+            status: 'planned',
+          },
+          {
+            id: 'c-done',
+            projectId: 'p-1',
+            title: 'Odebrana mapa',
+            category: 'podwykonawca',
+            contractorId: 'ctr-1',
+            orderStatus: 'accepted',
+            deliveryDueDate: '2026-06-05',
+            date: '2026-06-01',
+            amountNet: 500,
+            amountGross: 615,
+            status: 'paid',
+          },
+          {
+            id: 'c-later',
+            projectId: 'p-1',
+            title: 'Odwierty dalsze',
+            category: 'podwykonawca',
+            contractorId: 'ctr-2',
+            orderStatus: 'planned',
+            deliveryDueDate: '2026-06-25',
+            date: '2026-06-01',
+            amountNet: 3000,
+            amountGross: 3690,
+            status: 'planned',
+          },
+        ],
+      } as Project,
+    ];
+
+    const permConfig = {
+      rolePermissions: {},
+      permissionGroups: [],
+      companyMemberPermissions: ['projects.view', 'contractors.view'],
+    } as any;
+
+    const summaryAdmin = buildContractorSummaryList({ contractors, projects }, adminUser, undefined, todayIso);
+    const s1 = summaryAdmin.find((c) => c.id === 'ctr-1')!;
+    expect(s1.ordersCount).toBe(3);
+    expect(s1.openOrdersCount).toBe(2);
+    expect(s1.overdueOrdersCount).toBe(1);
+    expect(s1.dueThisWeekOrdersCount).toBe(1);
+    expect(s1.nearestDeliveryDueDate).toBe('2026-06-08');
+    expect(s1.hasOverdueOrders).toBe(true);
+    expect(s1.totalNet).toBe(3500);
+    expect(s1.totalGross).toBe(4305);
+
+    const summaryNoFin = buildContractorSummaryList({ contractors, projects }, noFinanceUser, permConfig, todayIso);
+    expect(summaryNoFin[0].totalNet).toBeNull();
+    expect(summaryNoFin[0].totalGross).toBeNull();
+
+    const feedAdmin = buildContractorOrdersFeed({ contractors, projects }, adminUser, undefined, todayIso);
+    expect(feedAdmin.summary).toEqual({
+      openOrdersCount: 3,
+      overdueOrdersCount: 1,
+      dueThisWeekOrdersCount: 1,
+    });
+    expect(feedAdmin.orders.map((o) => o.costId)).toEqual(['c-done', 'c-over', 'c-week', 'c-later']);
+
+    const feedNoFin = buildContractorOrdersFeed({ contractors, projects }, noFinanceUser, permConfig, todayIso);
+    expect(feedNoFin.orders.every((o) => o.amountNet === undefined && o.amountGross === undefined)).toBe(true);
+
+    const csvParsed = parseContractorsCsv(
+      [
+        'nazwa;kategorie;email;nip',
+        'Nowy Rzeczoznawca;Rzeczoznawca;biuro@rzecz.pl;123-456-78-90',
+        'Geo-Mapa;Geodeta;dup@geo.pl;',
+        'Błędna Kategoria;Kosmonauta;x@y.pl;',
+      ].join('\n'),
+      contractors
+    );
+    expect(csvParsed.delimiter).toBe(';');
+    expect(csvParsed.validPayloads).toHaveLength(1);
+    expect(csvParsed.validPayloads[0].categoryIds).toEqual(['rzeczoznawca']);
+    expect(csvParsed.errors).toHaveLength(2);
+  });
+
+  it('obsługuje GET /api/contractors/orders, POST /api/contractors/import oraz reminder-preview / remind-now z historią', async () => {
+    const sentMails: any[] = [];
+    vi.spyOn(nodemailer, 'createTransport').mockReturnValue({
+      sendMail: async (mail: any) => {
+        sentMails.push(mail);
+        return { messageId: 'manual-mock-id' };
+      },
+    } as any);
+
+    const srv = await startTestServer();
+    servers.push(srv);
+    const { cookie: adminCookie } = await setupAdmin(srv.baseUrl, 'biuro@pracownia.pl');
+
+    await fetch(`${srv.baseUrl}/api/admin/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        currentPassword: ADMIN_PASS,
+        smtp: {
+          host: 'smtp.example.com',
+          port: 587,
+          encryption: 'starttls',
+          fromAddress: 'noreply@pracownia.pl',
+        },
+      }),
+    });
+
+    // Dry-run import CSV
+    const csvText = [
+      'nazwa;kategorie;email',
+      'Importowany Geodeta;Geodeta;imp-geo@example.com',
+      'Zły Mail;Geolog;nie-email',
+    ].join('\n');
+
+    const dryRes = await fetch(`${srv.baseUrl}/api/contractors/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ csvText, dryRun: true }),
+    });
+    expect(dryRes.status).toBe(200);
+    const dryJson = await dryRes.json();
+    expect(dryJson.validCount).toBe(1);
+    expect(dryJson.errorCount).toBe(1);
+
+    // Commit import CSV
+    const commitRes = await fetch(`${srv.baseUrl}/api/contractors/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ csvText, dryRun: false }),
+    });
+    expect(commitRes.status).toBe(201);
+    const commitJson = await commitRes.json();
+    expect(commitJson.importedCount).toBe(1);
+    const ctrId = commitJson.contractors[0].id;
+
+    // Projekt i zamówienie dla zaimportowanego kontrahenta
+    const compRes = await fetch(`${srv.baseUrl}/api/companies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ name: 'Biuro Testowe', letter: 'T', vatPayer: true }),
+    });
+    const { company } = await compRes.json();
+
+    await fetch(`${srv.baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Projekt Importowany',
+        companyId: company.id,
+        costs: [
+          {
+            id: 'cost-imp-1',
+            title: 'Inwentaryzacja',
+            category: 'podwykonawca',
+            contractorId: ctrId,
+            orderStatus: 'ordered',
+            deliveryDueDate: addDaysIso(getTodayIso(), 2),
+            date: getTodayIso(),
+            amountNet: 7777,
+            amountGross: 9565.71,
+            status: 'planned',
+          },
+        ],
+      }),
+    });
+
+    // Feed /api/contractors/orders
+    const ordersRes = await fetch(`${srv.baseUrl}/api/contractors/orders`, {
+      headers: { Cookie: adminCookie },
+    });
+    expect(ordersRes.status).toBe(200);
+    const ordersJson = await ordersRes.json();
+    expect(ordersJson.orders).toHaveLength(1);
+    expect(ordersJson.orders[0].contractorId).toBe(ctrId);
+
+    // Podgląd ręcznego przypomnienia bez kwot
+    const previewRes = await fetch(`${srv.baseUrl}/api/contractors/${ctrId}/reminder-preview`, {
+      headers: { Cookie: adminCookie },
+    });
+    expect(previewRes.status).toBe(200);
+    const previewJson = await previewRes.json();
+    expect(previewJson.preview.to).toBe('imp-geo@example.com');
+    expect(previewJson.preview.text).toContain('Inwentaryzacja');
+    expect(previewJson.preview.text).not.toContain('7777');
+    expect(previewJson.preview.text).not.toContain('9565');
+
+    // Wysłanie ręcznego przypomnienia i zapis historii sentReminders
+    const sendRes = await fetch(`${srv.baseUrl}/api/contractors/${ctrId}/remind-now`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie },
+    });
+    expect(sendRes.status).toBe(200);
+    const sendJson = await sendRes.json();
+    expect(sendJson.sent).toBe(true);
+    expect(sendJson.sentReminders.length).toBeGreaterThanOrEqual(1);
+    expect(sentMails).toHaveLength(1);
+    expect(sentMails[0].text).not.toContain('7777');
+
+    const detailAfter = await fetch(`${srv.baseUrl}/api/contractors/${ctrId}`, {
+      headers: { Cookie: adminCookie },
+    });
+    const detailAfterJson = await detailAfter.json();
+    expect(detailAfterJson.sentReminders.length).toBeGreaterThanOrEqual(1);
+    expect(detailAfterJson.sentReminders[0].kind).toBe('upcoming');
+    expect(detailAfterJson.sentReminders[0].recipientEmail).toBe('imp-geo@example.com');
   });
 });

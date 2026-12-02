@@ -357,7 +357,7 @@ test.describe.serial('Moduł Przetargi — interfejs E2E', () => {
     // Dodaj składową "Mapa" na 40 000 zł, a resztę uzupełnij przyciskiem "Uzupełnij resztę"
     await dlg.getByRole('button', { name: 'Dodaj składową' }).click();
     await dlg.getByPlaceholder('np. Mapa, Geologia, Projekt').fill('Mapa');
-    await dlg.getByPlaceholder('0,00').fill('40000');
+    await dlg.getByPlaceholder('0,00', { exact: true }).fill('40000');
     await dlg.getByRole('button', { name: 'Uzupełnij resztę' }).click();
 
     await expect(dlg.getByPlaceholder('np. Mapa, Geologia, Projekt').nth(1)).toHaveValue('Pozostała część (własne)');

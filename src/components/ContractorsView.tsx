@@ -22,8 +22,7 @@ import {
 } from '../utils/contractors';
 import { normalizeClientSearchText } from '../utils/clients';
 import { evaluateProjectDeadline, getTodayIsoInTimezone } from '../utils/deadlines';
-import { formatCsvCell } from '../utils/economy';
-import { formatPln } from '../utils/finance';
+import { formatCsvCell, formatPln } from '../utils/economy';
 import { SYSTEM_CONTRACTOR_CATEGORY_ID } from '../utils/variablesSchema';
 import { useAppTimezone, useVariables } from '../hooks/useVariables';
 import { useFocusTrap } from '../utils/useFocusTrap';
@@ -84,12 +83,13 @@ interface ContractorDetailPayload {
 interface ReminderPreviewPayload {
   contractorId: string;
   contractorName: string;
-  toEmail: string;
-  ccEmails: string[];
+  to: string;
+  cc: string[];
   subject: string;
   text: string;
   html: string;
-  orderCount: number;
+  ordersCount: number;
+  date?: string;
   smtpConfigured: boolean;
 }
 
@@ -2723,17 +2723,18 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                 <div>
                   <span className="text-slate-500 dark:text-slate-400">Do: </span>
                   <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                    {reminderPreviewModal.preview.toEmail}
+                    {reminderPreviewModal.preview.to}
                   </span>
                 </div>
-                {reminderPreviewModal.preview.ccEmails.length > 0 && (
-                  <div>
-                    <span className="text-slate-500 dark:text-slate-400">DW (opiekunowie): </span>
-                    <span className="font-mono text-slate-700 dark:text-slate-300">
-                      {reminderPreviewModal.preview.ccEmails.join(', ')}
-                    </span>
-                  </div>
-                )}
+                {Array.isArray(reminderPreviewModal.preview.cc) &&
+                  reminderPreviewModal.preview.cc.length > 0 && (
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400">DW (opiekunowie): </span>
+                      <span className="font-mono text-slate-700 dark:text-slate-300">
+                        {reminderPreviewModal.preview.cc.join(', ')}
+                      </span>
+                    </div>
+                  )}
                 <div>
                   <span className="text-slate-500 dark:text-slate-400">Temat: </span>
                   <span className="font-semibold text-slate-900 dark:text-white">
@@ -2744,7 +2745,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
 
               <div>
                 <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Podgląd treści wiadomości ({reminderPreviewModal.preview.orderCount} zamówień, bez kwot):
+                  Podgląd treści wiadomości ({reminderPreviewModal.preview.ordersCount} zamówień, bez kwot):
                 </div>
                 <pre className="whitespace-pre-wrap rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 font-sans text-xs text-slate-800 dark:text-slate-200 max-h-64 overflow-y-auto">
                   {reminderPreviewModal.preview.text}

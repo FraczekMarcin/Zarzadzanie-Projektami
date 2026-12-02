@@ -1,6 +1,8 @@
 import React, { useState, useRef, useId, useEffect } from 'react';
 import type {
   Client,
+  Contractor,
+  ContractorOrderStatus,
   Project,
   Task,
   User,
@@ -21,14 +23,20 @@ import {
 } from '../utils/projectMeta';
 import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
-import { useVariables } from '../hooks/useVariables';
+import { useAppTimezone, useVariables } from '../hooks/useVariables';
 import { copyToClipboard } from '../utils/clipboard';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { canEditFinance } from '../utils/access';
+import {
+  CONTRACTOR_ORDER_STATUSES,
+  CONTRACTOR_ORDER_STATUS_LABELS,
+} from '../utils/contractors';
+import { evaluateProjectDeadline } from '../utils/deadlines';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { DiscardChangesModal } from './DiscardChangesModal';
 import { ProjectNameLabel } from './ProjectNameLabel';
 import { ClientCombobox } from './ClientCombobox';
+import { ContractorCombobox } from './ContractorCombobox';
 import {
   buildFinancePatch,
   computeMilestonePaymentSummaries,
@@ -86,6 +94,8 @@ interface ProjectFinancialsModalProps {
   companies?: Company[];
   clients?: Client[];
   onClientCreated?: (client: Client) => void;
+  contractors?: Contractor[];
+  onContractorCreated?: (contractor: Contractor) => void;
   tasks: Task[];
   currentUser?: User | null;
   isAdmin?: boolean;
@@ -134,6 +144,8 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   companies = [],
   clients = [],
   onClientCreated,
+  contractors = [],
+  onContractorCreated,
   tasks,
   currentUser,
   isAdmin = false,
@@ -175,7 +187,13 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     projectStatuses,
     projectTypes: rawProjectTypes,
     taskTypes,
+    projectDeadline,
   } = useVariables();
+  const appTimezone = useAppTimezone();
+  const contractorNameMap = React.useMemo(
+    () => new Map(contractors.map((c) => [c.id, c.name])),
+    [contractors]
+  );
   const normalizedProjectTypes = React.useMemo(
     () => normalizeProjectTypes(rawProjectTypes),
     [rawProjectTypes]
@@ -243,6 +261,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
 
   // Add Quotation Form State (puste kwoty startowe, brak domyślnych 10000/5000)
   const [newQuoteTitle, setNewQuoteTitle] = useState('');
+  const [newQuoteContractorId, setNewQuoteContractorId] = useState('');
   const [newQuoteCompany, setNewQuoteCompany] = useState(project.clientName || '');
   const [newQuoteDirection, setNewQuoteDirection] = useState<'przychod' | 'koszt'>('przychod');
   const [newQuoteQuantityStr, setNewQuoteQuantityStr] = useState('1');
@@ -264,6 +283,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   const [editingQuoteId, setEditingQuoteId] = useState<string | null>(null);
   const [editQuoteDraft, setEditQuoteDraft] = useState<{
     title: string;
+    contractorId: string;
     companyName: string;
     type: 'przychod' | 'koszt';
     quantityStr: string;
@@ -284,6 +304,9 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   // Move cost quotation to costs modal state
   const [moveQuoteModalId, setMoveQuoteModalId] = useState<string | null>(null);
   const [moveQuoteCategory, setMoveQuoteCategory] = useState<CostCategory>('podwykonawca');
+  const [moveQuoteContractorId, setMoveQuoteContractorId] = useState('');
+  const [moveQuoteOrderStatus, setMoveQuoteOrderStatus] = useState<ContractorOrderStatus | ''>('');
+  const [moveQuoteDeliveryDueDate, setMoveQuoteDeliveryDueDate] = useState('');
   const [confirmUndoMoveQuoteId, setConfirmUndoMoveQuoteId] = useState<string | null>(null);
 
   // Costs items
@@ -302,7 +325,11 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   const [newCostNetError, setNewCostNetError] = useState<string | undefined>();
   const [newCostGrossError, setNewCostGrossError] = useState<string | undefined>();
   const [newCostVatRate, setNewCostVatRate] = useState(() => defaultVarVatRate);
+  const [newCostContractorId, setNewCostContractorId] = useState('');
   const [newCostContractor, setNewCostContractor] = useState('');
+  const [newCostOrderStatus, setNewCostOrderStatus] = useState<ContractorOrderStatus | ''>('');
+  const [newCostOrderedAt, setNewCostOrderedAt] = useState('');
+  const [newCostDeliveryDueDate, setNewCostDeliveryDueDate] = useState('');
   const [newCostInvoice, setNewCostInvoice] = useState('');
   const [newCostTaskId, setNewCostTaskId] = useState<string>('');
   const [newCostDueDate, setNewCostDueDate] = useState('');
@@ -318,7 +345,11 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     taskId: string;
     typeId: string;
     subtypeId: string;
+    contractorId: string;
     contractorName: string;
+    orderStatus: ContractorOrderStatus | '';
+    orderedAt: string;
+    deliveryDueDate: string;
     invoiceNumber: string;
     vatRate: number;
     amountNetStr: string;
@@ -975,10 +1006,22 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       effectiveVatInput
     );
 
+    const selectedContractorName =
+      newQuoteDirection === 'koszt' && newQuoteContractorId
+        ? contractorNameMap.get(newQuoteContractorId)
+        : undefined;
+
     const newItem: QuotationItem = {
       id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title: newQuoteTitle.trim(),
-      companyName: newQuoteCompany.trim() || clientName.trim() || 'Pracownia Projektowa',
+      ...(newQuoteDirection === 'koszt' && newQuoteContractorId
+        ? { contractorId: newQuoteContractorId }
+        : {}),
+      companyName:
+        newQuoteCompany.trim() ||
+        selectedContractorName ||
+        (newQuoteDirection === 'przychod' ? clientName.trim() : '') ||
+        'Pracownia Projektowa',
       quantity: parsedNewQuoteQty,
       unit: newQuoteUnit.trim() || 'kpl',
       unitPriceNet: unitNet,
@@ -997,7 +1040,8 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
 
     setQuotations((prev) => [...prev, newItem]);
     setNewQuoteTitle('');
-    setNewQuoteCompany(clientName || '');
+    setNewQuoteContractorId('');
+    setNewQuoteCompany(newQuoteDirection === 'koszt' ? '' : clientName || '');
     setNewQuoteQuantityStr('1');
     setNewQuoteQuantityError(undefined);
     setNewQuotePriceStr('');
@@ -1037,6 +1081,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     setConfirmDeleteQuoteId(null);
     setEditQuoteDraft({
       title: q.title,
+      contractorId: q.contractorId || '',
       companyName: q.companyName || '',
       type: q.type === 'koszt' ? 'koszt' : 'przychod',
       quantityStr: formatQuantity(q.quantity),
@@ -1091,13 +1136,24 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     const updatedLinkedCostId =
       editQuoteDraft.type === 'koszt' ? existing?.linkedCostId : undefined;
 
+    const updatedContractorId =
+      editQuoteDraft.type === 'koszt' && editQuoteDraft.contractorId
+        ? editQuoteDraft.contractorId
+        : undefined;
+    const resolvedQuoteCompanyName =
+      editQuoteDraft.companyName.trim() ||
+      (updatedContractorId ? contractorNameMap.get(updatedContractorId) : '') ||
+      (editQuoteDraft.type === 'przychod' ? clientName.trim() : '') ||
+      'Pracownia Projektowa';
+
     setQuotations((prev) =>
       prev.map((q) =>
         q.id === id
           ? {
               ...q,
               title: editQuoteDraft.title.trim(),
-              companyName: editQuoteDraft.companyName.trim() || clientName.trim() || 'Pracownia Projektowa',
+              contractorId: updatedContractorId,
+              companyName: resolvedQuoteCompanyName,
               type: editQuoteDraft.type,
               quantity: qtyRes.value!,
               unit: editQuoteDraft.unit.trim() || 'kpl',
@@ -1127,7 +1183,11 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
             ? {
                 ...c,
                 title: editQuoteDraft.title.trim(),
-                contractorName: editQuoteDraft.companyName.trim() || undefined,
+                contractorId: updatedContractorId,
+                contractorName:
+                  editQuoteDraft.companyName.trim() ||
+                  (updatedContractorId ? contractorNameMap.get(updatedContractorId) : undefined) ||
+                  undefined,
                 amountNet: totalNet,
                 amountGross: totalGross,
                 vatRate,
@@ -1154,7 +1214,11 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   // --- Move Cost Quotation to Costs ---
   const openMoveQuoteModal = (quoteId: string) => {
     if (!canEdit) return;
+    const q = quotations.find((item) => item.id === quoteId);
     setMoveQuoteCategory('podwykonawca');
+    setMoveQuoteContractorId(q?.contractorId || '');
+    setMoveQuoteOrderStatus(q?.contractorId ? 'ordered' : '');
+    setMoveQuoteDeliveryDueDate('');
     setMoveQuoteModalId(quoteId);
   };
 
@@ -1166,14 +1230,27 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       return;
     }
 
+    const effectiveContractorId = moveQuoteContractorId || q.contractorId || '';
+    const effectiveContractorName =
+      (effectiveContractorId ? contractorNameMap.get(effectiveContractorId) : undefined) ||
+      q.companyName ||
+      undefined;
+    const effectiveOrderStatus = moveQuoteOrderStatus || undefined;
+
     const newCostId = `cst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const newCost: CostItem = {
       id: newCostId,
       projectId: project.id,
       title: q.title,
       category: moveQuoteCategory,
-      ...(q.contractorId ? { contractorId: q.contractorId } : {}),
-      contractorName: q.companyName || undefined,
+      ...(effectiveContractorId ? { contractorId: effectiveContractorId } : {}),
+      contractorName: effectiveContractorName,
+      ...(effectiveOrderStatus ? { orderStatus: effectiveOrderStatus } : {}),
+      ...(effectiveOrderStatus && effectiveOrderStatus !== 'planned'
+        ? { orderedAt: getTodayIso() }
+        : {}),
+      ...(moveQuoteDeliveryDueDate ? { deliveryDueDate: moveQuoteDeliveryDueDate } : {}),
+      ...(effectiveOrderStatus === 'delivered' ? { deliveredAt: getTodayIso() } : {}),
       amountNet: q.totalNet,
       amountGross: q.totalGross,
       vatRate: q.vatRate,
@@ -1188,7 +1265,12 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     setQuotations((prev) =>
       prev.map((item) =>
         item.id === q.id
-          ? { ...item, isChosenOffer: true, linkedCostId: newCostId }
+          ? {
+              ...item,
+              ...(effectiveContractorId ? { contractorId: effectiveContractorId } : {}),
+              isChosenOffer: true,
+              linkedCostId: newCostId,
+            }
           : item
       )
     );
@@ -1227,7 +1309,10 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       setNewCostGrossError(undefined);
       return;
     }
-    const res = validateMoneyInput(raw, { requiredPositive: true });
+    const res = validateMoneyInput(
+      raw,
+      newCostStatus === 'planned' ? { allowEmpty: false } : { requiredPositive: true }
+    );
     if (!res.valid) {
       setNewCostNetError(res.error);
     } else {
@@ -1254,7 +1339,10 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       setNewCostNetError(undefined);
       return;
     }
-    const res = validateMoneyInput(raw, { requiredPositive: true });
+    const res = validateMoneyInput(
+      raw,
+      newCostStatus === 'planned' ? { allowEmpty: false } : { requiredPositive: true }
+    );
     if (!res.valid) {
       setNewCostGrossError(res.error);
     } else {
@@ -1288,7 +1376,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     canEdit &&
     newCostTitle.trim().length > 0 &&
     parsedNewCostNet !== null &&
-    parsedNewCostNet > 0 &&
+    (newCostStatus === 'planned' ? parsedNewCostNet >= 0 : parsedNewCostNet > 0) &&
     !newCostNetError &&
     !newCostGrossError;
 
@@ -1301,6 +1389,14 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
         ? parsedNewCostGross
         : calcGrossFromNet(parsedNewCostNet, newCostVatRate);
     const isPaid = newCostStatus === 'paid';
+    const resolvedContractorName =
+      newCostContractor.trim() ||
+      (newCostContractorId ? contractorNameMap.get(newCostContractorId) : undefined) ||
+      undefined;
+    const resolvedOrderStatus = newCostOrderStatus || undefined;
+    const resolvedOrderedAt =
+      newCostOrderedAt ||
+      (resolvedOrderStatus && resolvedOrderStatus !== 'planned' ? getTodayIso() : undefined);
 
     const newCost: CostItem = {
       id: `cst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1313,7 +1409,12 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       amountNet: parsedNewCostNet,
       amountGross: gross,
       vatRate: newCostVatRate,
-      contractorName: newCostContractor.trim() || undefined,
+      ...(newCostContractorId ? { contractorId: newCostContractorId } : {}),
+      contractorName: resolvedContractorName,
+      ...(resolvedOrderStatus ? { orderStatus: resolvedOrderStatus } : {}),
+      ...(resolvedOrderedAt ? { orderedAt: resolvedOrderedAt } : {}),
+      ...(newCostDeliveryDueDate ? { deliveryDueDate: newCostDeliveryDueDate } : {}),
+      ...(resolvedOrderStatus === 'delivered' ? { deliveredAt: getTodayIso() } : {}),
       invoiceNumber: newCostInvoice.trim() || undefined,
       date: getTodayIso(),
       dueDate: newCostDueDate || undefined,
@@ -1328,7 +1429,11 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     setNewCostAmountGrossStr('');
     setNewCostNetError(undefined);
     setNewCostGrossError(undefined);
+    setNewCostContractorId('');
     setNewCostContractor('');
+    setNewCostOrderStatus('');
+    setNewCostOrderedAt('');
+    setNewCostDeliveryDueDate('');
     setNewCostInvoice('');
     setNewCostDueDate('');
     setNewCostStatus('planned');
@@ -1369,7 +1474,11 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       taskId: c.taskId || '',
       typeId: c.typeId || '',
       subtypeId: c.subtypeId || '',
+      contractorId: c.contractorId || '',
       contractorName: c.contractorName || '',
+      orderStatus: c.orderStatus || '',
+      orderedAt: c.orderedAt || '',
+      deliveryDueDate: c.deliveryDueDate || '',
       invoiceNumber: c.invoiceNumber || '',
       vatRate: inferredVat >= 0 && inferredVat <= 100 ? inferredVat : 23,
       amountNetStr: formatMoney(c.amountNet),
@@ -1387,8 +1496,10 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
 
   const saveEditCost = (id: string) => {
     if (!canEdit || !editCostDraft) return;
-    const netRes = validateMoneyInput(editCostDraft.amountNetStr, { requiredPositive: true });
-    const grossRes = validateMoneyInput(editCostDraft.amountGrossStr, { requiredPositive: true });
+    const moneyOpts =
+      editCostDraft.status === 'planned' ? { allowEmpty: false } : { requiredPositive: true };
+    const netRes = validateMoneyInput(editCostDraft.amountNetStr, moneyOpts);
+    const grossRes = validateMoneyInput(editCostDraft.amountGrossStr, moneyOpts);
 
     if (!editCostDraft.title.trim() || !netRes.valid || !grossRes.valid) {
       setEditCostDraft((prev) =>
@@ -1407,27 +1518,47 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     const gross = grossRes.value!;
 
     setCosts((prev) =>
-      prev.map((c) =>
-        c.id === id
-          ? {
-              ...c,
-              title: editCostDraft.title.trim(),
-              category: editCostDraft.category,
-              taskId: editCostDraft.taskId || undefined,
-              typeId: editCostDraft.typeId || undefined,
-              subtypeId: editCostDraft.typeId && editCostDraft.subtypeId ? editCostDraft.subtypeId : undefined,
-              contractorName: editCostDraft.contractorName.trim() || undefined,
-              invoiceNumber: editCostDraft.invoiceNumber.trim() || undefined,
-              vatRate: editCostDraft.vatRate,
-              amountNet: net,
-              amountGross: gross,
-              dueDate: editCostDraft.dueDate || undefined,
-              status: editCostDraft.isPaid ? 'paid' : editCostDraft.status === 'paid' ? 'incurred' : editCostDraft.status,
-              isPaid: editCostDraft.isPaid,
-              paidAt: editCostDraft.isPaid ? c.paidAt || getTodayIso() : undefined,
-            }
-          : c
-      )
+      prev.map((c) => {
+        if (c.id !== id) return c;
+        const resolvedOrderStatus = editCostDraft.orderStatus || undefined;
+        const resolvedOrderedAt =
+          editCostDraft.orderedAt ||
+          (resolvedOrderStatus && resolvedOrderStatus !== 'planned'
+            ? c.orderedAt || getTodayIso()
+            : undefined);
+        const resolvedContractorName =
+          editCostDraft.contractorName.trim() ||
+          (editCostDraft.contractorId ? contractorNameMap.get(editCostDraft.contractorId) : undefined) ||
+          undefined;
+        return {
+          ...c,
+          title: editCostDraft.title.trim(),
+          category: editCostDraft.category,
+          taskId: editCostDraft.taskId || undefined,
+          typeId: editCostDraft.typeId || undefined,
+          subtypeId:
+            editCostDraft.typeId && editCostDraft.subtypeId ? editCostDraft.subtypeId : undefined,
+          contractorId: editCostDraft.contractorId || undefined,
+          contractorName: resolvedContractorName,
+          orderStatus: resolvedOrderStatus,
+          orderedAt: resolvedOrderedAt,
+          deliveryDueDate: editCostDraft.deliveryDueDate || undefined,
+          deliveredAt:
+            resolvedOrderStatus === 'delivered' ? c.deliveredAt || getTodayIso() : c.deliveredAt,
+          invoiceNumber: editCostDraft.invoiceNumber.trim() || undefined,
+          vatRate: editCostDraft.vatRate,
+          amountNet: net,
+          amountGross: gross,
+          dueDate: editCostDraft.dueDate || undefined,
+          status: editCostDraft.isPaid
+            ? 'paid'
+            : editCostDraft.status === 'paid'
+              ? 'incurred'
+              : editCostDraft.status,
+          isPaid: editCostDraft.isPaid,
+          paidAt: editCostDraft.isPaid ? c.paidAt || getTodayIso() : undefined,
+        };
+      })
     );
 
     cancelEditCost();
@@ -3405,13 +3536,14 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                                         const dir = e.target.value as 'przychod' | 'koszt';
                                         setEditQuoteDraft((prev) => {
                                           if (!prev) return null;
+                                          const cleared = dir === 'przychod' ? { contractorId: '' } : {};
                                           if (isVatExempt && dir === 'przychod') {
-                                            return { ...prev, type: dir, taxType: 'zwolniony', vatRate: 0 };
+                                            return { ...prev, ...cleared, type: dir, taxType: 'zwolniony', vatRate: 0 };
                                           }
                                           if (isVatExempt && dir === 'koszt' && prev.taxType === 'zwolniony') {
-                                            return { ...prev, type: dir, taxType: 'netto', vatRate: defaultVarVatRate };
+                                            return { ...prev, ...cleared, type: dir, taxType: 'netto', vatRate: defaultVarVatRate };
                                           }
-                                          return { ...prev, type: dir };
+                                          return { ...prev, ...cleared, type: dir };
                                         });
                                       }}
                                       className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs"
@@ -3437,6 +3569,38 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                                     />
                                   </div>
                                   <div>
+                                    {editQuoteDraft.type === 'koszt' && (
+                                      <div className="mb-1.5">
+                                        <ContractorCombobox
+                                          id={`edit-q-contractor-${q.id}`}
+                                          label="Kontrahent z bazy"
+                                          contractors={contractors}
+                                          value={editQuoteDraft.contractorId}
+                                          activeOnly={true}
+                                          allowClear
+                                          compact
+                                          currentUser={effectiveUser}
+                                          onContractorCreated={onContractorCreated}
+                                          allLabel="Brak przypisania"
+                                          placeholder="Szukaj lub dodaj..."
+                                          onChange={(cid, sel) =>
+                                            setEditQuoteDraft((prev) =>
+                                              prev
+                                                ? {
+                                                    ...prev,
+                                                    contractorId: cid,
+                                                    companyName: sel
+                                                      ? sel.name
+                                                      : cid
+                                                        ? prev.companyName
+                                                        : '',
+                                                  }
+                                                : null
+                                            )
+                                          }
+                                        />
+                                      </div>
+                                    )}
                                     <label htmlFor={`edit-q-comp-${q.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
                                       Firma / Oferent
                                     </label>
@@ -3969,6 +4133,9 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                         onChange={(e) => {
                           const dir = e.target.value as 'przychod' | 'koszt';
                           setNewQuoteDirection(dir);
+                          if (dir === 'przychod') {
+                            setNewQuoteContractorId('');
+                          }
                           if (isVatExempt) {
                             if (dir === 'przychod') {
                               setNewQuoteTaxType('zwolniony');
@@ -4001,18 +4168,43 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                       />
                     </div>
 
-                    <div className="sm:col-span-2">
-                      <label htmlFor="fin-quote-company" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
-                        Firma / Oferent
-                      </label>
-                      <input
-                        id="fin-quote-company"
-                        type="text"
-                        value={newQuoteCompany}
-                        onChange={(e) => setNewQuoteCompany(e.target.value)}
-                        placeholder="np. Biuro Projektowe Architekci Sp. p."
-                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
-                      />
+                    <div className="sm:col-span-2 space-y-1.5">
+                      {newQuoteDirection === 'koszt' && (
+                        <ContractorCombobox
+                          id="fin-quote-contractor"
+                          label="Kontrahent z bazy"
+                          contractors={contractors}
+                          value={newQuoteContractorId}
+                          activeOnly={true}
+                          allowClear
+                          compact
+                          currentUser={effectiveUser}
+                          onContractorCreated={onContractorCreated}
+                          allLabel="Brak przypisania"
+                          placeholder="Szukaj lub dodaj kontrahenta..."
+                          onChange={(cid, sel) => {
+                            setNewQuoteContractorId(cid);
+                            if (sel) {
+                              setNewQuoteCompany(sel.name);
+                            } else if (!cid) {
+                              setNewQuoteCompany('');
+                            }
+                          }}
+                        />
+                      )}
+                      <div>
+                        <label htmlFor="fin-quote-company" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                          Firma / Oferent
+                        </label>
+                        <input
+                          id="fin-quote-company"
+                          type="text"
+                          value={newQuoteCompany}
+                          onChange={(e) => setNewQuoteCompany(e.target.value)}
+                          placeholder="np. Biuro Projektowe Architekci Sp. p."
+                          className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
                     </div>
                   </div>
 
@@ -5188,7 +5380,12 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                                       value={editCostDraft.amountNetStr}
                                       onChange={(e) => {
                                         const raw = e.target.value;
-                                        const res = validateMoneyInput(raw, { requiredPositive: true });
+                                        const res = validateMoneyInput(
+                                          raw,
+                                          editCostDraft.status === 'planned'
+                                            ? { allowEmpty: false }
+                                            : { requiredPositive: true }
+                                        );
                                         setEditCostDraft((prev) =>
                                           prev
                                             ? {
@@ -5234,7 +5431,12 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                                       value={editCostDraft.amountGrossStr}
                                       onChange={(e) => {
                                         const raw = e.target.value;
-                                        const res = validateMoneyInput(raw, { requiredPositive: true });
+                                        const res = validateMoneyInput(
+                                          raw,
+                                          editCostDraft.status === 'planned'
+                                            ? { allowEmpty: false }
+                                            : { requiredPositive: true }
+                                        );
                                         setEditCostDraft((prev) =>
                                           prev
                                             ? {
@@ -5348,9 +5550,39 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                                       ))}
                                     </select>
                                   </div>
+                                  <div className="sm:col-span-2">
+                                    <ContractorCombobox
+                                      id={`edit-c-contractor-combo-${c.id}`}
+                                      label="Kontrahent z bazy"
+                                      contractors={contractors}
+                                      value={editCostDraft.contractorId}
+                                      activeOnly={true}
+                                      allowClear
+                                      compact
+                                      currentUser={effectiveUser}
+                                      onContractorCreated={onContractorCreated}
+                                      allLabel="Brak przypisania"
+                                      placeholder="Szukaj kontrahenta..."
+                                      onChange={(cid, sel) =>
+                                        setEditCostDraft((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                contractorId: cid,
+                                                contractorName: sel
+                                                  ? sel.name
+                                                  : cid
+                                                    ? prev.contractorName
+                                                    : '',
+                                              }
+                                            : null
+                                        )
+                                      }
+                                    />
+                                  </div>
                                   <div>
                                     <label htmlFor={`edit-c-contractor-${c.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
-                                      Wykonawca
+                                      Wykonawca (opisowo)
                                     </label>
                                     <input
                                       id={`edit-c-contractor-${c.id}`}
@@ -5398,18 +5630,28 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                                   </div>
                                   <div>
                                     <label htmlFor={`edit-c-status-${c.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
-                                      Status
+                                      Status płatności
                                     </label>
                                     <select
                                       id={`edit-c-status-${c.id}`}
                                       value={editCostDraft.isPaid ? 'paid' : editCostDraft.status}
                                       onChange={(e) => {
                                         const st = e.target.value as 'planned' | 'incurred' | 'paid';
-                                        setEditCostDraft((prev) =>
-                                          prev
-                                            ? { ...prev, status: st, isPaid: st === 'paid' }
-                                            : null
-                                        );
+                                        setEditCostDraft((prev) => {
+                                          if (!prev) return null;
+                                          const netRes = validateMoneyInput(
+                                            prev.amountNetStr,
+                                            st === 'planned'
+                                              ? { allowEmpty: false }
+                                              : { requiredPositive: true }
+                                          );
+                                          return {
+                                            ...prev,
+                                            status: st,
+                                            isPaid: st === 'paid',
+                                            netError: netRes.valid ? undefined : netRes.error,
+                                          };
+                                        });
                                       }}
                                       className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs"
                                     >
@@ -5417,6 +5659,67 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                                       <option value="incurred">Poniesiony (nieopłacony)</option>
                                       <option value="paid">Zapłacono</option>
                                     </select>
+                                  </div>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
+                                  <div>
+                                    <label htmlFor={`edit-c-order-status-${c.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                      Status zamówienia
+                                    </label>
+                                    <select
+                                      id={`edit-c-order-status-${c.id}`}
+                                      value={editCostDraft.orderStatus}
+                                      onChange={(e) =>
+                                        setEditCostDraft((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                orderStatus: e.target.value as ContractorOrderStatus | '',
+                                              }
+                                            : null
+                                        )
+                                      }
+                                      className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs"
+                                    >
+                                      <option value="">— Brak —</option>
+                                      {CONTRACTOR_ORDER_STATUSES.map((st) => (
+                                        <option key={st} value={st}>
+                                          {CONTRACTOR_ORDER_STATUS_LABELS[st]}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label htmlFor={`edit-c-ordered-at-${c.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                      Data zlecenia
+                                    </label>
+                                    <input
+                                      id={`edit-c-ordered-at-${c.id}`}
+                                      type="date"
+                                      value={editCostDraft.orderedAt}
+                                      onChange={(e) =>
+                                        setEditCostDraft((prev) =>
+                                          prev ? { ...prev, orderedAt: e.target.value } : null
+                                        )
+                                      }
+                                      className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label htmlFor={`edit-c-delivery-due-${c.id}`} className="block text-[10px] text-slate-600 dark:text-slate-400 mb-0.5">
+                                      Termin wykonania
+                                    </label>
+                                    <input
+                                      id={`edit-c-delivery-due-${c.id}`}
+                                      type="date"
+                                      value={editCostDraft.deliveryDueDate}
+                                      onChange={(e) =>
+                                        setEditCostDraft((prev) =>
+                                          prev ? { ...prev, deliveryDueDate: e.target.value } : null
+                                        )
+                                      }
+                                      className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs"
+                                    />
                                   </div>
                                 </div>
                                 <div className="flex justify-end gap-2 pt-1">
@@ -5510,7 +5813,16 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                               )}
                             </td>
                             <td className="py-2 px-3 text-slate-600 dark:text-slate-400">
-                              {c.contractorName || '—'}
+                              <div>
+                                {c.contractorName ||
+                                  (c.contractorId ? contractorNameMap.get(c.contractorId) : undefined) ||
+                                  '—'}
+                              </div>
+                              {c.orderStatus && (
+                                <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 text-[10px] font-semibold">
+                                  {CONTRACTOR_ORDER_STATUS_LABELS[c.orderStatus] || c.orderStatus}
+                                </span>
+                              )}
                             </td>
                             <td className="py-2 px-3 whitespace-nowrap font-mono text-[11px]">
                               {c.dueDate ? (
@@ -5525,6 +5837,29 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                               ) : (
                                 <span className="text-slate-600 dark:text-slate-400">—</span>
                               )}
+                              {c.deliveryDueDate && (() => {
+                                const delEval = evaluateProjectDeadline(
+                                  c.deliveryDueDate,
+                                  projectDeadline,
+                                  {
+                                    isClosed:
+                                      c.orderStatus === 'delivered' || c.orderStatus === 'accepted',
+                                    timezone: appTimezone,
+                                  }
+                                );
+                                return (
+                                  <div
+                                    className={`mt-0.5 text-[10px] ${
+                                      delEval.isRed
+                                        ? 'text-rose-700 dark:text-rose-300 font-semibold'
+                                        : 'text-slate-600 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    Wyk.: {c.deliveryDueDate}
+                                    {delEval.showCounter && delEval.text ? ` (${delEval.text})` : ''}
+                                  </div>
+                                );
+                              })()}
                             </td>
                             <td className={`py-2 px-3 text-right font-mono whitespace-nowrap ${finance.isVatExempt ? 'text-slate-600 dark:text-slate-400' : 'font-bold text-slate-900 dark:text-slate-100'}`}>
                               {formatMoney(c.amountNet)} zł
@@ -5713,16 +6048,29 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                     </div>
 
                     <div>
-                      <label htmlFor="fin-cost-contractor" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
-                        Wykonawca / Rzeczoznawca
-                      </label>
-                      <input
-                        id="fin-cost-contractor"
-                        type="text"
-                        value={newCostContractor}
-                        onChange={(e) => setNewCostContractor(e.target.value)}
-                        placeholder="np. Biuro Geodezyjne"
-                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
+                      <ContractorCombobox
+                        id="fin-cost-contractor-combo"
+                        label="Kontrahent z bazy"
+                        contractors={contractors}
+                        value={newCostContractorId}
+                        activeOnly={true}
+                        allowClear
+                        compact
+                        currentUser={effectiveUser}
+                        onContractorCreated={onContractorCreated}
+                        allLabel="Brak przypisania"
+                        placeholder="Szukaj lub dodaj kontrahenta..."
+                        onChange={(cid, sel) => {
+                          setNewCostContractorId(cid);
+                          if (sel) {
+                            setNewCostContractor(sel.name);
+                            if (!newCostOrderStatus) {
+                              setNewCostOrderStatus('ordered');
+                            }
+                          } else if (!cid) {
+                            setNewCostContractor('');
+                          }
+                        }}
                       />
                     </div>
 
@@ -5746,7 +6094,17 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                       <select
                         id="fin-cost-status"
                         value={newCostStatus}
-                        onChange={(e) => setNewCostStatus(e.target.value as 'planned' | 'incurred' | 'paid')}
+                        onChange={(e) => {
+                          const st = e.target.value as 'planned' | 'incurred' | 'paid';
+                          setNewCostStatus(st);
+                          if (newCostAmountNetStr.trim() !== '') {
+                            const res = validateMoneyInput(
+                              newCostAmountNetStr,
+                              st === 'planned' ? { allowEmpty: false } : { requiredPositive: true }
+                            );
+                            setNewCostNetError(res.valid ? undefined : res.error);
+                          }
+                        }}
                         className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1.5 text-xs text-slate-900 dark:text-white"
                       >
                         <option value="planned">Planowany</option>
@@ -5757,6 +6115,63 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end pt-1">
+                    <div>
+                      <label htmlFor="fin-cost-contractor" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                        Wykonawca / Rzeczoznawca
+                      </label>
+                      <input
+                        id="fin-cost-contractor"
+                        type="text"
+                        value={newCostContractor}
+                        onChange={(e) => setNewCostContractor(e.target.value)}
+                        placeholder="np. Biuro Geodezyjne"
+                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="fin-cost-order-status" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                        Status zamówienia
+                      </label>
+                      <select
+                        id="fin-cost-order-status"
+                        value={newCostOrderStatus}
+                        onChange={(e) =>
+                          setNewCostOrderStatus(e.target.value as ContractorOrderStatus | '')
+                        }
+                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1.5 text-xs text-slate-900 dark:text-white"
+                      >
+                        <option value="">— Brak —</option>
+                        {CONTRACTOR_ORDER_STATUSES.map((st) => (
+                          <option key={st} value={st}>
+                            {CONTRACTOR_ORDER_STATUS_LABELS[st]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="fin-cost-ordered-at" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                        Data zlecenia
+                      </label>
+                      <input
+                        id="fin-cost-ordered-at"
+                        type="date"
+                        value={newCostOrderedAt}
+                        onChange={(e) => setNewCostOrderedAt(e.target.value)}
+                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1.5 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="fin-cost-delivery-due" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                        Termin wykonania
+                      </label>
+                      <input
+                        id="fin-cost-delivery-due"
+                        type="date"
+                        value={newCostDeliveryDueDate}
+                        onChange={(e) => setNewCostDeliveryDueDate(e.target.value)}
+                        className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1.5 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
                     <div>
                       <label htmlFor="fin-cost-type" className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
                         Rodzaj
@@ -5797,7 +6212,9 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                         ))}
                       </select>
                     </div>
-                    <div className="sm:col-span-2 flex items-center gap-2">
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end pt-1">
+                    <div className="sm:col-span-4 flex items-center gap-2">
                       <label htmlFor="fin-cost-invoice" className="text-[11px] text-slate-600 dark:text-slate-400 shrink-0">
                         Nr faktury:
                       </label>
@@ -5810,13 +6227,15 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                         className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded px-2 py-1.5 text-xs"
                       />
                     </div>
-                    <button
-                      type="submit"
-                      disabled={!canSubmitNewCost}
-                      className="px-5 py-1.5 bg-rose-700 hover:bg-rose-800 disabled:opacity-40 text-white rounded font-medium text-xs transition-colors shadow-xs"
-                    >
-                      + Zapisz koszt
-                    </button>
+                    <div className="sm:col-span-2 flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={!canSubmitNewCost}
+                        className="px-5 py-1.5 bg-rose-700 hover:bg-rose-800 disabled:opacity-40 text-white rounded font-medium text-xs transition-colors shadow-xs"
+                      >
+                        + Zapisz koszt
+                      </button>
+                    </div>
                   </div>
                 </form>
               )}
@@ -6310,6 +6729,59 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                     </option>
                   ))}
                 </select>
+              </div>
+              <ContractorCombobox
+                id="move-quote-contractor"
+                label="Kontrahent z bazy"
+                contractors={contractors}
+                value={moveQuoteContractorId}
+                activeOnly={true}
+                allowClear
+                compact
+                currentUser={effectiveUser}
+                onContractorCreated={onContractorCreated}
+                allLabel="Brak przypisania"
+                placeholder="Szukaj lub dodaj kontrahenta..."
+                onChange={(cid) => {
+                  setMoveQuoteContractorId(cid);
+                  if (cid && !moveQuoteOrderStatus) {
+                    setMoveQuoteOrderStatus('ordered');
+                  }
+                }}
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor="move-quote-order-status" className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Status zamówienia
+                  </label>
+                  <select
+                    id="move-quote-order-status"
+                    value={moveQuoteOrderStatus}
+                    onChange={(e) =>
+                      setMoveQuoteOrderStatus(e.target.value as ContractorOrderStatus | '')
+                    }
+                    className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1.5 text-xs text-slate-900 dark:text-white"
+                  >
+                    <option value="">— Brak —</option>
+                    {CONTRACTOR_ORDER_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {CONTRACTOR_ORDER_STATUS_LABELS[st]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="move-quote-delivery-due" className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Termin wykonania
+                  </label>
+                  <input
+                    id="move-quote-delivery-due"
+                    type="date"
+                    value={moveQuoteDeliveryDueDate}
+                    onChange={(e) => setMoveQuoteDeliveryDueDate(e.target.value)}
+                    className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1.5 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
