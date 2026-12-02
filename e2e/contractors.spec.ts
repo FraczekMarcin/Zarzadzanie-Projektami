@@ -419,6 +419,8 @@ test.describe.serial('P85: Kontrahenci — interfejs, zamówienia z kosztów, pr
     await copyDialog.getByRole('button', { name: 'Utwórz projekt' }).click();
     expect((await copyResPromise).status()).toBe(201);
     await expect(copyDialog).toHaveCount(0);
+    await expect(detailDialog.getByText(/Projekt:/i)).toBeVisible();
+    await detailDialog.getByRole('button', { name: 'Zamknij szczegóły przetargu' }).click();
     await expect(detailDialog).toHaveCount(0);
 
     // Sprawdź w Ekonomii lub Projektach czy koszt 'Geodezja powykonawcza' (0,00 zł) ma kontrahenta Geo-System
@@ -433,12 +435,12 @@ test.describe.serial('P85: Kontrahenci — interfejs, zamówienia z kosztów, pr
     await page.getByRole('button', { name: 'Ustawienia systemu' }).click();
     const settingsDialog = page.getByRole('dialog', { name: /Ustawienia Pracowni/i });
     await expect(settingsDialog).toBeVisible();
-    await settingsDialog.getByRole('tab', { name: 'Kontrahenci', exact: true }).click();
+    await settingsDialog.getByRole('tab', { name: /^Kontrahenci/i }).click();
     await expect(settingsDialog.getByRole('heading', { name: /Kategorie usług kontrahentów/i })).toBeVisible();
 
     await settingsDialog.getByLabel('Nazwa nowej kategorii usług').fill('Laboratorium');
     await settingsDialog.getByRole('button', { name: 'Dodaj kategorię' }).click();
-    await expect(settingsDialog.getByText('Laboratorium')).toBeVisible();
+    await expect(settingsDialog.getByText('Laboratorium', { exact: true })).toBeVisible();
 
     // Import CSV kontrahentów (nowy wpis 'Geo-System Duplikat')
     await settingsDialog.getByRole('button', { name: 'Importuj kontrahentów z CSV' }).click();

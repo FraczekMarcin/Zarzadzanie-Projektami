@@ -213,8 +213,12 @@ test.describe.serial('Testy end-to-end aplikacji Zarządzanie Projektami', () =>
     const tabNames = [
       'Wygląd & Motyw',
       'Zmienne & Terminy',
+      'Zamawiający',
+      'Kontrahenci',
       'Firmy',
+      'Szablony projektów',
       'Użytkownicy & Zgody',
+      'Uprawnienia',
       'Dziennik bezpieczeństwa',
       'Poczta (SMTP)',
       'Powiadomienia',
@@ -291,6 +295,8 @@ test.describe.serial('Testy end-to-end aplikacji Zarządzanie Projektami', () =>
     await page.getByRole('button', { name: /Kosztorys i wyceny projektu/i }).first().click();
     const financialsDialog = page.getByRole('dialog', { name: 'Osiedle Parkowe E2E' });
     await expect(financialsDialog).toBeVisible();
+    await financialsDialog.getByRole('tab', { name: /Odbiory częściowe/i }).click();
+    await expect(financialsDialog.getByRole('tab', { name: /Odbiory częściowe/i })).toHaveAttribute('aria-selected', 'true');
     await financialsDialog.getByRole('button', { name: 'Zamknij finanse projektu' }).click();
     await expect(financialsDialog).toHaveCount(0);
     await page.getByRole('button', { name: 'Kafelki', exact: true }).click();
@@ -300,6 +306,27 @@ test.describe.serial('Testy end-to-end aplikacji Zarządzanie Projektami', () =>
     await page.getByRole('button', { name: 'Osiedle Parkowe E2E' }).click();
     await expect(page.getByRole('heading', { name: /Osiedle Parkowe E2E/ })).toBeVisible();
     await page.getByRole('button', { name: 'Powrót do listy' }).click();
+
+    // Otwarcie widoku Przetargi oraz modalu Nowy przetarg bez błędów konsoli ani CSP
+    await nav.getByRole('button', { name: 'Przetargi', exact: true }).click();
+    await expect(nav.getByRole('button', { name: 'Przetargi', exact: true })).toHaveAttribute('aria-current', 'page');
+    await page.getByRole('button', { name: /Dodaj przetarg/i }).click();
+    const tenderModal = page.getByRole('dialog', { name: /Nowy przetarg/i });
+    await expect(tenderModal).toBeVisible();
+    await tenderModal.getByRole('button', { name: 'Anuluj' }).click();
+    await expect(tenderModal).toHaveCount(0);
+
+    // Otwarcie widoku Kontrahenci (lista, Wg terminów, modal Nowy kontrahent) bez błędów konsoli ani CSP
+    await nav.getByRole('button', { name: 'Kontrahenci', exact: true }).click();
+    await expect(nav.getByRole('button', { name: 'Kontrahenci', exact: true })).toHaveAttribute('aria-current', 'page');
+    await page.getByRole('tab', { name: 'Wg terminów' }).click();
+    await expect(page.getByRole('tab', { name: 'Wg terminów' })).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('tab', { name: 'Lista kontrahentów' }).click();
+    await page.getByRole('button', { name: /Nowy kontrahent/i }).click();
+    const newContractorModal = page.getByRole('dialog', { name: /Nowy kontrahent/i });
+    await expect(newContractorModal).toBeVisible();
+    await newContractorModal.getByRole('button', { name: 'Anuluj' }).click();
+    await expect(newContractorModal).toHaveCount(0);
 
     await nav.getByRole('button', { name: 'Drzewo zadań', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Rozwijane Drzewo Zadań i Gałęzi' })).toBeVisible();

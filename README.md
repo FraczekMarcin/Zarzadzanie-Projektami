@@ -608,6 +608,60 @@ Aplikacja wspiera pełny tryb ciemny (`html.dark`) wraz z automatycznym wykrywan
 
 ---
 
+## 🔐 Uprawnienia
+
+System udostępnia warstwowy model uprawnień (`src/utils/permissions.ts`) konfigurowany przez administratora w zakładce **Ustawienia → Uprawnienia**:
+
+- **Źródła uprawnień:** rolę bazową (`admin`, `project_manager`, `developer`, `tester`, `viewer`), definiowalne **grupy uprawnień** (do 50 grup), indywidualne **nadania** (`permissionGrants`) i **wyłączenia** (`permissionDenials`, mające najwyższy priorytet poza rolą `admin`) oraz uprawnienia wynikające z **członkostwa w firmie** (`companyMemberPermissions`) obowiązujące wyłącznie dla projektów, przetargów i kontrahentów danej firmy.
+- **Zabezpieczenie serwerowe i w UI:** te same reguły `can(user, permission, resource, context)` działają w endpointach API i w komponentach interfejsu (m.in. dla projektów, zadań, finansów, ekonomii, przetargów, kontrahentów, bazy zamawiających, szablonów projektów, kosza oraz raportów tygodniowych `reports.view`).
+
+---
+
+## 🏛️ Zamawiający
+
+Centralny katalog zamawiających (`src/utils/clients.ts`, `/api/clients`) przechowuje bazę inwestorów publicznych i prywatnych wykorzystywaną w projektach i przetargach:
+
+- **Zarządzanie i wyszukiwanie:** administrator i upoważnieni użytkownicy (`clients.edit`) zarządzają bazą (do 2000 wpisów z unikalną nazwą, nazwą skróconą, NIP-em, adresem, osobą kontaktową, telefonem i e-mailem) w zakładce **Ustawienia → Zamawiający**, z podglądem powiązanych projektów i przetargów oraz bezpiecznym scalaniem duplikatów.
+- **Autouzupełnianie i synchronizacja:** w formularzach projektu, przetargu oraz finansach komponent `ClientCombobox` wyszukuje zamawiających bez rozróżniania wielkości liter i polskich znaków diakrytycznych, a dane przypisanego zamawiającego mogą być kopiowane do projektu lub zapisywane z powrotem do katalogu.
+
+---
+
+## 🗂️ Rodzaje projektów
+
+Administrator konfiguruje słownik **Rodzaje projektów** w zakładce **Ustawienia → Zmienne & Terminy** (`src/utils/projectMeta.ts`, `src/utils/variablesSchema.ts`):
+
+- **Struktura dwupoziomowa:** do 30 rodzajów projektów (każdy z etykietą, kolorem i statusem aktywności), z których każdy może zawierać do 30 podrodzajów (np. *Projekt Budowlany*, *Projekt Wykonawczy*, *MDCP*, *Geologia*).
+- **Wykorzystanie w systemie:** rodzaje i podrodzaje służą do kategoryzacji projektów, składowych ofert przetargowych, **odbiorów częściowych** oraz pozycji kosztów, a także do filtrowania i grupowania przychodów i kosztów w widoku **Ekonomia**.
+
+---
+
+## 📦 Odbiory częściowe
+
+Zakładka **Odbiory częściowe** w oknie finansów projektu (`ProjectFinancialsModal`, `src/utils/finance.ts`) pozwala rozbić projekt na elementy odbierane i rozliczane oddzielnie:
+
+- **Elementy i status VAT firmy:** każdy element (maks. 100 na projekt, wprowadzany ręcznie lub przenoszony ze składowych wygranego przetargu) zawiera nazwę, rodzaj/podrodzaj, kwotę netto i brutto (automatycznie wg statusu płatnika VAT firmy), planowaną datę odbioru oraz status odbioru z datą.
+- **Powiązanie z płatnościami i harmonogramem:** bezpośrednio z elementu można utworzyć transzę płatności (`PaymentTranche.milestoneId`) oraz zadanie w harmonogramie Gantta (`scheduledTaskId`). Przełącznik **Wartość z elementów** synchronizuje wartość bazową projektu z sumą elementów, a przy wyłączonej synchronizacji różnica sum wyświetla nieblokujące ostrzeżenie.
+
+---
+
+## 🤝 Kontrahenci
+
+Moduł **Kontrahenci** (`?view=contractors`, `src/utils/contractors.ts`, `src/components/ContractorsView.tsx`) spaja rejestr podwykonawców z kosztami w ekonomii projektów:
+
+- **Jedno źródło danych dla zamówień:** zamówienie u podwykonawcy to istniejąca pozycja kosztu (`CostItem` z przypisanym `contractorId`, statusem realizacji `planned | ordered | in_progress | delivered | accepted`, datą zamówienia, terminem wykonania, datą dostarczenia i opcją wyciszenia przypomnień) — zmiany statusu i terminu w panelu kontrahenta zapisują się bezpośrednio w ekonomii projektu.
+- **Widok, terminy i przypomnienia e-mail:** widok główny oferuje wyszukiwanie, sortowanie, karty podsumowania (otwarte zamówienia, po terminie, w tym tygodniu), panel boczny szczegółów kontrahenta z edycją w wierszu, zakładkę **Wg terminów** z eksportem CSV oraz konfigurację kategorii usług i importu CSV/scalania duplikatów w **Ustawienia → Kontrahenci**. Serwer obsługuje automatyczne i ręczne przypomnienia e-mail do kontrahentów (z podglądem przed wysyłką i historią wysłanych wiadomości).
+
+---
+
+## ⏳ Ostrzeżenia o terminach
+
+System wyświetla licznik dni do terminu zakończenia projektów i zamówień podwykonawców (`src/utils/deadlines.ts`):
+
+- **Progi i kolorystyka:** w zakładce **Ustawienia → Zmienne & Terminy** administrator ustala próg ostrzegawczy (`warnDays`, domyślnie `30` dni) i próg krytyczny (`criticalDays`, domyślnie `7` dni) oraz opcję pulsowania terminów krytycznych (`blinkEnabled`).
+- **Strefa czasowa i dostępność:** liczba dni wyliczana jest w strefie czasowej aplikacji bez wrażliwości na zmiany czasu DST (`dziś`, `jutro`, `za N dni`, `N dni po terminie`), dla zamkniętych projektów licznik jest wygaszany, a użytkownik może wyłączyć miganie lokalnie w ustawieniach konta (dodatkowo respektowane jest systemowe `prefers-reduced-motion`).
+
+---
+
 ## 📋 Logi i diagnostyka kontenerów Docker
 
 Usługi kontenerowe posiadają włączoną rotację logów (`driver: json-file`, `max-size: 10m`, `max-file: 3`), co zabezpiecza serwer przed wyczerpaniem miejsca na dysku. Serwer aplikacji loguje zdarzenia ustrukturyzowanym loggerem (`src/server/logger.ts`) z prefiksem czasu ISO i poziomu (lub jedną linią JSON przy `LOG_FORMAT=json`), bez zapisywania adresów e-mail, imion i nazwisk użytkowników oraz bez nagłówków lub ciasteczek.
@@ -685,7 +739,7 @@ W przypadku niepowodzenia testów raport HTML jest zapisywany w katalogu `playwr
 
 ## ♿ Testy dostępności
 
-Automatyczny audyt dostępności (`e2e/a11y.spec.ts`) korzysta z `@axe-core/playwright` (`wcag2a`, `wcag2aa`) i skanuje dla zalogowanego administratora wszystkie główne widoki oraz okna dialogowe (ekran logowania, listę zadań, **Drzewo zadań** wraz z oknem przenoszenia zadania, Tablicę Kanban, Harmonogram Gantta, przegląd projektów w widoku kafelków i listy, okno finansów projektu, widok **Ekonomia** wraz ze szczegółami, Kosz, szczegóły zadania, okno zadania, okno filtrowanych zadań, centrum archiwizacji, wszystkie 12 zakładek Ustawień w tym **Firmy**, sekcje dysku i podsumowania tygodniowego, zakładkę Zaufane urządzenia w oknie konta oraz okno synchronizacji kalendarza) w trybie **jasnym** i **ciemnym**.
+Automatyczny audyt dostępności (`e2e/a11y.spec.ts`) korzysta z `@axe-core/playwright` (`wcag2a`, `wcag2aa`) i skanuje dla zalogowanego administratora wszystkie główne widoki oraz okna dialogowe (ekran logowania, listę zadań, **Drzewo zadań** wraz z oknem przenoszenia zadania, Tablicę Kanban, Harmonogram Gantta, przegląd projektów w widoku kafelków i listy, wszystkie 5 zakładek okna finansów projektu wraz z **Odbiorami częściowymi**, widok **Ekonomia** wraz ze szczegółami, moduł **Przetargi** ze szczegółami, kopiowaniem i formularzem, moduł **Kontrahenci** wraz z panelem szczegółów i zakładką **Wg terminów**, Kosz, szczegóły zadania, okno zadania, okno filtrowanych zadań, centrum archiwizacji, wszystkie 16 zakładek Ustawień w tym **Zamawiający**, **Kontrahenci**, **Szablony projektów**, **Firmy**, **Uprawnienia**, sekcje dysku i podsumowania tygodniowego, zakładkę Zaufane urządzenia w oknie konta oraz okno synchronizacji kalendarza) w trybie **jasnym** i **ciemnym**.
 
 ```bash
 # Uruchomienie wyłącznie audytu dostępności (wymaga uprzedniego npm run build)

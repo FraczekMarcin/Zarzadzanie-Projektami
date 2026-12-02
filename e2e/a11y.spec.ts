@@ -45,6 +45,7 @@ interface A11yViewScanResult {
 const SETTINGS_TABS: Array<{ key: string; name: string }> = [
   { key: 'settings-theme', name: 'Wygląd & Motyw' },
   { key: 'settings-variables', name: 'Zmienne & Terminy' },
+  { key: 'settings-clients', name: 'Zamawiający' },
   { key: 'settings-templates', name: 'Szablony projektów' },
   { key: 'settings-companies', name: 'Firmy' },
   { key: 'settings-contractors', name: 'Kontrahenci' },
@@ -448,6 +449,18 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
           'If-Match': `"${target.revision ?? 1}"`,
         },
         body: JSON.stringify({
+          milestones: [
+            ...(Array.isArray(target.milestones) ? target.milestones : []),
+            {
+              id: 'ms-a11y-1',
+              name: 'Etap I: Mapa do celów projektowych A11y',
+              amountNet: 3000,
+              amountGross: 3690,
+              plannedAcceptanceDate: '2026-12-22',
+              isAccepted: false,
+              source: 'manual',
+            },
+          ],
           costs: [
             ...(Array.isArray(target.costs) ? target.costs : []),
             {
@@ -579,7 +592,12 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
       await scanView(page, scanResults, 'project-financials-edit-quote', 'Okno finansów: Edycja wyceny', theme);
       await financialsModal.getByRole('button', { name: 'Anuluj', exact: true }).first().click();
 
-      // Zakładka 2: Lista kosztów i zadania (+ otwarty formularz edycji kosztu)
+      // Zakładka 2: Odbiory częściowe
+      await financialsModal.getByRole('tab', { name: /Odbiory częściowe/i }).click();
+      await expect(financialsModal.getByRole('tab', { name: /Odbiory częściowe/i })).toHaveAttribute('aria-selected', 'true');
+      await scanView(page, scanResults, 'project-financials-milestones', 'Okno finansów: Odbiory częściowe', theme);
+
+      // Zakładka 3: Lista kosztów i zadania (+ otwarty formularz edycji kosztu)
       await financialsModal.getByRole('tab', { name: /Lista kosztów i zadania/i }).click();
       await expect(financialsModal.getByRole('tab', { name: /Lista kosztów i zadania/i })).toHaveAttribute('aria-selected', 'true');
       await scanView(page, scanResults, 'project-financials-costs', 'Okno finansów: Koszty i zadania', theme);
