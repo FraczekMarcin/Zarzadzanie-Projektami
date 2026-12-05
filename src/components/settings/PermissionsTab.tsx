@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ScrollRegion } from '../ScrollRegion';
 import {
   Building2,
   Check,
@@ -689,7 +690,7 @@ export const PermissionsTab: React.FC<PermissionsTabProps> = ({
           </div>
 
           <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-            <div className="overflow-x-auto">
+            <ScrollRegion label="Tabela macierzy uprawnień ról" className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
                   <tr>
@@ -763,7 +764,7 @@ export const PermissionsTab: React.FC<PermissionsTabProps> = ({
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ScrollRegion>
           </div>
 
           <FormError
@@ -919,7 +920,7 @@ export const PermissionsTab: React.FC<PermissionsTabProps> = ({
           </div>
 
           <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-            <div className="overflow-x-auto">
+            <ScrollRegion label="Tabela użytkowników i ich uprawnień" className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
                   <tr>
@@ -1011,7 +1012,7 @@ export const PermissionsTab: React.FC<PermissionsTabProps> = ({
                   })}
                 </tbody>
               </table>
-            </div>
+            </ScrollRegion>
           </div>
         </div>
       )}

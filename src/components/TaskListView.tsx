@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import { Task, Project, User, Priority, TaskStatus, Company } from '../types';
 import { generateGoogleCalendarUrl } from '../utils/calendar';
 import { 
@@ -321,7 +322,7 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
       </div>
 
       {/* High Density Table */}
-      <div className="overflow-x-auto">
+      <ScrollRegion label="Tabela listy zadań" className="overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-800/60 text-[11px] font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider">
@@ -629,7 +630,7 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
             )}
           </tbody>
         </table>
-      </div>
+      </ScrollRegion>
     </div>
   );
 };

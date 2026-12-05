@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ScrollRegion } from '../ScrollRegion';
 import type { Client, ClientKind, User } from '../../types';
 import {
   CLIENT_KIND_LABELS,
@@ -726,7 +727,7 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
             <span>Wczytywanie zamawiających...</span>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <ScrollRegion label="Tabela zamawiających" className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
                 <tr>
@@ -879,7 +880,7 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                 )}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
         )}
       </div>
 
@@ -1298,7 +1299,7 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
               </button>
             </div>
 
-            <div className="p-5 overflow-y-auto space-y-3">
+            <ScrollRegion label="Zawartość okna importu zamawiających z CSV" className="p-5 overflow-y-auto space-y-3">
               <FormError
                 id={`${uid}-import-error`}
                 error={importSubmit.submitError}
@@ -1345,17 +1346,22 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                   </div>
 
                   {csvPreview.errors.length > 0 && (
-                    <ul className="space-y-1 text-[11px] text-rose-700 dark:text-rose-300 max-h-28 overflow-y-auto">
+                    <ScrollRegion label="Lista błędów importu zamawiających CSV" className="max-h-28 overflow-y-auto">
+                      <ul className="space-y-1 text-[11px] text-rose-700 dark:text-rose-300">
                       {csvPreview.errors.map((err, i) => (
                         <li key={`${err.rowNumber}-${i}`}>
                           Wiersz {err.rowNumber}: {err.message}
                         </li>
                       ))}
-                    </ul>
+                      </ul>
+                    </ScrollRegion>
                   )}
 
                   {csvPreview.rows.length > 0 && (
-                    <div className="max-h-40 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                    <ScrollRegion
+                      label="Podgląd wierszy importu zamawiających CSV"
+                      className="max-h-40 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
                       <table className="w-full text-left text-[11px]">
                         <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
                           <tr>
@@ -1388,11 +1394,11 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                           ))}
                         </tbody>
                       </table>
-                    </div>
+                    </ScrollRegion>
                   )}
                 </div>
               )}
-            </div>
+            </ScrollRegion>
 
             <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-900 dark:text-slate-100 flex flex-wrap items-center justify-end gap-2">
               <button

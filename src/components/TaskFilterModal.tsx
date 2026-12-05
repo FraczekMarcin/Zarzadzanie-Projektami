@@ -1,4 +1,5 @@
 import React, { useId, useRef } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import { Task, Project, User } from '../types';
 import { 
   X, 
@@ -136,7 +137,7 @@ export const TaskFilterModal: React.FC<TaskFilterModalProps> = ({
         </div>
 
         {/* Task List */}
-        <div className="p-6 overflow-y-auto space-y-3 flex-1">
+        <ScrollRegion label="Lista przefiltrowanych zadań" className="p-6 overflow-y-auto space-y-3 flex-1">
           {currentList.length === 0 ? (
             <div className="text-center py-12 text-slate-600 dark:text-slate-400 text-xs">
               <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto mb-2 opacity-90" aria-hidden="true" />
@@ -248,7 +249,7 @@ export const TaskFilterModal: React.FC<TaskFilterModalProps> = ({
               );
             })
           )}
-        </div>
+        </ScrollRegion>
 
         {/* Footer */}
         <div className="px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">

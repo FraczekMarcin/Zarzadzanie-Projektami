@@ -92,6 +92,7 @@ test.describe.serial('System uprawnień, grup i przypisań do firm — interfejs
   let devPage: Page;
   let projectAKey = '';
   let projectBKey = '';
+  let projectBId = '';
 
   test.beforeAll(async ({ browser }) => {
     tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zp-e2e-permissions-'));
@@ -206,7 +207,9 @@ test.describe.serial('System uprawnień, grup i przypisań do firm — interfejs
     if (!projBRes.ok) {
       throw new Error(`create project B failed: ${projBRes.status} ${await projBRes.text()}`);
     }
-    projectBKey = (await projBRes.json()).project.key;
+    const projBJson = await projBRes.json();
+    projectBKey = projBJson.project.key;
+    projectBId = projBJson.project.id;
 
     adminContext = await browser.newContext();
     devContext = await browser.newContext();
@@ -260,7 +263,7 @@ test.describe.serial('System uprawnień, grup i przypisań do firm — interfejs
     );
     await settingsDialog.getByRole('button', { name: 'Zapisz uprawnienia ról' }).click();
     expect((await saveEnablePromise).status()).toBe(200);
-    await expect(settingsDialog.getByText('Zapisano uprawnienia ról.')).toBeVisible();
+    await expect(settingsDialog.getByText(/Zapisano uprawnienia ról/)).toBeVisible();
 
     // SSE odświeża uprawnienia zalogowanego dewelopera w locie — bez page.reload()
     await expect(devNav.getByRole('button', { name: 'Przetargi', exact: true })).toBeVisible();
@@ -282,7 +285,12 @@ test.describe.serial('System uprawnień, grup i przypisań do firm — interfejs
 
   test('2) utworzenie grupy, przypisanie do użytkownika z podglądem efektywnych uprawnień oraz usunięcie grupy z ostrzeżeniem o liczbie członków', async () => {
     const devNav = devPage.getByRole('navigation', { name: 'Główna nawigacja' });
-    await expect(devNav.getByRole('button', { name: 'Kosz', exact: true })).toHaveCount(0);
+    await devPage.getByRole('button', { name: 'Ustawienia systemu' }).click();
+    const devSettingsBefore = devPage.getByRole('dialog', { name: /Ustawienia Pracowni/i });
+    await expect(devSettingsBefore).toBeVisible();
+    await expect(devSettingsBefore.getByRole('tab', { name: 'Szablony projektów' })).toHaveCount(0);
+    await devSettingsBefore.getByRole('button', { name: 'Zamknij ustawienia' }).click();
+    await expect(devSettingsBefore).toHaveCount(0);
 
     const settingsDialog = await openSettingsPermissionsTab(adminPage);
 
@@ -307,15 +315,15 @@ test.describe.serial('System uprawnień, grup i przypisań do firm — interfejs
     await groupDialog.getByRole('button', { name: 'Utwórz grupę' }).click();
     expect((await createGroupPromise).status()).toBe(201);
     await expect(groupDialog).toHaveCount(0);
-    await expect(settingsDialog.getByText('Kosz i Szablony')).toBeVisible();
+    await expect(settingsDialog.getByText('Kosz i Szablony', { exact: true })).toBeVisible();
 
     // Przypisanie grupy do dewelopera z podzakładki Użytkownicy + sprawdzenie podglądu źródeł
-    await settingsDialog.getByRole('tab', { name: /^Użytkownicy/i }).click();
+    await settingsDialog.getByRole('tab', { name: /^Użytkownicy \(\d+\)$/i }).click();
     const devRow = settingsDialog.locator('tr', { hasText: DEV_EMAIL });
     await devRow.getByRole('button', { name: 'Edytuj dostęp' }).click();
 
     const accessModal = adminPage.getByRole('dialog', {
-      name: /Uprawnienia użytkownika: Jan Deweloper/i,
+      name: /Dostęp i uprawnienia: Jan Deweloper/i,
     });
     await expect(accessModal).toBeVisible();
 
@@ -370,7 +378,12 @@ test.describe.serial('System uprawnień, grup i przypisań do firm — interfejs
     expect((await deleteGroupPromise).status()).toBe(200);
     await expect(delDialog).toHaveCount(0);
 
-    await expect(devNav.getByRole('button', { name: 'Kosz', exact: true })).toHaveCount(0);
+    await devPage.getByRole('button', { name: 'Ustawienia systemu' }).click();
+    const devSettingsAfter = devPage.getByRole('dialog', { name: /Ustawienia Pracowni/i });
+    await expect(devSettingsAfter).toBeVisible();
+    await expect(devSettingsAfter.getByRole('tab', { name: 'Szablony projektów' })).toHaveCount(0);
+    await devSettingsAfter.getByRole('button', { name: 'Zamknij ustawienia' }).click();
+    await expect(devSettingsAfter).toHaveCount(0);
 
     await settingsDialog.getByRole('button', { name: 'Zamknij ustawienia' }).click();
     await expect(settingsDialog).toHaveCount(0);
@@ -393,8 +406,9 @@ test.describe.serial('System uprawnień, grup i przypisań do firm — interfejs
 
     const companyACard = settingsDialog
       .locator('div.rounded-xl')
-      .filter({ has: settingsDialog.getByLabel('Dodaj użytkownika do firmy Firma Alfa') })
-      .first();
+      .filter({ hasText: 'Firma Alfa' })
+      .filter({ hasText: 'Przypisani członkowie:' })
+      .last();
 
     const assignPromise = adminPage.waitForResponse(
       (res) =>
@@ -421,17 +435,32 @@ test.describe.serial('System uprawnień, grup i przypisań do firm — interfejs
     // Deweloper widzi projekty: ALFA (Firma A) może edytować, BETA (Firma B) ma wyłączoną edycję
     const devNav = devPage.getByRole('navigation', { name: 'Główna nawigacja' });
     await devNav.getByRole('button', { name: 'Projekty', exact: true }).click();
-    await expect(devPage.getByRole('heading', { name: /Rejestr Projektów/i })).toBeVisible();
+    await expect(
+      devPage.getByRole('heading', { name: /Katalog Tematów i Projektów Pracowni/i })
+    ).toBeVisible();
 
     const editAlfaBtn = devPage.getByRole('button', { name: `Edytuj projekt ${projectAKey}` }).first();
-    const editBetaBtn = devPage.getByRole('button', { name: `Edytuj projekt ${projectBKey}` }).first();
+    const editBetaBtn = devPage.getByRole('button', { name: `Edytuj projekt ${projectBKey}` });
 
     await expect(editAlfaBtn).toBeEnabled();
-    await expect(editBetaBtn).toBeDisabled();
-    await expect(editBetaBtn).toHaveAttribute(
-      'title',
-      'Brak uprawnienia: projects.edit. Poproś administratora.'
-    );
+    await expect(
+      devPage
+        .locator('[data-testid="project-tile"], [data-testid="project-row"]')
+        .filter({ hasText: 'Beta Hala' })
+    ).toHaveCount(0);
+    await expect(editBetaBtn).toHaveCount(0);
+
+    // Próba bezpośredniej edycji projektu Firmy B przez API kończy się 403
+    const forbiddenStatus = await devPage.evaluate(async (pid) => {
+      const r = await fetch(`/api/projects/${encodeURIComponent(pid)}`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Próba nieuprawnionej edycji' }),
+      });
+      return r.status;
+    }, projectBId);
+    expect(forbiddenStatus).toBe(403);
 
     // Rzeczywista edycja i zapis projektu ALFA powodzi się
     await editAlfaBtn.click();
@@ -440,10 +469,16 @@ test.describe.serial('System uprawnień, grup i przypisań do firm — interfejs
     await editModal.getByLabel(/Nazwa pełna/i).fill('Alfa Budynek (edytowany przez członka firmy)');
 
     const saveProjPromise = devPage.waitForResponse(
-      (res) => res.url().includes('/api/projects/') && res.request().method() === 'PUT'
+      (res) =>
+        res.url().includes('/api/projects/') &&
+        (res.request().method() === 'PATCH' || res.request().method() === 'PUT')
     );
     await editModal.getByRole('button', { name: 'Zapisz zmiany w projekcie' }).click();
     expect((await saveProjPromise).status()).toBe(200);
-    await expect(devPage.getByText('Alfa Budynek (edytowany przez członka firmy)').first()).toBeVisible();
+    await expect(
+      devPage
+        .locator('[data-testid="project-tile"], [data-testid="project-row"]')
+        .filter({ hasText: 'Alfa Budynek (edytowany przez członka firmy)' })
+    ).toBeVisible();
   });
 });

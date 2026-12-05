@@ -1,6 +1,7 @@
 import React from 'react';
 import { Copy, Check } from 'lucide-react';
 import { INSTALL_COMMAND, UPDATE_COMMAND } from '../../data/dockerConfig';
+import { ScrollRegion } from '../ScrollRegion';
 
 export interface DockerTabProps {
   copiedKey: string | null;
@@ -34,9 +35,14 @@ export const DockerTab: React.FC<DockerTabProps> = ({ copiedKey, onCopyCode }) =
               <span>{copiedKey === 'install-cmd' ? 'Skopiowano' : 'Kopiuj komendę'}</span>
             </button>
           </div>
-          <pre className="text-xs font-mono bg-slate-900 text-emerald-400 p-2.5 rounded border border-slate-700 overflow-x-auto select-all">
-            {INSTALL_COMMAND}
-          </pre>
+          <ScrollRegion
+            label="Polecenie pierwszej instalacji Docker na serwerze Linux"
+            className="bg-slate-900 rounded border border-slate-700 overflow-x-auto"
+          >
+            <pre className="text-xs font-mono text-emerald-400 p-2.5 select-all">
+              {INSTALL_COMMAND}
+            </pre>
+          </ScrollRegion>
           <p className="text-[11px] text-slate-600 dark:text-slate-400">
             Weryfikuje środowisko Docker, tworzy bezpieczny plik .env z kluczem APP_SECRET, katalog backups, zadanie crona dla kopii zapasowych oraz uruchamia aplikację.
           </p>
@@ -56,9 +62,14 @@ export const DockerTab: React.FC<DockerTabProps> = ({ copiedKey, onCopyCode }) =
               <span>{copiedKey === 'update-cmd' ? 'Skopiowano' : 'Kopiuj komendę'}</span>
             </button>
           </div>
-          <pre className="text-xs font-mono bg-slate-900 text-emerald-400 p-2.5 rounded border border-slate-700 overflow-x-auto select-all">
-            {UPDATE_COMMAND}
-          </pre>
+          <ScrollRegion
+            label="Polecenie bezpiecznej aktualizacji aplikacji Docker"
+            className="bg-slate-900 rounded border border-slate-700 overflow-x-auto"
+          >
+            <pre className="text-xs font-mono text-emerald-400 p-2.5 select-all">
+              {UPDATE_COMMAND}
+            </pre>
+          </ScrollRegion>
           <p className="text-[11px] text-slate-600 dark:text-slate-400">
             Wykonuje kopię zapasową stanu bazy, pobiera najnowszy kod z GitHub i przebudowuje kontener z zachowaniem trwałego wolumenu danych.
           </p>

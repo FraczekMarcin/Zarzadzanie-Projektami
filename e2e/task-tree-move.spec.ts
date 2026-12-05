@@ -242,8 +242,9 @@ test.describe.serial('P66: Przesuwanie zadań w drzewie (E2E)', () => {
 
     // Ogłoszenie aria-live oraz toast 'Przeniesiono zadanie.' z 'Cofnij'
     await expect(page.getByText(`Przeniesiono zadanie ${taskChildA.code} pod ${taskTargetB.code}`)).toBeAttached();
-    await expect(page.getByText('Przeniesiono zadanie.')).toBeVisible();
-    const undoBtn = page.getByRole('button', { name: 'Cofnij' });
+    const moveToast = page.getByRole('status').filter({ hasText: 'Przeniesiono zadanie.' });
+    await expect(moveToast).toBeVisible();
+    const undoBtn = moveToast.getByRole('button', { name: 'Cofnij' });
     await expect(undoBtn).toBeVisible();
 
     // Gałąź B (była 'done') powinna zostać otwarta ponownie ('W toku'), bo dostała nieukończone podzadanie
@@ -255,6 +256,7 @@ test.describe.serial('P66: Przesuwanie zadań w drzewie (E2E)', () => {
     );
     await undoBtn.click();
     expect((await undoPatchPromise).status()).toBe(200);
+    await expect(page.getByRole('status').filter({ hasText: 'Cofnięto przeniesienie.' })).toBeVisible();
     await expect(rowTargetB).toContainText('Ukończone');
 
     // 3. Przenieś Podzadanie A1 na Poziom główny przez okno przenoszenia (skrót Alt+M)

@@ -165,10 +165,14 @@ export function useServerSync({
         }
         setHasLoadedState(true);
         if (showNotification) {
-          setNotificationToast({
-            message: 'Zmiany od innych użytkowników zostały pobrane',
-            type: 'info',
-          });
+          setNotificationToast((prev) =>
+            prev
+              ? prev
+              : {
+                  message: 'Zmiany od innych użytkowników zostały pobrane',
+                  type: 'info',
+                }
+          );
         }
       }
     } catch (err) {

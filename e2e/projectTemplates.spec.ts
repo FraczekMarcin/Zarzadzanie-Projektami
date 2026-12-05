@@ -248,8 +248,12 @@ test.describe.serial('Szablony projektów — Ustawienia i współdzielenie mię
 
       // Przejdź do widoku Drzewa zadań i sprawdź wyedytowane zadanie oraz brak odznaczonego podzadania
       await freshPage.getByRole('button', { name: 'Drzewo zadań' }).click();
-      await expect(freshPage.getByText('Projekt konstrukcji po edycji E2E')).toBeVisible();
-      await expect(freshPage.getByText('Obliczenia statyczne fundamentów')).toHaveCount(0);
+      await expect(
+        freshPage.locator('[data-tree-row-id]').filter({ hasText: 'Projekt konstrukcji po edycji E2E' })
+      ).toBeVisible();
+      await expect(
+        freshPage.locator('[data-tree-row-id]').filter({ hasText: 'Obliczenia statyczne fundamentów' })
+      ).toHaveCount(0);
     } finally {
       await freshContext.close();
     }

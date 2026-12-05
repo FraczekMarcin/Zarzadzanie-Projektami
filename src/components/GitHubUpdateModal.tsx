@@ -1,4 +1,5 @@
 import React, { useState, useId, useRef } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import { 
   X, 
   GitBranch, 
@@ -141,7 +142,7 @@ export const GitHubUpdateModal: React.FC<GitHubUpdateModalProps> = ({
         </div>
 
         {/* Content */}
-        <div className="p-6 overflow-y-auto space-y-5">
+        <ScrollRegion label="Szczegóły aktualizacji z GitHub" className="p-6 overflow-y-auto space-y-5">
           {/* Release Highlights */}
           <div className="bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded-xl p-4 space-y-2">
             <h4 className="text-xs font-bold text-sky-950 dark:text-sky-200 uppercase tracking-wide flex items-center gap-1.5">
@@ -265,17 +266,20 @@ export const GitHubUpdateModal: React.FC<GitHubUpdateModalProps> = ({
               </div>
 
               {/* Exact terminal commands */}
-              <div className="bg-slate-950 text-slate-200 rounded-lg p-3 font-mono text-[11px] space-y-1 overflow-x-auto">
+              <ScrollRegion
+                label="Polecenia terminala aktualizacji z GitHub"
+                className="bg-slate-950 text-slate-200 rounded-lg p-3 font-mono text-[11px] space-y-1 overflow-x-auto"
+              >
                 <div className="text-slate-400 font-sans text-[10px]"># Komenda terminala na serwerze produkcyjnym Linux:</div>
                 <div className="text-sky-300">cd {INSTALL_TARGET_DIR}</div>
                 <div className="text-emerald-400">/bin/bash backup.sh</div>
                 <div className="text-amber-300">git pull origin main</div>
                 <div className="text-emerald-300 font-bold">docker compose up -d --build</div>
                 <div className="text-sky-400">docker compose ps</div>
-              </div>
+              </ScrollRegion>
             </div>
           )}
-        </div>
+        </ScrollRegion>
 
         {/* Footer */}
         <div className="px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">

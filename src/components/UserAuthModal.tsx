@@ -1,4 +1,5 @@
 import React, { useState, useRef, useId } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import { User, UserRole, ActivityLog } from '../types';
 import { 
   X, 
@@ -618,7 +619,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
 
         {/* Tab 1: User Switching with Password Requirement */}
         {activeTab === 'switch' && (
-          <div className="p-6 overflow-y-auto space-y-4 flex-1">
+          <ScrollRegion label="Lista profili użytkowników" className="p-6 overflow-y-auto space-y-4 flex-1">
             {currentUser && currentUser.id && (
               <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 space-y-2">
                 <div className="flex items-start justify-between gap-3">
@@ -914,7 +915,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                 );
               })}
             </div>
-          </div>
+          </ScrollRegion>
         )}
 
         {/* Tab 2: Register New User */}
@@ -1134,21 +1135,21 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
 
         {/* Tab: 2FA Authentication */}
         {activeTab === '2fa' && currentUser && (
-          <div className="p-6 overflow-y-auto flex-1">
+          <ScrollRegion label="Ustawienia uwierzytelniania dwuskładnikowego" className="p-6 overflow-y-auto flex-1">
             <TwoFactorManager currentUser={currentUser} onUserUpdated={onUserUpdated} />
-          </div>
+          </ScrollRegion>
         )}
 
         {/* Tab: Trusted Devices */}
         {activeTab === 'devices' && currentUser && (
-          <div className="p-6 overflow-y-auto flex-1">
+          <ScrollRegion label="Sekcja zaufanych urządzeń konta" className="p-6 overflow-y-auto flex-1">
             <TrustedDevicesSection isOpen={isOpen && activeTab === 'devices'} />
-          </div>
+          </ScrollRegion>
         )}
 
         {/* Tab 4: Audit Log */}
         {activeTab === 'logs' && (
-          <div className="p-6 overflow-y-auto space-y-3 flex-1 text-xs">
+          <ScrollRegion label="Dziennik ostatnich zmian w pracowni" className="p-6 overflow-y-auto space-y-3 flex-1 text-xs">
             <p className="text-slate-600 dark:text-slate-400 mb-2">
               Śledzenie edycji w czasie rzeczywistym — każda modyfikacja zadań przez różnych użytkowników jest rejestrowana:
             </p>
@@ -1170,7 +1171,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                 );
               })}
             </div>
-          </div>
+          </ScrollRegion>
         )}
 
         {/* Delete user confirmation sub-modal */}

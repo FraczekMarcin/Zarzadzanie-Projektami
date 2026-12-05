@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect, useId, Suspense, lazy } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import type {
   Client,
   Company,
@@ -1145,7 +1146,10 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                   Elementy odbiorów częściowych ({typeBreakdown.milestoneSummaries.length})
                 </h4>
-                <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+                <ScrollRegion
+                  label="Tabela elementów odbiorów częściowych"
+                  className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto"
+                >
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
                       <tr>
@@ -1222,7 +1226,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                       })}
                     </tbody>
                   </table>
-                </div>
+                </ScrollRegion>
               </div>
             )}
 
@@ -1231,7 +1235,10 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                   Zestawienie wg rodzaju i podrodzaju ({amountMode === 'gross' && !summary.isVatExempt ? 'brutto' : 'netto'})
                 </h4>
-                <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+                <ScrollRegion
+                  label="Tabela rozliczenia według rodzaju i podrodzaju"
+                  className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto"
+                >
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
                       <tr>
@@ -1343,7 +1350,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                       })}
                     </tbody>
                   </table>
-                </div>
+                </ScrollRegion>
               </div>
             )}
           </div>
@@ -1927,7 +1934,10 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                 Poniżej znajduje się lista nieopłaconych płatności z nadchodzącym terminem, które nie są jeszcze powiązane z zadaniem w harmonogramie.
               </p>
 
-              <div className="overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-200 dark:divide-slate-800">
+              <ScrollRegion
+                label="Lista płatności do dodania do harmonogramu"
+                className="overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-200 dark:divide-slate-800"
+              >
                 {bulkModalItems.map((item) => {
                   const key = `${item.projectId}:${item.kind}:${item.itemId}`;
                   const checked = bulkSelectedKeys.has(key);
@@ -1967,7 +1977,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                     </label>
                   );
                 })}
-              </div>
+              </ScrollRegion>
 
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
@@ -2367,7 +2377,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
 
       {/* Tabela listy projektów */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
-        <div className="overflow-x-auto">
+        <ScrollRegion label="Tabela zestawienia ekonomicznego projektów" className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <caption className="sr-only">
               Zestawienie ekonomiczne projektów ({amountMode === 'gross' ? 'kwoty brutto' : 'kwoty netto'}), wiersze: {filteredRows.length}
@@ -2712,7 +2722,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
               </tfoot>
             )}
           </table>
-        </div>
+        </ScrollRegion>
 
         {/* Paginacja po 50 wierszy */}
         {sortedRows.length > 0 && (
@@ -2763,7 +2773,10 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
               {amountMode === 'gross' ? 'kwoty brutto (ZW bez VAT)' : 'kwoty netto (ZW bez VAT)'}
             </span>
           </div>
-          <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+          <ScrollRegion
+            label="Tabela podsumowania finansowego według rodzajów"
+            className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg"
+          >
             <table className="w-full text-left border-collapse text-xs">
               <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
                 <tr>
@@ -2819,7 +2832,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                 })}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
         </div>
       )}
 

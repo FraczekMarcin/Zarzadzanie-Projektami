@@ -90,6 +90,8 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
 
   return (
     <tr
+      data-testid="project-row"
+      data-project-id={project.id}
       onClick={(e) => {
         const target = e.target as HTMLElement | null;
         if (target && target.closest('button, a, input, select')) return;

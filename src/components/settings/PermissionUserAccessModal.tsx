@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ScrollRegion } from '../ScrollRegion';
 import {
   Building2,
   Check,
@@ -382,7 +383,7 @@ export const PermissionUserAccessModal: React.FC<PermissionUserAccessModalProps>
                   Brak utworzonych grup. Utwórz grupę w podzakładce „Grupy”.
                 </p>
               ) : (
-                <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                <ScrollRegion label="Lista grup uprawnień użytkownika" className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
                   {permissionConfig.permissionGroups.map((grp) => {
                     const checked = groupIds.includes(grp.id);
                     return (
@@ -408,7 +409,7 @@ export const PermissionUserAccessModal: React.FC<PermissionUserAccessModalProps>
                       </label>
                     );
                   })}
-                </div>
+                </ScrollRegion>
               )}
             </div>
 
@@ -425,7 +426,7 @@ export const PermissionUserAccessModal: React.FC<PermissionUserAccessModalProps>
                   Brak zdefiniowanych firm w systemie.
                 </p>
               ) : (
-                <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                <ScrollRegion label="Lista przypisanych firm użytkownika" className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
                   {companies.map((comp) => {
                     const checked = companyIds.includes(comp.id);
                     return (
@@ -449,7 +450,7 @@ export const PermissionUserAccessModal: React.FC<PermissionUserAccessModalProps>
                       </label>
                     );
                   })}
-                </div>
+                </ScrollRegion>
               )}
             </div>
           </div>
@@ -475,7 +476,7 @@ export const PermissionUserAccessModal: React.FC<PermissionUserAccessModalProps>
               </div>
             </div>
 
-            <div className="overflow-x-auto">
+            <ScrollRegion label="Tabela efektywnych uprawnień użytkownika" className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-slate-100/70 dark:bg-slate-800/40 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
                   <tr>
@@ -597,7 +598,7 @@ export const PermissionUserAccessModal: React.FC<PermissionUserAccessModalProps>
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ScrollRegion>
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">

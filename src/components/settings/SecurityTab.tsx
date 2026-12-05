@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Shield, Filter, RefreshCw, AlertCircle } from 'lucide-react';
 import type { User } from '../../types';
 import type { SecurityEvent, SecurityEventType } from '../../utils/securityLog';
+import { ScrollRegion } from '../ScrollRegion';
 
 const SECURITY_EVENT_LABELS: Record<SecurityEventType, string> = {
   login_success: 'Udane logowanie',
@@ -162,7 +163,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ isOpen, users, current
       )}
 
       <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
+        <ScrollRegion label="Tabela dziennika zdarzeń bezpieczeństwa" className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
               <tr>
@@ -263,7 +264,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ isOpen, users, current
               )}
             </tbody>
           </table>
-        </div>
+        </ScrollRegion>
       </div>
     </div>
   );

@@ -103,7 +103,11 @@ export const ProjectTile: React.FC<ProjectTileProps> = ({
       : 'border-slate-200 dark:border-slate-800';
 
   return (
-    <div className={`bg-white dark:bg-slate-900 border ${tileHighlightClass} rounded-lg p-5 shadow-xs hover:shadow-md transition-shadow flex flex-col justify-between`}>
+    <div
+      data-testid="project-tile"
+      data-project-id={project.id}
+      className={`bg-white dark:bg-slate-900 border ${tileHighlightClass} rounded-lg p-5 shadow-xs hover:shadow-md transition-shadow flex flex-col justify-between`}
+    >
       <div>
         {/* Top badges */}
         <div className="flex items-center justify-between mb-2">

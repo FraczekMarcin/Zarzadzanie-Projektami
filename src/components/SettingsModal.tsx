@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import {
   X,
   Settings as SettingsIcon,
@@ -293,7 +294,10 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
         {/* 2-COLUMN SIDEBAR & CONTENT CONTAINER */}
         <div className="flex flex-1 overflow-hidden">
           {/* Left Vertical Navigation Sidebar */}
-          <div className="w-64 shrink-0 bg-slate-50/70 dark:bg-slate-950/50 border-r border-slate-200 dark:border-slate-800 p-3 flex flex-col justify-between overflow-y-auto">
+          <ScrollRegion
+            label="Nawigacja zakładek ustawień"
+            className="w-64 shrink-0 bg-slate-50/70 dark:bg-slate-950/50 border-r border-slate-200 dark:border-slate-800 p-3 flex flex-col justify-between overflow-y-auto"
+          >
             <div role="tablist" aria-orientation="vertical" aria-label="Sekcje ustawień" className="space-y-1">
               <div className="px-3 py-1.5 text-[10px] uppercase font-bold text-slate-600 dark:text-slate-400 tracking-wider">
                 Personalizacja & Parametry
@@ -662,10 +666,13 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
               <div>Środowisko: Docker (dane w pliku JSON)</div>
               <div className="font-mono text-emerald-700 dark:text-emerald-400 font-bold">{CURRENT_APP_VERSION}</div>
             </div>
-          </div>
+          </ScrollRegion>
 
           {/* Right Main Content Panel */}
-          <div className="flex-1 p-6 overflow-y-auto space-y-6 text-xs bg-white dark:bg-slate-900">
+          <ScrollRegion
+            label="Panel aktywnej zakładki ustawień"
+            className="flex-1 p-6 overflow-y-auto space-y-6 text-xs bg-white dark:bg-slate-900"
+          >
             <Suspense fallback={<SettingsTabLoader />}>
               {activeTab === 'theme' && (
                 <ThemeTab
@@ -828,7 +835,7 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
                 />
               )}
             </Suspense>
-          </div>
+          </ScrollRegion>
         </div>
 
         {/* Modal Bottom Footer */}

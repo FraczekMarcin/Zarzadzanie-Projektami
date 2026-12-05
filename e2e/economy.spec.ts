@@ -445,25 +445,39 @@ test.describe.serial('Widok Ekonomia z podziałem na firmy i harmonogramem płat
     await financeDialog.getByRole('tab', { name: /Odbiory częściowe/i }).click();
 
     // Dodaj nowy odbiór częściowy
-    await financeDialog.getByPlaceholder('np. Mapa MDCP, Geologia, Projekt budowlany').fill('Mapa MDCP etap I');
-    await financeDialog.getByLabel(/Wartość elementu/i).fill('6000');
-    await financeDialog.getByLabel(/Planowany odbiór/i).fill('2026-10-15');
-    await financeDialog.getByRole('button', { name: 'Dodaj odbiór' }).click();
+    await financeDialog.getByLabel('Nazwa elementu').fill('Mapa MDCP etap I');
+    await financeDialog.getByLabel(/Wartość netto/i).fill('6000');
+    await financeDialog.getByLabel('Planowany termin odbioru').fill('2026-10-15');
+    await financeDialog.getByRole('button', { name: 'Dodaj element' }).click();
 
-    await expect(financeDialog.getByText('Mapa MDCP etap I')).toBeVisible();
+    const msTable = financeDialog.getByRole('table');
+    const msRow = msTable.locator('tbody tr', { hasText: 'Mapa MDCP etap I' });
+    await expect(msRow).toBeVisible();
     // Suma odbiorów (6000) różni się od wartości bazowej (20000) -> widoczne ostrzeżenie nieblokujące
-    await expect(financeDialog.getByText(/Suma odbiorów częściowych/i)).toBeVisible();
+    const mismatchWarning = financeDialog.getByRole('status').filter({ hasText: /suma odbiorów częściowych/i });
+    await expect(mismatchWarning).toBeVisible();
+
+    // Oznacz odbiór jako odebrany
+    await msRow.getByRole('button', { name: 'Oczekuje' }).click();
+    await expect(msRow.getByRole('button', { name: /^Odebrany/ })).toBeVisible();
 
     // Utwórz transzę bezpośrednio z odbioru
-    await financeDialog.getByRole('button', { name: '+ Utwórz transzę' }).click();
-    await financeDialog.getByRole('button', { name: 'Dodaj transzę' }).click();
+    await msRow.getByRole('button', { name: '+ Utwórz transzę' }).click();
+    await financeDialog.getByRole('button', { name: 'Utwórz transzę', exact: true }).click();
+    await expect(msRow).toContainText('6 000,00 zł');
+
+    // Przełącznik „Wartość z elementów” wyrównuje wartość projektu do sumy elementów i usuwa ostrzeżenie
+    await financeDialog.getByLabel('Wartość z elementów').check();
+    await expect(mismatchWarning).toHaveCount(0);
 
     // Zapisz zmiany finansowe
-    await financeDialog.getByRole('button', { name: 'Zapisz finanse' }).click();
+    await financeDialog.getByRole('button', { name: 'Zapisz zmiany w projekcie i kosztorysie' }).click();
     await expect(financeDialog).toBeHidden();
 
     // W szczegółach Ekonomii widoczna jest sekcja odbiorów i rozliczenia wg rodzajów
     await expect(page.getByRole('heading', { name: /Odbiory częściowe i rozliczenie wg rodzajów/i })).toBeVisible();
-    await expect(page.getByText('Mapa MDCP etap I')).toBeVisible();
+    const econMsRow = page.locator('table tbody tr', { hasText: 'Mapa MDCP etap I' }).first();
+    await expect(econMsRow).toBeVisible();
+    await expect(econMsRow).toContainText('6 000,00 zł');
   });
 });

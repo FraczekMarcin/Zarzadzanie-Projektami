@@ -8,6 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import type { Client, Company, Contractor, Project, ProjectTemplate, Task, User } from '../types';
 import type { NotificationToast } from '../hooks/useAuthSession';
 import { getProjectDisplayName } from '../utils/projectMeta';
@@ -883,7 +884,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto">
+            <ScrollRegion label="Tabela listy przetargów" className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <caption className="sr-only">
                   Lista przetargów (znaleziono {total} pozycji)
@@ -1126,7 +1127,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
                   })}
                 </tbody>
               </table>
-            </div>
+            </ScrollRegion>
 
             {/* Paginacja */}
             <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-slate-700 dark:text-slate-300 flex flex-wrap items-center justify-between gap-3 text-xs">

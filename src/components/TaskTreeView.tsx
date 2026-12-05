@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect, useId } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import { Task, Project, User, Priority, TaskStatus, Company } from '../types';
 import {
   ChevronRight,
@@ -1197,7 +1198,10 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                 </div>
               </div>
 
-              <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1">
+              <ScrollRegion
+                label="Lista dozwolonych zadań docelowych"
+                className="max-h-72 overflow-y-auto space-y-1.5 pr-1"
+              >
                 {/* Poziom główny */}
                 <button
                   type="button"
@@ -1254,7 +1258,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                     );
                   })
                 )}
-              </div>
+              </ScrollRegion>
             </div>
 
             <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/50 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">

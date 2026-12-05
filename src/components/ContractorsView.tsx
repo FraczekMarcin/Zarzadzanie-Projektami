@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import type {
   Company,
   Contractor,
@@ -1212,7 +1213,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
 
           {/* Contractors Table */}
           <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
-            <div className="overflow-x-auto">
+            <ScrollRegion label="Tabela listy kontrahentów" className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300">
                   <tr>
@@ -1423,7 +1424,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                   )}
                 </tbody>
               </table>
-            </div>
+            </ScrollRegion>
           </div>
         </div>
       )}
@@ -1512,7 +1513,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
           )}
 
           <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
-            <div className="overflow-x-auto">
+            <ScrollRegion label="Tabela zamówień kontrahentów według terminów" className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300">
                   <tr>
@@ -1769,7 +1770,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                   )}
                 </tbody>
               </table>
-            </div>
+            </ScrollRegion>
           </div>
         </div>
       )}
@@ -1854,7 +1855,10 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
             </div>
 
             {/* Drawer Body */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+            <ScrollRegion
+              label="Szczegóły kontrahenta"
+              className="flex-1 overflow-y-auto p-5 space-y-5 text-xs"
+            >
               {isLoadingDetail && !detail ? (
                 <div className="py-12 text-center text-slate-600 dark:text-slate-400">
                   Ładowanie danych kontrahenta...
@@ -2092,7 +2096,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                     </h4>
 
                     <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900">
-                      <div className="overflow-x-auto">
+                      <ScrollRegion label="Tabela zamówień wybranego kontrahenta" className="overflow-x-auto">
                         <table className="w-full text-left text-xs border-collapse">
                           <thead className="bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300">
                             <tr>
@@ -2330,7 +2334,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                             )}
                           </tbody>
                         </table>
-                      </div>
+                      </ScrollRegion>
                     </div>
                   </div>
 
@@ -2374,7 +2378,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                   </div>
                 </>
               ) : null}
-            </div>
+            </ScrollRegion>
           </div>
         </div>
       )}
@@ -2705,7 +2709,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
               </button>
             </div>
 
-            <div className="p-5 overflow-y-auto space-y-3">
+            <ScrollRegion label="Podgląd przypomnienia dla kontrahenta" className="p-5 overflow-y-auto space-y-3">
               <FormError
                 id={`${uid}-rem-error`}
                 error={reminderSendSubmit.submitError}
@@ -2747,11 +2751,16 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                 <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Podgląd treści wiadomości ({reminderPreviewModal.preview.ordersCount} zamówień, bez kwot):
                 </div>
-                <pre className="whitespace-pre-wrap rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 font-sans text-xs text-slate-800 dark:text-slate-200 max-h-64 overflow-y-auto">
-                  {reminderPreviewModal.preview.text}
-                </pre>
+                <ScrollRegion
+                  label="Treść wiadomości przypomnienia"
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 max-h-64 overflow-y-auto"
+                >
+                  <pre className="whitespace-pre-wrap p-3 font-sans text-xs text-slate-800 dark:text-slate-200">
+                    {reminderPreviewModal.preview.text}
+                  </pre>
+                </ScrollRegion>
               </div>
-            </div>
+            </ScrollRegion>
 
             <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex items-center justify-end gap-2">
               <button

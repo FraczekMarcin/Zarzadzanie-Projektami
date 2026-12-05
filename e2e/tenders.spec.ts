@@ -313,7 +313,7 @@ test.describe.serial('Moduł Przetargi — interfejs E2E', () => {
 
     // Weryfikacja linku do projektu na liście przetargów i przejście do projektu
     await expect(page.getByRole('button', { name: `Projekt: ${expectedKey}` }).first()).toBeVisible();
-    await page.getByRole('button', { name: `Otwórz projekt ${expectedKey}` }).click();
+    await page.locator('#main-content').getByRole('button', { name: `Otwórz projekt ${expectedKey}` }).click();
     await expect(page.getByRole('dialog', { name: /Budowa obwodnicy północnej/i })).toBeVisible();
   });
 

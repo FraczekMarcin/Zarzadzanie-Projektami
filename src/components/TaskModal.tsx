@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useId } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import { Task, Project, User, Priority, TaskType, TaskStatus } from '../types';
 import { X, Calendar, UserCheck, AlertTriangle, Layers, Clock, Lock, GitMerge } from 'lucide-react';
 import { TaskTypeDefinition } from '../utils/variableSettings';
@@ -669,7 +670,10 @@ export const TaskModal: React.FC<TaskModalProps> = ({
               Zadanie otrzyma status <strong>Zablokowane</strong> i jego realizacja będzie możliwa dopiero po ukończeniu poniżej zaznaczonych zadań. Czas tego zadania zostanie przesunięty na moment ukończenia poprzednika.
             </p>
 
-            <div className="max-h-36 overflow-y-auto space-y-1 bg-white dark:bg-slate-900 p-2 border border-amber-200 dark:border-amber-800/60 rounded">
+            <ScrollRegion
+              label="Lista zadań blokujących"
+              className="max-h-36 overflow-y-auto space-y-1 bg-white dark:bg-slate-900 p-2 border border-amber-200 dark:border-amber-800/60 rounded"
+            >
               {availableBlockers.length === 0 ? (
                 <div className="text-[11px] text-slate-600 dark:text-slate-300 py-1 italic">
                   Brak innych zadań w tym projekcie do ustawienia jako blokujące.
@@ -714,7 +718,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                   );
                 })
               )}
-            </div>
+            </ScrollRegion>
           </div>
 
           {/* PARENT TASK / DRZEWO ZALEŻNOŚCI */}

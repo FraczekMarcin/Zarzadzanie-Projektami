@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import {
   Client,
   Contractor,
@@ -1859,12 +1860,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
         </div>
       ) : (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs">
-          <div
-            tabIndex={0}
-            role="region"
-            aria-label="Tabela projektów"
-            className="overflow-x-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-600"
-          >
+          <ScrollRegion label="Tabela projektów" className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <caption className="sr-only">
                 Lista projektów ({sortedListProjects.length})
@@ -2015,7 +2011,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
         </div>
       )}
 

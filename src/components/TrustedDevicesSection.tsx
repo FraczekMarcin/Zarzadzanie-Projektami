@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import { Laptop, Trash2, RefreshCw } from 'lucide-react';
 import type { PublicTrustedDevice } from '../utils/trustedDevices';
 import { FormError } from './FormError';
@@ -186,7 +187,7 @@ export const TrustedDevicesSection: React.FC<TrustedDevicesSectionProps> = ({
         </div>
       )}
 
-      <div className="overflow-x-auto">
+      <ScrollRegion label="Tabela zaufanych urządzeń" className="overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="bg-slate-100/70 dark:bg-slate-800/50 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
             <tr>
@@ -254,7 +255,7 @@ export const TrustedDevicesSection: React.FC<TrustedDevicesSectionProps> = ({
             )}
           </tbody>
         </table>
-      </div>
+      </ScrollRegion>
     </div>
   );
 };

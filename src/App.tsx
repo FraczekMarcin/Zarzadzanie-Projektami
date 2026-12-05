@@ -841,9 +841,25 @@ export default function App() {
   };
 
   const handleUpdateProject = async (updatedProject: Project): Promise<FormSubmitResult<Project>> => {
+    const existing = projects.find((p) => p.id === updatedProject.id);
+    const patchPayload: Partial<Project> = { ...updatedProject };
+    if (existing) {
+      if (patchPayload.key === existing.key) delete patchPayload.key;
+      if (patchPayload.ownerId === existing.ownerId) delete patchPayload.ownerId;
+      if (patchPayload.companyId === existing.companyId) delete patchPayload.companyId;
+      if (
+        Array.isArray(patchPayload.memberIds) &&
+        Array.isArray(existing.memberIds) &&
+        patchPayload.memberIds.length === existing.memberIds.length &&
+        patchPayload.memberIds.every((id, idx) => id === existing.memberIds[idx])
+      ) {
+        delete patchPayload.memberIds;
+      }
+      if (patchPayload.isArchived === existing.isArchived) delete patchPayload.isArchived;
+    }
     const result = await patchProjectOnServer(
       updatedProject.id,
-      updatedProject,
+      patchPayload,
       updatedProject.revision || 1
     );
     if (!result.ok) {

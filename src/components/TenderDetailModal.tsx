@@ -1,4 +1,5 @@
 import React, { useId, useMemo, useRef, useState } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import type { Company, Contractor, Project, User } from '../types';
 import { ProjectNameLabel } from './ProjectNameLabel';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
@@ -271,7 +272,10 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
         </div>
 
         {/* Treść szuflady */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+        <ScrollRegion
+          label="Szczegóły przetargu"
+          className="flex-1 overflow-y-auto p-5 space-y-5 text-xs"
+        >
           {/* Terminy i kluczowe wartości */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 text-slate-900 dark:text-slate-100 p-3 space-y-1">
@@ -410,7 +414,10 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
                 Brak zapisanych oferentów dla tego przetargu.
               </div>
             ) : (
-              <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+              <ScrollRegion
+                label="Tabela oferentów przetargu"
+                className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800"
+              >
                 <table className="w-full text-left border-collapse">
                   <caption className="sr-only">
                     Oferenci w postępowaniu przetargowym {tender.name}, posortowani według ceny
@@ -516,7 +523,7 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
                     })}
                   </tbody>
                 </table>
-              </div>
+              </ScrollRegion>
             )}
           </div>
 
@@ -546,7 +553,10 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
                   </span>
                 </div>
 
-                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                <ScrollRegion
+                  label="Tabela składowych ceny naszej oferty"
+                  className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800"
+                >
                   <table className="w-full text-left border-collapse">
                     <caption className="sr-only">
                       Składowe ceny naszej oferty dla przetargu {tender.name}
@@ -621,11 +631,11 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
                       </tr>
                     </tfoot>
                   </table>
-                </div>
+                </ScrollRegion>
               </div>
             );
           })()}
-        </div>
+        </ScrollRegion>
 
         {/* Stopka akcji */}
         <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-slate-900 dark:text-slate-100 flex flex-col gap-2">

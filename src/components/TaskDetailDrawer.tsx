@@ -1,4 +1,5 @@
 import React, { useState, useRef, useId, useEffect, useCallback } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import { Task, Project, User, Priority, TaskStatus, Comment } from '../types';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
@@ -348,7 +349,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
         </div>
 
         {/* Content Body */}
-        <div className="p-6 overflow-y-auto flex-1 space-y-6 text-xs">
+        <ScrollRegion label="Szczegóły zadania" className="p-6 overflow-y-auto flex-1 space-y-6 text-xs">
           {/* Error Banner when blocked */}
           {errorMessage && (
             <div role="alert" aria-live="assertive" className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-lg text-rose-800 dark:text-rose-200 flex items-start gap-2">
@@ -920,7 +921,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               </button>
             </form>
           </div>
-        </div>
+        </ScrollRegion>
       </div>
     </div>
   );

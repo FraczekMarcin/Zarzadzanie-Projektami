@@ -347,7 +347,7 @@ test.describe.serial('P85: Kontrahenci — interfejs, zamówienia z kosztów, pr
 
     // Zakładka 'Wg terminów' i eksport CSV
     await page.getByRole('tab', { name: 'Wg terminów' }).click();
-    await expect(page.getByText('Odwierty geologiczne')).toBeVisible();
+    await expect(page.locator('table tbody').getByText('Odwierty geologiczne')).toBeVisible();
 
     const downloadPromise = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Eksport CSV' }).click();

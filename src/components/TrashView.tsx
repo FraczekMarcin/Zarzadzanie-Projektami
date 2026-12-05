@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import {
   Trash2,
   RotateCcw,
@@ -257,7 +258,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
         </div>
       ) : (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xs overflow-hidden">
-          <div className="overflow-x-auto">
+          <ScrollRegion label="Tabela elementów w koszu" className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
                 <tr>
@@ -374,7 +375,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
                 })}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
         </div>
       )}
 

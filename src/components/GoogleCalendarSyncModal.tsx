@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useId, useRef } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import { User, Task, Project } from '../types';
 import { downloadIcsFile, generateGoogleCalendarSubscribeUrl, isPrivateOrLocalUrl } from '../utils/calendar';
 import { copyToClipboard } from '../utils/clipboard';
@@ -213,7 +214,10 @@ export const GoogleCalendarSyncModal: React.FC<GoogleCalendarSyncModalProps> = (
         </div>
 
         {/* Zawartość */}
-        <div className="p-6 overflow-y-auto flex-1 space-y-5 text-slate-800 dark:text-slate-200">
+        <ScrollRegion
+          label="Konfiguracja synchronizacji z Kalendarzem Google"
+          className="p-6 overflow-y-auto flex-1 space-y-5 text-slate-800 dark:text-slate-200"
+        >
           {error && (
             <div role="alert" className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 rounded-lg flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -490,7 +494,7 @@ export const GoogleCalendarSyncModal: React.FC<GoogleCalendarSyncModalProps> = (
               <strong>Import pliku .ics w Kalendarzu Google:</strong> pobierz plik powyżej, otwórz <a href="https://calendar.google.com" target="_blank" rel="noopener noreferrer" className="text-sky-700 dark:text-sky-400 underline font-medium">calendar.google.com</a>, przejdź do <strong>Ustawienia &gt; Importuj i eksportuj</strong>, wybierz pobrany plik <code>.ics</code> oraz kalendarz docelowy i kliknij <strong>Importuj</strong>.
             </p>
           </div>
-        </div>
+        </ScrollRegion>
 
         {/* Stopka */}
         <div className="px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex items-center justify-between text-slate-600 dark:text-slate-400">

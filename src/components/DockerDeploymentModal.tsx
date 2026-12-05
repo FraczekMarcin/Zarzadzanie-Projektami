@@ -1,4 +1,5 @@
 import React, { useState, useId, useRef } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import { 
   GITHUB_REPO_URL,
   CURRENT_APP_VERSION,
@@ -146,7 +147,10 @@ export const DockerDeploymentModal: React.FC<DockerDeploymentModalProps> = ({ is
 
         {/* Tab Content: Commands */}
         {activeTab === 'commands' && (
-          <div className="flex-1 p-6 overflow-y-auto space-y-6 bg-slate-50 dark:bg-slate-900/50">
+          <ScrollRegion
+            label="Polecenia wdrożenia Docker"
+            className="flex-1 p-6 overflow-y-auto space-y-6 bg-slate-50 dark:bg-slate-900/50"
+          >
             {/* 1. Pierwsza instalacja */}
             <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 p-5 shadow-xs space-y-3">
               <div className="flex items-center justify-between">
@@ -222,12 +226,15 @@ export const DockerDeploymentModal: React.FC<DockerDeploymentModalProps> = ({ is
                 Nigdy nie używaj polecenia <code className="font-mono font-bold bg-amber-100 dark:bg-amber-900/60 dark:text-amber-100 px-1 rounded">docker compose down -v</code>. Flaga <code className="font-mono font-bold">-v</code> kasuje trwałe wolumeny danych. Do zwykłego zatrzymania kontenera wystarczy <code className="font-mono bg-white dark:bg-slate-900 dark:text-amber-100 px-1 py-0.5 rounded border border-amber-300 dark:border-amber-700 font-semibold">docker compose down</code>.
               </div>
             </div>
-          </div>
+          </ScrollRegion>
         )}
 
         {/* Tab Content: Persistence */}
         {activeTab === 'persistence' && (
-          <div className="flex-1 p-6 overflow-y-auto space-y-5 text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/50">
+          <ScrollRegion
+            label="Informacje o trwałości danych Docker"
+            className="flex-1 p-6 overflow-y-auto space-y-5 text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/50"
+          >
             <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 rounded-xl p-5 flex items-start gap-4 shadow-xs">
               <div className="w-9 h-9 rounded-full bg-emerald-700 text-white flex items-center justify-center shrink-0 font-bold text-base shadow-sm" aria-hidden="true">
                 ✓
@@ -262,12 +269,15 @@ export const DockerDeploymentModal: React.FC<DockerDeploymentModalProps> = ({ is
                 </div>
               </div>
             </div>
-          </div>
+          </ScrollRegion>
         )}
 
         {/* Tab Content: Backup & Disaster Recovery */}
         {activeTab === 'backup' && (
-          <div className="flex-1 p-6 overflow-y-auto space-y-5 text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/50">
+          <ScrollRegion
+            label="Instrukcje kopii zapasowych Docker"
+            className="flex-1 p-6 overflow-y-auto space-y-5 text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/50"
+          >
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 space-y-3">
               <h5 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
@@ -298,7 +308,7 @@ export const DockerDeploymentModal: React.FC<DockerDeploymentModalProps> = ({ is
                 Plik <code className="font-mono bg-slate-100 dark:bg-slate-800 px-1 rounded text-slate-800 dark:text-slate-200 font-semibold">.env</code> zawiera klucz szyfrujący <code className="font-mono text-slate-800 dark:text-slate-200 font-semibold">APP_SECRET</code>. Ze względów bezpieczeństwa plik ten nie wchodzi w skład archiwum backup.sh. Zapisz wartość klucza poza serwerem w menedżerze haseł. Na nowym serwerze odtwórz najpierw plik .env z tym samym kluczem przed startem aplikacji.
               </p>
             </div>
-          </div>
+          </ScrollRegion>
         )}
 
         {/* Footer */}

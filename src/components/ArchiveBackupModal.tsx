@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import { Project, Task, User, Comment, ActivityLog } from '../types';
 import { 
   X, 
@@ -643,7 +644,10 @@ export const ArchiveBackupModal: React.FC<ArchiveBackupModalProps> = ({
         </div>
 
         {/* Tab Contents */}
-        <div className="p-6 overflow-y-auto space-y-5 flex-1">
+        <ScrollRegion
+          label="Zawartość zakładki archiwizacji i kopii"
+          className="p-6 overflow-y-auto space-y-5 flex-1"
+        >
           {/* Action toast message */}
           {lastActionMsg && (
             <div role="status" aria-live="polite" className="p-3 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-800 rounded-lg flex items-center gap-2 text-xs text-emerald-900 dark:text-emerald-200 animate-in fade-in">
@@ -887,9 +891,14 @@ export const ArchiveBackupModal: React.FC<ArchiveBackupModalProps> = ({
                 </p>
 
                 <div className="bg-black/60 rounded-lg p-3 font-mono text-xs flex items-center justify-between gap-3 border border-slate-800">
-                  <code className="text-emerald-300 select-all overflow-x-auto">
-                    {cronSnippet}
-                  </code>
+                  <ScrollRegion
+                    label="Polecenie harmonogramu kopii zapasowych"
+                    className="overflow-x-auto min-w-0 flex-1"
+                  >
+                    <code className="text-emerald-300 select-all whitespace-nowrap">
+                      {cronSnippet}
+                    </code>
+                  </ScrollRegion>
                   <button
                     type="button"
                     onClick={handleCopyCron}
@@ -1296,7 +1305,7 @@ export const ArchiveBackupModal: React.FC<ArchiveBackupModalProps> = ({
               </div>
             </div>
           )}
-        </div>
+        </ScrollRegion>
 
         {/* Modal Bottom Footer */}
         <div className="px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">

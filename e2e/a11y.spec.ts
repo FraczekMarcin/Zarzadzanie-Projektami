@@ -674,7 +674,7 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
       await expect(contractorDrawer).toHaveCount(0);
 
       await page.getByRole('tab', { name: 'Wg terminów' }).click();
-      await expect(page.getByText('Mapa do celów projektowych A11y')).toBeVisible();
+      await expect(page.locator('table tbody').getByText('Mapa do celów projektowych A11y')).toBeVisible();
       await scanView(page, scanResults, 'contractors-deadlines', 'Kontrahenci: Wg terminów', theme);
 
       // 8. Kosz

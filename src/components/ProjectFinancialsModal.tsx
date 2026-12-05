@@ -1,4 +1,5 @@
 import React, { useState, useRef, useId, useEffect } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import type {
   Client,
   Contractor,
@@ -2699,7 +2700,10 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
         </div>
 
         {/* Tab Content */}
-        <div className="p-6 overflow-y-auto flex-1 space-y-5 text-xs">
+        <ScrollRegion
+          label="Zawartość zakładki finansów projektu"
+          className="p-6 overflow-y-auto flex-1 space-y-5 text-xs"
+        >
           {/* TAB 1: WYCENY, WARTOŚĆ PROJEKTU & PŁATNOŚCI ZAMAWIAJĄCEGO */}
           {activeTab === 'quotations' && (
             <div className="space-y-5">
@@ -2902,7 +2906,10 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                   </div>
                 )}
 
-                <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto bg-white dark:bg-slate-900">
+                <ScrollRegion
+                  label="Tabela transz płatności od zamawiającego"
+                  className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto bg-white dark:bg-slate-900"
+                >
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
                       <tr>
@@ -3306,7 +3313,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                       )}
                     </tbody>
                   </table>
-                </div>
+                </ScrollRegion>
 
                 {canEdit && (
                   <form onSubmit={handleAddTranche} className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2">
@@ -3474,7 +3481,10 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
               </div>
 
               {/* Table of quotation items */}
-              <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+              <ScrollRegion
+                label="Tabela pozycji wycen ofertowych"
+                className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto"
+              >
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
                     <tr>
@@ -4080,7 +4090,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                     )}
                   </tbody>
                 </table>
-              </div>
+              </ScrollRegion>
 
               {/* Add quotation item form */}
               {canEdit && (
@@ -4401,7 +4411,10 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                 </div>
               )}
 
-              <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto bg-white dark:bg-slate-900">
+              <ScrollRegion
+                label="Tabela odbiorów częściowych projektu"
+                className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto bg-white dark:bg-slate-900"
+              >
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
                     <tr>
@@ -5068,7 +5081,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                     )}
                   </tbody>
                 </table>
-              </div>
+              </ScrollRegion>
 
               {canEdit && (
                 <form
@@ -5109,9 +5122,10 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                         type="text"
                         required
                         maxLength={200}
+                        aria-label="Nazwa elementu"
                         value={newMilestoneName}
                         onChange={(e) => setNewMilestoneName(e.target.value)}
-                        placeholder="np. Mapa do celów projektowych / Projekt Budowlany"
+                        placeholder="np. Mapa MDCP, Geologia, Projekt budowlany"
                         className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
                       />
                     </div>
@@ -5280,7 +5294,10 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                 </div>
               </div>
 
-              <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+              <ScrollRegion
+                label="Tabela kosztów bezpośrednich projektu"
+                className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto"
+              >
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
                     <tr>
@@ -5916,7 +5933,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                     )}
                   </tbody>
                 </table>
-              </div>
+              </ScrollRegion>
 
               {/* Add cost form */}
               {canEdit && (
@@ -6667,7 +6684,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
               </div>
             </div>
           )}
-        </div>
+        </ScrollRegion>
 
         {/* Modal Footer */}
         <div className="px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex items-center justify-between">

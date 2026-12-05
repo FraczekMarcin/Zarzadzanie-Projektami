@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useId, useMemo } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import {
   Project,
   Task,
@@ -197,7 +198,10 @@ export const AdminTemplateManagerModal: React.FC<AdminTemplateManagerModalProps>
 
         <div className="flex-1 flex overflow-hidden">
           {/* Lewy panel: lista szablonów */}
-          <div className="w-72 border-r border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-900 dark:text-slate-100 p-4 space-y-2 overflow-y-auto shrink-0">
+          <ScrollRegion
+            label="Lista szablonów projektów"
+            className="w-72 border-r border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-900 dark:text-slate-100 p-4 space-y-2 overflow-y-auto shrink-0"
+          >
             <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider block px-1">
               Dostępne szablony
             </span>
@@ -257,10 +261,13 @@ export const AdminTemplateManagerModal: React.FC<AdminTemplateManagerModalProps>
                 );
               })
             )}
-          </div>
+          </ScrollRegion>
 
           {/* Prawy panel: podgląd szablonu */}
-          <div className="flex-1 p-6 overflow-y-auto space-y-5 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+          <ScrollRegion
+            label="Podgląd wybranego szablonu projektu"
+            className="flex-1 p-6 overflow-y-auto space-y-5 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+          >
             {isLoadingDetail && !selectedDetail ? (
               <div role="status" className="h-full flex items-center justify-center gap-2 text-xs text-slate-600 dark:text-slate-400">
                 <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />
@@ -444,7 +451,7 @@ export const AdminTemplateManagerModal: React.FC<AdminTemplateManagerModalProps>
                 </p>
               </div>
             )}
-          </div>
+          </ScrollRegion>
         </div>
 
         {/* Stopka */}

@@ -837,7 +837,11 @@ export function useTaskActions({
   const handleReparentTask = async (
     taskId: string,
     newParentId: string | null,
-    options?: { isUndo?: boolean; overrideRevision?: number }
+    options?: {
+      isUndo?: boolean;
+      overrideRevision?: number;
+      restoreLeaves?: Array<{ id: string; status: TaskStatus; progress: number }>;
+    }
   ): Promise<{ ok: boolean; error?: string }> => {
     const currentTasks = tasksRef.current;
     const task = currentTasks.find((t) => t.id === taskId);
@@ -897,11 +901,57 @@ export function useTaskActions({
       nowIso,
     });
 
-    setTasks(reconciled.tasks);
+    const leavesToRestoreOnThisUndo =
+      options?.isUndo && Array.isArray(options.restoreLeaves)
+        ? options.restoreLeaves.filter((leaf) => {
+            const hasRemainingSubtasks = reconciled.tasks.some(
+              (t) =>
+                t.projectId === task.projectId &&
+                typeof t.parentId === 'string' &&
+                t.parentId.trim() === leaf.id &&
+                (t.status as string) !== 'cancelled'
+            );
+            return !hasRemainingSubtasks;
+          })
+        : [];
+
+    const optimisticTasks =
+      leavesToRestoreOnThisUndo.length > 0
+        ? reconciled.tasks.map((t) => {
+            const match = leavesToRestoreOnThisUndo.find((l) => l.id === t.id);
+            return match ? { ...t, status: match.status, progress: match.progress, updatedAt: nowIso } : t;
+          })
+        : reconciled.tasks;
+
+    setTasks(optimisticTasks);
     if (selectedTaskDetail) {
-      const refreshedDetail = reconciled.tasks.find((t) => t.id === selectedTaskDetail.id);
+      const refreshedDetail = optimisticTasks.find((t) => t.id === selectedTaskDetail.id);
       if (refreshedDetail) {
         setSelectedTaskDetail(refreshedDetail);
+      }
+    }
+
+    // Zapamiętaj liście (bez wcześniejszych podzadań), których status zmienił się przez to przeniesienie, aby Cofnij mogło je odtworzyć
+    const reopenedLeaves: Array<{ id: string; status: TaskStatus; progress: number }> = [];
+    if (!options?.isUndo && reconciled.changedStatusParentIds.length > 0) {
+      for (const pid of reconciled.changedStatusParentIds) {
+        const hadSubtasksBefore = previousTasks.some(
+          (t) =>
+            t.projectId === task.projectId &&
+            typeof t.parentId === 'string' &&
+            t.parentId.trim() === pid &&
+            (t.status as string) !== 'cancelled'
+        );
+        if (!hadSubtasksBefore) {
+          const prevLeaf = previousTasks.find((t) => t.id === pid);
+          if (prevLeaf) {
+            reopenedLeaves.push({
+              id: prevLeaf.id,
+              status: prevLeaf.status,
+              progress: prevLeaf.progress ?? 0,
+            });
+          }
+        }
       }
     }
 
@@ -952,6 +1002,33 @@ export function useTaskActions({
           if (at && at.id) serverUpdates.set(at.id, at);
         }
       }
+
+      // Przy cofaniu przywróć na serwerze status i postęp dawnych liści (0 podzadań), otwartych wyłącznie tym przeniesieniem
+      for (const leaf of leavesToRestoreOnThisUndo) {
+        try {
+          const leafRes = await fetch(`/api/tasks/${encodeURIComponent(leaf.id)}`, {
+            method: 'PATCH',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              status: leaf.status,
+              progress: leaf.progress,
+            }),
+          });
+          if (leafRes.ok) {
+            const leafData = await leafRes.json().catch(() => ({}));
+            if (typeof leafData.revision === 'number') {
+              applyRevision(leafData.revision);
+            }
+            if (leafData.task?.id) {
+              serverUpdates.set(leafData.task.id, leafData.task);
+            }
+          }
+        } catch {}
+      }
+
       if (serverUpdates.size > 0) {
         setTasks((prev) =>
           prev.map((t) => {
@@ -981,13 +1058,14 @@ export function useTaskActions({
               void handleReparentTask(taskId, oldParentId, {
                 isUndo: true,
                 overrideRevision: nextRevision,
+                restoreLeaves: reopenedLeaves.length > 0 ? reopenedLeaves : undefined,
               });
             },
           },
         });
       } else {
         setNotificationToast({
-          message: 'Cofnięto przeniesienie zadania.',
+          message: 'Cofnięto przeniesienie.',
           type: 'info',
           durationMs: 4000,
         });

@@ -208,12 +208,15 @@ test.describe.serial('P76: Formularz projektu, VAT ZW, stany/priorytety w Ustawi
     // Ponowny zapis przechodzi poprawnie (VAT 0% bez błędu 400 o niespójności brutto)
     await createDialog.getByRole('button', { name: 'Zarejestruj projekt' }).click();
     await expect(createDialog).toBeHidden();
-    await expect(page.getByText('Pawilon Zwolniony Test')).toBeVisible();
+    await expect(
+      page
+        .locator('[data-testid="project-tile"], [data-testid="project-row"]')
+        .filter({ hasText: 'Pawilon Zwolniony Test' })
+    ).toBeVisible();
 
     // 2. Edytuj projekt, wyczyść wartość netto i sprawdź w Ekonomii ("brak wartości" i suma 0,00 zł)
     await page.getByRole('button', { name: 'Lista' }).click();
-    const table = page.getByRole('table');
-    const row = table.locator('tbody tr', { hasText: 'Pawilon Zwolniony Test' });
+    const row = page.locator('[data-testid="project-row"]').filter({ hasText: 'Pawilon Zwolniony Test' });
     await row.getByRole('button', { name: /Edytuj projekt/i }).click();
 
     const editDialog = page.getByRole('dialog', { name: /Edycja Projektu/i });

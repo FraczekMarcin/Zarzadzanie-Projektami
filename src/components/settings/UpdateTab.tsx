@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { CURRENT_APP_VERSION, UPDATE_COMMAND } from '../../data/dockerConfig';
 import { isNewerVersion } from '../../utils/versionCheck';
+import { ScrollRegion } from '../ScrollRegion';
 
 export interface UpdateTabProps {
   isOpen: boolean;
@@ -207,9 +208,14 @@ export const UpdateTab: React.FC<UpdateTabProps> = ({
             <span>{copiedKey === 'rec-update' ? 'Skopiowano do schowka!' : 'Kopiuj polecenie'}</span>
           </button>
         </div>
-        <pre className="font-mono text-xs bg-black/60 p-3 rounded-lg overflow-x-auto text-emerald-300 border border-slate-800 select-all">
-          {RECOMMENDED_UPDATE_COMMAND}
-        </pre>
+        <ScrollRegion
+          label="Oficjalne polecenie aktualizacji na serwerze Linux"
+          className="bg-black/60 rounded-lg overflow-x-auto border border-slate-800"
+        >
+          <pre className="font-mono text-xs p-3 text-emerald-300 select-all">
+            {RECOMMENDED_UPDATE_COMMAND}
+          </pre>
+        </ScrollRegion>
         <p className="text-[11px] text-slate-300">
           Polecenie pobiera najnowsze zatwierdzenia z gałęzi main i natychmiastowo przebudowuje kontener bez utraty danych w pliku bazy JSON.
         </p>
@@ -245,11 +251,16 @@ export const UpdateTab: React.FC<UpdateTabProps> = ({
           </button>
         </div>
 
-        <pre className="font-mono text-xs bg-slate-900 text-emerald-300 p-3 rounded-lg overflow-x-auto border border-slate-800 select-all">
+        <ScrollRegion
+          label="Polecenia czyszczenia nieużywanych obrazów Docker"
+          className="bg-slate-900 rounded-lg overflow-x-auto border border-slate-800"
+        >
+          <pre className="font-mono text-xs text-emerald-300 p-3 select-all">
 {`docker image prune -f
 # Opcjonalnie (usuwa cache budowania starszy niż 72 godziny):
 docker builder prune -f --filter until=72h`}
-        </pre>
+          </pre>
+        </ScrollRegion>
       </div>
     </div>
   );

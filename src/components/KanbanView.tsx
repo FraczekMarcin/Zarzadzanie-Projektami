@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import { Task, Project, User, TaskStatus, Priority, Company } from '../types';
 import { generateGoogleCalendarUrl } from '../utils/calendar';
 import { useMenuDismiss } from '../hooks/useDismissOnOutsideClick';
@@ -358,7 +359,10 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                 </div>
 
                 {/* Cards in column */}
-                <div className="space-y-2.5 flex-1 overflow-y-auto">
+                <ScrollRegion
+                  label={`Karty zadań w kolumnie: ${col.label}`}
+                  className="space-y-2.5 flex-1 overflow-y-auto"
+                >
                   {colTasks.length === 0 ? (
                     <div className="py-8 text-center text-xs text-slate-600 dark:text-slate-400">
                       Brak zadań w tej kolumnie
@@ -653,7 +657,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                       );
                     })
                   )}
-                </div>
+                </ScrollRegion>
               </section>
             );
           })}

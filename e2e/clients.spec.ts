@@ -76,7 +76,7 @@ async function openClientsSettingsTab(page: Page) {
   await page.getByRole('button', { name: 'Ustawienia systemu' }).click();
   const settingsDialog = page.getByRole('dialog', { name: /Ustawienia Pracowni/i });
   await expect(settingsDialog).toBeVisible();
-  await settingsDialog.getByRole('tab', { name: 'Zamawiający', exact: true }).click();
+  await settingsDialog.getByRole('tab', { name: /^Zamawiający/i }).click();
   await expect(settingsDialog.getByText('Ładowanie sekcji...')).toHaveCount(0);
   await expect(settingsDialog.getByText('Wczytywanie zamawiających...')).toHaveCount(0);
   return settingsDialog;
@@ -243,7 +243,11 @@ test.describe.serial('P81: Wspólna baza zamawiających — combobox, rodzaje, i
     await projDialog.getByRole('button', { name: 'Zarejestruj projekt' }).click();
     expect((await createProjPromise).status()).toBe(201);
     await expect(projDialog).toHaveCount(0);
-    await expect(page.getByText('Projekt Łódzki Combobox').first()).toBeVisible();
+    await expect(
+      page
+        .locator('[data-testid="project-tile"], [data-testid="project-row"]')
+        .filter({ hasText: 'Projekt Łódzki Combobox' })
+    ).toBeVisible();
   });
 
   test('2) użytkownik bez clients.edit widzi komunikat „Poproś administratora o dodanie”, a przetarg pokazuje tylko zamawiających publicznych', async ({
@@ -320,7 +324,7 @@ test.describe.serial('P81: Wspólna baza zamawiających — combobox, rodzaje, i
     await importDialog.getByRole('button', { name: 'Importuj (2)' }).click();
     expect((await commitImportPromise).status()).toBe(201);
     await expect(importDialog).toHaveCount(0);
-    await expect(settingsDialog.getByText('ZDW Gdańsk')).toBeVisible();
+    await expect(settingsDialog.getByRole('table').getByText('ZDW Gdańsk', { exact: true })).toBeVisible();
 
     // 2. Edycja 'Urząd Miasta Łodzi' -> 'UM Łódź (Nowa Nazwa)' powinna zaktualizować powiązany przetarg
     await settingsDialog
@@ -336,7 +340,9 @@ test.describe.serial('P81: Wspólna baza zamawiających — combobox, rodzaje, i
     await editDialog.getByRole('button', { name: 'Zapisz' }).click();
     expect((await patchClientPromise).status()).toBe(200);
     await expect(editDialog).toHaveCount(0);
-    await expect(settingsDialog.getByText('UM Łódź (Nowa Nazwa)')).toBeVisible();
+    await expect(
+      settingsDialog.getByRole('table').getByText('UM Łódź (Nowa Nazwa)', { exact: true })
+    ).toBeVisible();
 
     // 3. Scalenie duplikatu: przenieś powiązanie z 'Gmina Świebodzin' (z projektu) do 'Gmina Świebodzin Duplikat'
     await settingsDialog.getByRole('button', { name: 'Scal duplikaty' }).click();
@@ -379,7 +385,7 @@ test.describe.serial('P81: Wspólna baza zamawiających — combobox, rodzaje, i
     const nav = page.getByRole('navigation', { name: 'Główna nawigacja' });
     await nav.getByRole('button', { name: 'Projekty', exact: true }).click();
     await page.getByRole('button', { name: 'Lista' }).click();
-    const projRow = page.locator('tbody tr', { hasText: 'Projekt Łódzki Combobox' });
+    const projRow = page.locator('[data-testid="project-row"]').filter({ hasText: 'Projekt Łódzki Combobox' });
     await expect(projRow).toContainText('Gmina Świebodzin Duplikat');
 
     await nav.getByRole('button', { name: 'Przetargi', exact: true }).click();

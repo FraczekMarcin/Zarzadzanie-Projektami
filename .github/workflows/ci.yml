@@ -181,10 +181,10 @@ jobs:
       - name: Instalacja przeglądarki Chromium dla Playwright
         run: npm run e2e:install
 
-      # Po przeglądzie raportu dostępności zmienić A11Y_STRICT na 'true'
+      # Tryb rygorystyczny dostępności (0 naruszeń serious/critical w Axe WCAG)
       - name: Uruchomienie testów end-to-end (Playwright)
         env:
-          A11Y_STRICT: 'false'
+          A11Y_STRICT: 'true'
         run: npm run test:e2e
 
       - name: Prześlij raport dostępności (Axe WCAG)

@@ -16,6 +16,7 @@ import { PasswordRequirementsChecklist } from '../PasswordRequirementsChecklist'
 import { TrustedDevicesSection } from '../TrustedDevicesSection';
 import { useSettingsTabDirty } from './SettingsDirtyContext';
 import { FormError } from '../FormError';
+import { ScrollRegion } from '../ScrollRegion';
 import {
   FormSubmitResult,
   normalizeSubmitError,
@@ -663,7 +664,7 @@ export const UsersTab: React.FC<UsersTabProps> = ({
           </div>
         )}
 
-        <div className="overflow-x-auto">
+        <ScrollRegion label="Tabela aktywnych sesji użytkownika" className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-100/70 dark:bg-slate-800/50 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
               <tr>
@@ -730,7 +731,7 @@ export const UsersTab: React.FC<UsersTabProps> = ({
               )}
             </tbody>
           </table>
-        </div>
+        </ScrollRegion>
       </div>
 
       {/* Trusted Devices Section for Current User */}

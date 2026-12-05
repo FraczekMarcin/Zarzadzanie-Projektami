@@ -1,4 +1,5 @@
 import React, { useState, useRef, useId } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import { Project, ProjectDeliverable, Task, User, Priority, Company } from '../types';
 import { copyToClipboard } from '../utils/clipboard';
 import { FIELD_LIMITS, canViewFinance } from '../utils/access';
@@ -368,7 +369,10 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
         </div>
 
         {/* Modal Body */}
-        <div className="p-4 sm:p-6 overflow-y-auto space-y-6 text-xs flex-1">
+        <ScrollRegion
+          label="Szczegóły projektu"
+          className="p-4 sm:p-6 overflow-y-auto space-y-6 text-xs flex-1"
+        >
           {/* Warning banner for archive confirmation */}
           {showArchiveConfirm && (
             <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/60 border-2 border-amber-400 dark:border-amber-700 text-amber-900 dark:text-amber-100 space-y-3">
@@ -826,7 +830,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
               </div>
             )}
           </div>
-        </div>
+        </ScrollRegion>
 
         {/* Footer Actions */}
         <div className="p-4 px-6 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-3">

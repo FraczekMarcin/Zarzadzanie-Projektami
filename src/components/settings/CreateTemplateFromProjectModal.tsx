@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ScrollRegion } from '../ScrollRegion';
 import type { Project, ProjectTemplate, Task } from '../../types';
 import { TEMPLATE_LIMITS } from '../../utils/templateValidation';
 import { createTemplateFromProjectOnServer } from '../../utils/projectTemplates';
@@ -503,7 +504,10 @@ export const CreateTemplateFromProjectModal: React.FC<CreateTemplateFromProjectM
                     Wybrany projekt nie zawiera żadnych zadań.
                   </div>
                 ) : (
-                  <div className="max-h-60 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  <ScrollRegion
+                    label="Lista zadań projektu do uwzględnienia w szablonie"
+                    className="max-h-60 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  >
                     {treeNodes.map((node) => {
                       const hasUncheckedAncestor = node.ancestorIds.some(
                         (aid) => !selectedTaskIds.has(aid)
@@ -554,7 +558,7 @@ export const CreateTemplateFromProjectModal: React.FC<CreateTemplateFromProjectM
                         </label>
                       );
                     })}
-                  </div>
+                  </ScrollRegion>
                 )}
               </div>
             </>

@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { ScrollRegion } from './ScrollRegion';
 import { Task, Project, User, Priority, Company } from '../types';
 import { generateGoogleCalendarUrl } from '../utils/calendar';
 import { 
@@ -288,7 +289,12 @@ export const GanttChart: React.FC<GanttChartProps> = ({
       </div>
 
       {/* Main Gantt Split Container */}
-      <div ref={scrollContainerRef} className="flex overflow-x-auto select-none" style={{ maxHeight: 'calc(100vh - 280px)' }}>
+      <ScrollRegion
+        ref={scrollContainerRef}
+        label="Harmonogram Gantta"
+        className="flex overflow-x-auto select-none"
+        style={{ maxHeight: 'calc(100vh - 280px)' }}
+      >
         {/* Left Column: Tasks Metadata & Hierarchy */}
         <div className="w-84 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sticky left-0 z-20 shadow-[2px_0_5px_rgba(0,0,0,0.03)]">
           {/* Table Header */}
@@ -412,7 +418,11 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         </div>
 
         {/* Right Area: Interactive Timeline Canvas */}
-        <div className="flex-1 overflow-x-auto relative" style={{ minWidth: chartWidthPx }}>
+        <ScrollRegion
+          label="Oś czasu harmonogramu Gantta"
+          className="flex-1 overflow-x-auto relative"
+          style={{ minWidth: chartWidthPx }}
+        >
           {/* Timeline Header: Months & Days */}
           <div className="h-16 border-b border-slate-200 dark:border-slate-800 bg-slate-100/90 dark:bg-slate-800/90 sticky top-0 z-10">
             {/* Months Row */}
@@ -612,8 +622,8 @@ export const GanttChart: React.FC<GanttChartProps> = ({
               );
             })}
           </div>
-        </div>
-      </div>
+        </ScrollRegion>
+      </ScrollRegion>
 
       {/* Legend Footer */}
       <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex flex-wrap items-center justify-between text-xs text-slate-600 dark:text-slate-400 gap-3">
