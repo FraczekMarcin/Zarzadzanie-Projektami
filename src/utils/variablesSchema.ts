@@ -96,7 +96,11 @@ export const DEFAULT_VAT_RATES: VatRateOption[] = [
   { id: 'vat-zw', value: 0, rate: 0, label: 'ZW - Zwolniony z podatku VAT', isExempt: true },
 ];
 
-export const DEFAULT_CLIENTS: ClientRecord[] = [
+/**
+ * Dawne przykładowe wpisy klientów obecne w starszych wersjach domyślnej konfiguracji.
+ * Służą wyłącznie do rozpoznawania nietkniętych przykładów przy migracji i czyszczeniu bazy.
+ */
+export const LEGACY_SAMPLE_CLIENTS: readonly ClientRecord[] = [
   {
     id: 'cli-1',
     name: 'Nordic Invest Sp. z o.o.',
@@ -128,6 +132,8 @@ export const DEFAULT_CLIENTS: ClientRecord[] = [
     createdAt: '2026-10-10T11:00:00Z',
   },
 ];
+
+export const DEFAULT_CLIENTS: ClientRecord[] = [];
 
 export const DEFAULT_TASK_TYPES: TaskTypeDefinition[] = [
   {

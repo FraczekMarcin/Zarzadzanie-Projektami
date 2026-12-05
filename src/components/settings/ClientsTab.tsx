@@ -36,6 +36,7 @@ interface ClientWithCounts extends Client {
   trashCount?: number;
   tendersCount?: number;
   totalCount?: number;
+  isSample?: boolean;
 }
 
 type ClientSortKey = 'name' | 'kind' | 'projectsCount' | 'tendersCount' | 'isActive';
@@ -126,6 +127,12 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
   const importCancelRef = useRef<HTMLButtonElement>(null);
   const importSubmit = useFormSubmit();
 
+  // Sample clients cleanup modal
+  const [isSampleCleanupOpen, setIsSampleCleanupOpen] = useState(false);
+  const sampleCleanupModalRef = useRef<HTMLDivElement>(null);
+  const sampleCleanupCancelRef = useRef<HTMLButtonElement>(null);
+  const sampleCleanupSubmit = useFormSubmit<{ deletedCount: number; deleted: Array<{ id: string; name: string }> }>();
+
   const fetchClients = useCallback(async () => {
     setIsLoading(true);
     setLoadError(null);
@@ -212,6 +219,22 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
     containerRef: importModalRef,
     onClose: () => setIsImportOpen(false),
     disableEscape: importSubmit.isSubmitting,
+  });
+
+  const { backdropProps: sampleCleanupBackdropProps } = useDismissOnOutsideClick({
+    isOpen: isSampleCleanupOpen,
+    mode: 'form',
+    panelRef: sampleCleanupModalRef,
+    onDismiss: () => setIsSampleCleanupOpen(false),
+    disabled: sampleCleanupSubmit.isSubmitting,
+    cancelButtonRef: sampleCleanupCancelRef,
+  });
+
+  useFocusTrap({
+    isOpen: isSampleCleanupOpen,
+    containerRef: sampleCleanupModalRef,
+    onClose: () => setIsSampleCleanupOpen(false),
+    disableEscape: sampleCleanupSubmit.isSubmitting,
   });
 
   const filteredAndSorted = useMemo(() => {
@@ -570,6 +593,59 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
     [clients, mergeTargetId]
   );
 
+  const unusedSampleClients = useMemo(
+    () => clients.filter((c) => Boolean(c.isSample) && (c.totalCount || 0) === 0),
+    [clients]
+  );
+  const usedSampleClientsCount = useMemo(
+    () => clients.filter((c) => Boolean(c.isSample) && (c.totalCount || 0) > 0).length,
+    [clients]
+  );
+
+  const openSampleCleanupModal = () => {
+    sampleCleanupSubmit.clearError();
+    setIsSampleCleanupOpen(true);
+  };
+
+  const handleConfirmSampleCleanup = async () => {
+    const res = await sampleCleanupSubmit.submit(
+      async () => {
+        const response = await fetch('/api/clients/cleanup-samples', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({}),
+        });
+        if (!response.ok) {
+          const parsed = await parseApiErrorResponse(
+            response,
+            'Nie udało się usunąć nieużywanych przykładowych wpisów.'
+          );
+          return { ok: false, status: response.status, ...parsed };
+        }
+        const data = (await response.json().catch(() => null)) as {
+          deletedCount: number;
+          deleted: Array<{ id: string; name: string }>;
+        } | null;
+        return { ok: true, data: data ?? { deletedCount: 0, deleted: [] } };
+      },
+      { fallbackError: 'Błąd podczas usuwania przykładowych wpisów.' }
+    );
+    if (res.ok) {
+      const count = res.data?.deletedCount ?? 0;
+      setIsSampleCleanupOpen(false);
+      setStatusBanner({
+        type: 'success',
+        text:
+          count > 0
+            ? `Usunięto nieużywane przykładowe wpisy zamawiających (${count}).`
+            : 'Brak nieużywanych przykładowych wpisów do usunięcia.',
+      });
+      await fetchClients();
+      await onRefreshState?.();
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -588,6 +664,16 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
 
         {canEdit && (
           <div className="flex flex-wrap items-center gap-2">
+            {unusedSampleClients.length > 0 && (
+              <button
+                type="button"
+                onClick={openSampleCleanupModal}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-xs font-semibold transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Usuń nieużywane przykładowe wpisy ({unusedSampleClients.length})</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={clients.length < 2}
@@ -784,7 +870,14 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                     return (
                       <tr key={c.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 text-slate-900 dark:text-slate-100">
                         <td className="py-2.5 px-3">
-                          <div className="font-semibold text-slate-900 dark:text-white">{c.name}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-slate-900 dark:text-white">{c.name}</span>
+                            {c.isSample && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold border bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-700">
+                                Przykładowy wpis
+                              </span>
+                            )}
+                          </div>
                           <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-600 dark:text-slate-400">
                             {c.shortName && <span className="font-semibold text-sky-700 dark:text-sky-400">{c.shortName}</span>}
                             {showContacts && c.address && <span>{c.address}</span>}
@@ -1425,6 +1518,110 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                 className="px-4 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 disabled:opacity-50 text-white font-semibold"
               >
                 {importSubmit.isSubmitting ? 'Importowanie...' : `Importuj${csvPreview ? ` (${csvPreview.validCount})` : ''}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Sample Clients Cleanup Confirmation Modal */}
+      {isSampleCleanupOpen && (
+        <div
+          className="fixed inset-0 z-70 bg-slate-950/65 backdrop-blur-2xs flex items-center justify-center p-4"
+          {...sampleCleanupBackdropProps}
+        >
+          <div
+            ref={sampleCleanupModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={`${uid}-sample-cleanup-title`}
+            className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-2xl overflow-hidden text-xs"
+          >
+            <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-900 dark:text-slate-100 flex items-center justify-between">
+              <h3
+                id={`${uid}-sample-cleanup-title`}
+                className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2"
+              >
+                <Trash2 className="w-4 h-4 text-amber-700 dark:text-amber-400" aria-hidden="true" />
+                <span>Usuń nieużywane przykładowe wpisy</span>
+              </h3>
+              <button
+                type="button"
+                disabled={sampleCleanupSubmit.isSubmitting}
+                onClick={() => setIsSampleCleanupOpen(false)}
+                aria-label="Zamknij okno usuwania przykładowych wpisów"
+                className="p-1 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <ScrollRegion
+              label="Podgląd przykładowych zamawiających do usunięcia"
+              className="p-5 overflow-y-auto space-y-3"
+            >
+              <FormError
+                id={`${uid}-sample-cleanup-error`}
+                error={sampleCleanupSubmit.submitError}
+                alertRef={sampleCleanupSubmit.alertRef}
+                onDismiss={sampleCleanupSubmit.clearError}
+              />
+
+              <p className="text-slate-700 dark:text-slate-300">
+                Poniższe rekordy dokładnie odpowiadają dawnym przykładowym wpisom domyślnym, nie były
+                edytowane przez użytkowników i nie są powiązane z żadnym projektem ani przetargiem.
+                Usunięcie zostanie odnotowane w dzienniku bezpieczeństwa.
+              </p>
+
+              {unusedSampleClients.length === 0 ? (
+                <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-slate-600 dark:text-slate-300">
+                  Brak nieużywanych przykładowych wpisów do usunięcia.
+                </div>
+              ) : (
+                <ul className="divide-y divide-slate-200 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 text-slate-900 dark:text-slate-100">
+                  {unusedSampleClients.map((sample) => (
+                    <li key={sample.id} className="px-3 py-2 space-y-0.5">
+                      <div className="font-semibold text-slate-900 dark:text-white">
+                        {sample.name}
+                      </div>
+                      {showContacts && (sample.nip || sample.email) && (
+                        <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                          {[sample.nip ? `NIP: ${sample.nip}` : null, sample.email]
+                            .filter(Boolean)
+                            .join(' • ')}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {usedSampleClientsCount > 0 && (
+                <p className="text-[11px] text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
+                  Pominięto przykładowe wpisy powiązane z projektami lub przetargami ({usedSampleClientsCount}).
+                </p>
+              )}
+            </ScrollRegion>
+
+            <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-900 dark:text-slate-100 flex items-center justify-end gap-2">
+              <button
+                ref={sampleCleanupCancelRef}
+                type="button"
+                disabled={sampleCleanupSubmit.isSubmitting}
+                onClick={() => setIsSampleCleanupOpen(false)}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold"
+              >
+                Anuluj
+              </button>
+              <button
+                type="button"
+                disabled={sampleCleanupSubmit.isSubmitting || unusedSampleClients.length === 0}
+                onClick={() => void handleConfirmSampleCleanup()}
+                className="px-4 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white font-semibold"
+              >
+                {sampleCleanupSubmit.isSubmitting
+                  ? 'Usuwanie...'
+                  : `Usuń (${unusedSampleClients.length})`}
               </button>
             </div>
           </div>

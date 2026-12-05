@@ -137,24 +137,37 @@ export function resolveServerConfig(options: CreateAppOptions = {}): ServerConfi
   const stateFile = path.join(dataDir, 'app_state.json');
   const sessionsFile = path.join(dataDir, 'sessions.json');
 
-  const optionSecret = options.appSecret !== undefined ? options.appSecret.trim() : undefined;
-  const envSecret = (process.env.APP_SECRET || '').trim();
-  const rawAppSecret = optionSecret !== undefined ? optionSecret : envSecret;
+  const optionSecretRaw = options.appSecret;
+  const envSecretRaw = process.env.APP_SECRET;
+  const effectiveRawSecret = optionSecretRaw !== undefined ? optionSecretRaw : envSecretRaw;
+  const rawAppSecret = typeof effectiveRawSecret === 'string' ? effectiveRawSecret.trim() : '';
 
   let effectiveAppSecret = rawAppSecret;
-  let appSecretSource: 'env' | 'dev_file' | 'option' = optionSecret !== undefined ? 'option' : 'env';
+  let appSecretSource: 'env' | 'dev_file' | 'option' = optionSecretRaw !== undefined ? 'option' : 'env';
   let devAppSecretNeedsPersist = false;
+  const devSecretFile = path.join(dataDir, '.dev_app_secret');
 
-  if (isProduction && (rawAppSecret || !options.isDirectRun)) {
-    const secretValidation = validateAppSecret(rawAppSecret);
+  if (isProduction) {
+    const secretValidation = validateAppSecret(effectiveRawSecret, true);
     if (!secretValidation.ok) {
       logger.error(`[Server FATAL] Niepoprawna wartość APP_SECRET: ${secretValidation.reason}`);
+      logger.error(
+        '[Server FATAL] W środowisku produkcyjnym (NODE_ENV=production) zmienna APP_SECRET jest wymagana (min. 32 znaki, bez wartości przykładowych).'
+      );
       logger.error('[Server FATAL] Wygeneruj bezpieczny klucz poleceniem: openssl rand -hex 32');
       throw new Error(`Niepoprawna wartość APP_SECRET: ${secretValidation.reason}`);
     }
+    try {
+      if (fs.existsSync(devSecretFile)) {
+        logger.warn(
+          `[Server WARN] Wykryto nieużywany plik lokalnego klucza ${devSecretFile}. W trybie produkcyjnym używana jest wyłącznie zmienna APP_SECRET; plik można usunąć ręcznie po upewnieniu się, że żadne dane (np. sekrety 2FA lub hasło SMTP) nie były nim szyfrowane.`
+        );
+      }
+    } catch {
+      // Ignoruj błąd odczytu metadanych pliku .dev_app_secret
+    }
   } else if (!rawAppSecret) {
     appSecretSource = 'dev_file';
-    const devSecretFile = path.join(dataDir, '.dev_app_secret');
     let loadedSecret = '';
     try {
       if (fs.existsSync(devSecretFile)) {
@@ -172,9 +185,6 @@ export function resolveServerConfig(options: CreateAppOptions = {}): ServerConfi
     } else {
       effectiveAppSecret = crypto.randomBytes(32).toString('hex');
       devAppSecretNeedsPersist = true;
-    }
-    if (isProduction) {
-      logger.warn('[Server WARN] Brak zmiennej APP_SECRET w środowisku produkcyjnym — użyto automatycznie wygenerowanego klucza lokalnego.');
     }
   }
 

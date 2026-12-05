@@ -5,12 +5,19 @@ import os from 'os';
 import http from 'http';
 import { createApp, CreateAppOptions } from '../../server.js';
 import type { Client } from '../types/index.js';
-import { DEFAULT_TASK_TYPES, DEFAULT_VAT_RATES } from '../utils/variablesSchema.js';
+import {
+  DEFAULT_CLIENTS,
+  DEFAULT_TASK_TYPES,
+  DEFAULT_VAT_RATES,
+  LEGACY_SAMPLE_CLIENTS,
+} from '../utils/variablesSchema.js';
 import {
   CLIENT_LIMITS,
   findClientMatchHighlightRanges,
   findTaskTypeUsage,
+  findUnusedLegacySampleClients,
   findVatRateUsage,
+  isUntouchedLegacySampleClient,
   migrateClientsOnStartup,
   normalizeClientSearchText,
   normalizeClientUniqueKey,
@@ -763,5 +770,264 @@ describe('P81: API /api/clients, synchronizacja kopii, przetargi, scalanie, CSV 
     expect(delTaskTypeRes.status).toBe(409);
     const delTypeJson = await delTaskTypeRes.json();
     expect(delTypeJson.field).toBe('taskTypes');
+  });
+
+  it('P89: DEFAULT_CLIENTS jest puste, a migrateClientsOnStartup pomija nieużywane przykłady i zachowuje użyte oraz zmodyfikowane', () => {
+    expect(DEFAULT_CLIENTS).toEqual([]);
+    expect(LEGACY_SAMPLE_CLIENTS).toHaveLength(3);
+
+    const [nordic, tarasy, pgl] = LEGACY_SAMPLE_CLIENTS;
+    expect(isUntouchedLegacySampleClient(nordic)).toBe(true);
+    expect(isUntouchedLegacySampleClient({ ...nordic, kind: 'private', isActive: true })).toBe(true);
+    // Jakakolwiek zmiana użytkownika wyklucza rekord z przykładów
+    expect(isUntouchedLegacySampleClient({ ...nordic, phone: '+48 22 000 00 00' })).toBe(false);
+    expect(isUntouchedLegacySampleClient({ ...nordic, notes: 'Ważny klient' })).toBe(false);
+    expect(isUntouchedLegacySampleClient({ ...nordic, shortName: 'NI' })).toBe(false);
+    expect(isUntouchedLegacySampleClient({ ...nordic, kind: 'public' })).toBe(false);
+    expect(isUntouchedLegacySampleClient({ ...nordic, isActive: false })).toBe(false);
+
+    // Scenariusz 1: czysta migracja ze wszystkimi 3 nieużywanymi przykładami -> wszystkie pominięte
+    const unusedState: any = {
+      clients: [],
+      variables: { clients: LEGACY_SAMPLE_CLIENTS.map((c) => ({ ...c })) },
+      projects: [],
+      trash: [],
+      tenders: [],
+    };
+    const r1 = migrateClientsOnStartup(unusedState);
+    expect(r1.createdFromVariables).toBe(0);
+    expect(r1.skippedSampleVariables).toBe(3);
+    expect(unusedState.clients).toEqual([]);
+
+    // Scenariusz 2: nordic użyty w projekcie, tarasy użyte w przetargu, pgl nieużywany (pominięty)
+    const mixedState: any = {
+      clients: [],
+      variables: {
+        clients: [
+          { ...nordic },
+          { ...tarasy },
+          { ...pgl },
+        ],
+      },
+      projects: [
+        {
+          id: 'p-1',
+          key: '2026-1_A',
+          name: 'Inwestycja Nordic',
+          clientName: '  nordic invest sp. z o.o. ',
+        },
+      ],
+      trash: [],
+      tenders: [
+        {
+          id: 't-1',
+          name: 'Przetarg Tarasy',
+          contractingAuthority: tarasy.name,
+        },
+      ],
+    };
+    const r2 = migrateClientsOnStartup(mixedState);
+    expect(r2.createdFromVariables).toBe(2);
+    expect(r2.skippedSampleVariables).toBe(1);
+    expect(mixedState.clients.map((c: Client) => c.name).sort()).toEqual(
+      [nordic.name, tarasy.name].sort()
+    );
+    const migratedNordic = mixedState.clients.find((c: Client) => c.name === nordic.name);
+    expect(migratedNordic.nip).toBe(nordic.nip);
+    expect(migratedNordic.email).toBe(nordic.email);
+    const migratedTarasy = mixedState.clients.find((c: Client) => c.name === tarasy.name);
+    expect(migratedTarasy.kind).toBe('public');
+
+    // Scenariusz 3: pgl użyty w koszu projektów, a nordic zmodyfikowany przez użytkownika -> oba zachowane
+    const editedAndTrashState: any = {
+      clients: [],
+      variables: {
+        clients: [
+          { ...nordic, notes: 'Zmienione przez użytkownika' },
+          { ...tarasy },
+          { ...pgl },
+        ],
+      },
+      projects: [],
+      trash: [
+        {
+          id: 'tr-1',
+          type: 'project',
+          payload: { project: { id: 'p-old', name: 'Stary', clientId: 'cli-3' } },
+        },
+      ],
+      tenders: [],
+    };
+    const r3 = migrateClientsOnStartup(editedAndTrashState);
+    expect(r3.createdFromVariables).toBe(2);
+    expect(r3.skippedSampleVariables).toBe(1);
+    expect(editedAndTrashState.clients.map((c: Client) => c.name).sort()).toEqual(
+      [nordic.name, pgl.name].sort()
+    );
+
+    expect(findUnusedLegacySampleClients(editedAndTrashState)).toEqual([]);
+  });
+
+  it('P89: nowa baza nie ma przykładowych zamawiających, a POST /api/clients/cleanup-samples usuwa tylko nieużywane, nietknięte przykłady i loguje client_deleted', async () => {
+    const [nordic, tarasy, pgl] = LEGACY_SAMPLE_CLIENTS;
+
+    // 1. Nowa instalacja -> pusta lista zamawiających
+    ctx = await startTestServer();
+    const { cookie: freshAdminCookie } = await setupAdmin(ctx.baseUrl);
+    const freshList = await (
+      await fetch(`${ctx.baseUrl}/api/clients?withCounts=true`, {
+        headers: { Cookie: freshAdminCookie },
+      })
+    ).json();
+    expect(freshList.clients).toEqual([]);
+    await ctx.close();
+    ctx = null;
+
+    // 2. Istniejąca baza z dawnymi przykładami zmigrowanymi do state.clients:
+    //    - nordic: nietknięty, nieużywany -> do usunięcia
+    //    - tarasy: nietknięty, ale powiązany z projektem -> ZACHOWANY
+    //    - pgl: zmieniony przez użytkownika (inne uwagi), nieużywany -> ZACHOWANY
+    //    - realClient: zwykły klient użytkownika -> ZACHOWANY
+    const seededDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zp-clients-p89-'));
+    try {
+      const initialState = {
+        initialized: false,
+        revision: 1,
+        companies: [{ id: 'comp-a', name: 'Firma A', letter: 'A', isActive: true, vatPayer: true }],
+        clients: [
+          { ...nordic, kind: 'private', isActive: true },
+          { ...tarasy, kind: 'private', isActive: true },
+          { ...pgl, kind: 'private', isActive: true, notes: 'Zaktualizowano kontakt' },
+          {
+            id: 'cli-real',
+            name: 'Prawdziwy Inwestor Sp. z o.o.',
+            kind: 'private',
+            isActive: true,
+            createdAt: '2026-11-01T10:00:00Z',
+          },
+        ],
+        variables: {
+          clients: LEGACY_SAMPLE_CLIENTS.map((c) => ({ ...c })),
+          initialized: true,
+        },
+        projects: [
+          {
+            id: 'prj-tarasy',
+            key: '2026-1_A',
+            name: 'Osiedle Tarasy',
+            companyId: 'comp-a',
+            clientId: tarasy.id,
+            clientName: tarasy.name,
+          },
+        ],
+        tasks: [],
+        tenders: [],
+        users: [],
+        comments: [],
+        activityLogs: [],
+        trash: [],
+      };
+      fs.writeFileSync(
+        path.join(seededDir, 'app_state.json'),
+        JSON.stringify(initialState, null, 2),
+        'utf-8'
+      );
+
+      ctx = await startTestServer({ dataDir: seededDir });
+      const { cookie: adminCookie } = await setupAdmin(ctx.baseUrl);
+      const dev = await createAndLoginUser(ctx.baseUrl, adminCookie, 'dev@pracownia.pl', 'developer');
+
+      // Sprawdź flagi isSample w GET /api/clients?withCounts=true
+      const beforeRes = await fetch(`${ctx.baseUrl}/api/clients?withCounts=true`, {
+        headers: { Cookie: adminCookie },
+      });
+      expect(beforeRes.status).toBe(200);
+      const beforeJson = await beforeRes.json();
+      const byId = new Map<string, any>(beforeJson.clients.map((c: any) => [c.id, c]));
+      expect(byId.get(nordic.id)?.isSample).toBe(true);
+      expect(byId.get(nordic.id)?.totalCount).toBe(0);
+      expect(byId.get(tarasy.id)?.isSample).toBe(true);
+      expect(byId.get(tarasy.id)?.totalCount).toBe(1);
+      expect(byId.get(pgl.id)?.isSample).toBe(false);
+      expect(byId.get('cli-real')?.isSample).toBe(false);
+
+      // Brak uprawnień clients.edit -> 403
+      const forbiddenRes = await fetch(`${ctx.baseUrl}/api/clients/cleanup-samples`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: dev.cookie },
+        body: JSON.stringify({}),
+      });
+      expect(forbiddenRes.status).toBe(403);
+
+      // Admin wykonuje czyszczenie -> usuwa wyłącznie nordic
+      const cleanRes = await fetch(`${ctx.baseUrl}/api/clients/cleanup-samples`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({}),
+      });
+      expect(cleanRes.status).toBe(200);
+      const cleanJson = await cleanRes.json();
+      expect(cleanJson.deletedCount).toBe(1);
+      expect(cleanJson.deleted).toEqual([{ id: nordic.id, name: nordic.name }]);
+
+      // Pozostają: tarasy (użyty), pgl (zmodyfikowany), cli-real
+      const afterJson = await (
+        await fetch(`${ctx.baseUrl}/api/clients?withCounts=true`, {
+          headers: { Cookie: adminCookie },
+        })
+      ).json();
+      expect(afterJson.clients.map((c: any) => c.id).sort()).toEqual(
+        [tarasy.id, pgl.id, 'cli-real'].sort()
+      );
+
+      // Zdarzenie client_deleted w dzienniku bezpieczeństwa
+      const eventsJson = await (
+        await fetch(`${ctx.baseUrl}/api/security/events?type=client_deleted`, {
+          headers: { Cookie: adminCookie },
+        })
+      ).json();
+      expect(
+        eventsJson.events.some(
+          (e: any) =>
+            e.type === 'client_deleted' &&
+            e.details?.clientId === nordic.id &&
+            e.details?.reason === 'sample_cleanup'
+        )
+      ).toBe(true);
+
+      // Drugie wywołanie jest idempotentne
+      const secondClean = await (
+        await fetch(`${ctx.baseUrl}/api/clients/cleanup-samples`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+          body: JSON.stringify({}),
+        })
+      ).json();
+      expect(secondClean.deletedCount).toBe(0);
+
+      // Restart serwera: mimo obecności dawnych przykładów w variables.clients, nordic nie wraca
+      await ctx.close();
+      ctx = await startTestServer({ dataDir: seededDir });
+      const loginRes = await fetch(`${ctx.baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@pracownia.pl', password: ADMIN_PASS }),
+      });
+      const reloginCookie = loginRes.headers.get('set-cookie')?.split(';')[0] || '';
+      const afterRestartJson = await (
+        await fetch(`${ctx.baseUrl}/api/clients`, {
+          headers: { Cookie: reloginCookie },
+        })
+      ).json();
+      expect(afterRestartJson.clients.map((c: any) => c.id).sort()).toEqual(
+        [tarasy.id, pgl.id, 'cli-real'].sort()
+      );
+    } finally {
+      if (ctx) {
+        await ctx.close();
+        ctx = null;
+      }
+      fs.rmSync(seededDir, { recursive: true, force: true });
+    }
   });
 });

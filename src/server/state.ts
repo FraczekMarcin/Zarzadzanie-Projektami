@@ -123,7 +123,7 @@ export async function createStateStore(config: ServerConfig): Promise<StateStore
     throw err;
   }
 
-  if (config.devAppSecretNeedsPersist) {
+  if (!isProduction && config.devAppSecretNeedsPersist) {
     const devSecretFile = path.join(dataDir, '.dev_app_secret');
     try {
       if (!fs.existsSync(devSecretFile)) {

@@ -165,7 +165,8 @@ describe('P54: Zmienne systemowe na serwerze, RBAC, walidacja, migracja i czyszc
     expect(legacyState.variables?.initialized).toBe(false);
     expect(legacyState.variables?.deadlineWarningDays).toBe(DEFAULT_DEADLINE_WARNING_DAYS);
     expect(legacyState.variables?.vatRates).toEqual(DEFAULT_VAT_RATES);
-    expect(legacyState.variables?.clients).toEqual(DEFAULT_CLIENTS);
+    expect(DEFAULT_CLIENTS).toEqual([]);
+    expect(legacyState.variables?.clients).toEqual([]);
     expect(legacyState.variables?.taskTypes).toEqual(DEFAULT_TASK_TYPES);
     expect(legacyState.variables?.projectStatuses).toEqual(DEFAULT_PROJECT_STATUSES);
     expect(legacyState.variables?.projectPriorities).toEqual(DEFAULT_PROJECT_PRIORITIES);
@@ -181,12 +182,15 @@ describe('P54: Zmienne systemowe na serwerze, RBAC, walidacja, migracja i czyszc
       comments: [],
       activityLogs: [],
     });
+    baseState.variables!.clients = [
+      { id: 'cli-test-1', name: 'Inwestor Testowy Sp. z o.o.', createdAt: '2026-11-01T00:00:00Z' },
+    ];
 
     const unauth = filterStateForUser(baseState, null);
     expect(unauth.variables).toBeUndefined();
 
     const adminFiltered = filterStateForUser(baseState, { id: 'u1', role: 'admin' });
-    expect(adminFiltered.variables.clients).toHaveLength(DEFAULT_CLIENTS.length);
+    expect(adminFiltered.variables.clients).toHaveLength(1);
     expect(adminFiltered.variables.vatRates).toHaveLength(DEFAULT_VAT_RATES.length);
     expect(adminFiltered.variables.taskTypes).toHaveLength(DEFAULT_TASK_TYPES.length);
     expect(adminFiltered.variables.projectStatuses).toHaveLength(DEFAULT_PROJECT_STATUSES.length);
@@ -194,7 +198,7 @@ describe('P54: Zmienne systemowe na serwerze, RBAC, walidacja, migracja i czyszc
     expect(adminFiltered.variables.deadlineWarningDays).toBe(3);
 
     const pmFiltered = filterStateForUser(baseState, { id: 'u2', role: 'project_manager' });
-    expect(pmFiltered.variables.clients).toHaveLength(DEFAULT_CLIENTS.length);
+    expect(pmFiltered.variables.clients).toHaveLength(1);
     expect(pmFiltered.variables.vatRates).toHaveLength(DEFAULT_VAT_RATES.length);
     expect(pmFiltered.variables.projectStatuses).toHaveLength(DEFAULT_PROJECT_STATUSES.length);
 

@@ -1,6 +1,7 @@
 import type { Client, ClientKind, Company, Project, Tender, User } from '../types/index.js';
 import { hasForbiddenKeys } from './access.js';
 import { can, type PermissionCheckContext } from './permissions.js';
+import { LEGACY_SAMPLE_CLIENTS } from './variablesSchema.js';
 
 export const CLIENT_LIMITS = {
   maxClients: 2000,
@@ -894,9 +895,64 @@ export function parseClientsCsv(csvText: string, existingClients: Client[]): Par
   };
 }
 
+function normalizeOptionalSampleField(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * Sprawdza, czy rekord klienta/zamawiającego jest dokładnym, nietkniętym
+ * odpowiednikiem jednego z dawnych domyślnych wpisów przykładowych (`LEGACY_SAMPLE_CLIENTS`).
+ * Jakakolwiek zmiana nazwy, skrótu, rodzaju (`public`), NIP, adresu, osoby kontaktowej,
+ * e-maila, telefonu, uwag lub dezaktywacja (`isActive === false`) zwraca `false`.
+ */
+export function isUntouchedLegacySampleClient(record: unknown): boolean {
+  if (!record || typeof record !== 'object') return false;
+  const r = record as Record<string, unknown>;
+  if (typeof r.name !== 'string') return false;
+  if (r.kind !== undefined && r.kind !== 'private') return false;
+  if (r.isActive !== undefined && r.isActive !== true) return false;
+  if (normalizeOptionalSampleField(r.shortName) !== '') return false;
+  if (normalizeOptionalSampleField(r.notes) !== '') return false;
+
+  const name = r.name.trim();
+  const nip = normalizeOptionalSampleField(r.nip);
+  const address = normalizeOptionalSampleField(r.address);
+  const contactPerson = normalizeOptionalSampleField(r.contactPerson);
+  const email = normalizeOptionalSampleField(r.email);
+  const phone = normalizeOptionalSampleField(r.phone);
+
+  return LEGACY_SAMPLE_CLIENTS.some(
+    (sample) =>
+      name === sample.name &&
+      nip === normalizeOptionalSampleField(sample.nip) &&
+      address === normalizeOptionalSampleField(sample.address) &&
+      contactPerson === normalizeOptionalSampleField(sample.contactPerson) &&
+      email === normalizeOptionalSampleField(sample.email) &&
+      phone === normalizeOptionalSampleField(sample.phone)
+  );
+}
+
+/**
+ * Zwraca listę nietkniętych przykładowych zamawiających z `appState.clients`,
+ * którzy nie są powiązani z żadnym projektem (aktywnym ani w koszu) ani przetargiem.
+ */
+export function findUnusedLegacySampleClients(appState: {
+  clients?: Client[];
+  projects?: any[];
+  trash?: any[];
+  tenders?: any[];
+}): Client[] {
+  const clients = Array.isArray(appState.clients) ? appState.clients : [];
+  return clients.filter((c) => {
+    if (!c || !isUntouchedLegacySampleClient(c)) return false;
+    return findClientUsage(appState, c.id).totalCount === 0;
+  });
+}
+
 export interface ClientStartupMigrationReport {
   changed: boolean;
   createdFromVariables: number;
+  skippedSampleVariables: number;
   createdFromProjects: number;
   createdFromTenders: number;
   promotedToPublic: number;
@@ -921,6 +977,7 @@ export function migrateClientsOnStartup(appState: {
 }): ClientStartupMigrationReport {
   let changed = false;
   let createdFromVariables = 0;
+  let skippedSampleVariables = 0;
   let createdFromProjects = 0;
   let createdFromTenders = 0;
   let promotedToPublic = 0;
@@ -1067,9 +1124,53 @@ export function migrateClientsOnStartup(appState: {
     return { client: created, created: true, promoted: false };
   };
 
-  // Krok 1: variables.clients -> state.clients
+  // Zbierz referencje z projektów (aktywnych i w koszu) oraz przetargów,
+  // aby nie importować nietkniętych dawnych przykładów, chyba że są realnie używane.
+  const referencedClientIds = new Set<string>();
+  const referencedClientKeys = new Set<string>();
+  const recordProjectRef = (proj: Record<string, any> | null | undefined) => {
+    if (!proj || typeof proj !== 'object') return;
+    if (typeof proj.clientId === 'string' && proj.clientId.trim()) {
+      referencedClientIds.add(proj.clientId.trim());
+    }
+    if (typeof proj.clientName === 'string' && proj.clientName.trim()) {
+      const k = normalizeClientUniqueKey(proj.clientName);
+      if (k) referencedClientKeys.add(k);
+    }
+  };
+  for (const p of Array.isArray(appState.projects) ? appState.projects : []) {
+    recordProjectRef(p);
+  }
+  for (const entry of Array.isArray(appState.trash) ? appState.trash : []) {
+    if (entry?.type === 'project' && entry?.payload?.project) {
+      recordProjectRef(entry.payload.project);
+    }
+  }
+  for (const t of Array.isArray(appState.tenders) ? appState.tenders : []) {
+    if (!t || typeof t !== 'object') continue;
+    if (typeof t.clientId === 'string' && t.clientId.trim()) {
+      referencedClientIds.add(t.clientId.trim());
+    }
+    if (typeof t.contractingAuthority === 'string' && t.contractingAuthority.trim()) {
+      const k = normalizeClientUniqueKey(t.contractingAuthority);
+      if (k) referencedClientKeys.add(k);
+    }
+  }
+
+  // Krok 1: variables.clients -> state.clients (z pominięciem nieużywanych przykładów domyślnych)
   for (const legacyClient of Array.isArray(appState.variables?.clients) ? appState.variables!.clients : []) {
     if (!legacyClient || typeof legacyClient.name !== 'string') continue;
+    if (isUntouchedLegacySampleClient(legacyClient)) {
+      const legacyId = typeof legacyClient.id === 'string' ? legacyClient.id.trim() : '';
+      const legacyKey = normalizeClientUniqueKey(legacyClient.name);
+      const isReferenced =
+        (legacyId !== '' && referencedClientIds.has(legacyId)) ||
+        (legacyKey !== '' && referencedClientKeys.has(legacyKey));
+      if (!isReferenced) {
+        skippedSampleVariables += 1;
+        continue;
+      }
+    }
     const res = ensureClientForData({
       rawName: legacyClient.name,
       defaultKind: legacyClient.kind === 'public' ? 'public' : 'private',
@@ -1170,6 +1271,7 @@ export function migrateClientsOnStartup(appState: {
   return {
     changed,
     createdFromVariables,
+    skippedSampleVariables,
     createdFromProjects,
     createdFromTenders,
     promotedToPublic,

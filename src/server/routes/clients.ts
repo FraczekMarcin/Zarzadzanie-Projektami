@@ -8,6 +8,8 @@ import {
   filterClientForUser,
   filterClientsForUser,
   findClientUsage,
+  findUnusedLegacySampleClients,
+  isUntouchedLegacySampleClient,
   mergeClientsInState,
   parseClientsCsv,
   syncClientCopiesInState,
@@ -54,14 +56,22 @@ export function registerClientRoutes(
       }
 
       if (withCounts) {
+        const rawById = new Map<string, Client>();
+        for (const rawClient of Array.isArray(appState.clients) ? appState.clients : []) {
+          if (rawClient && typeof rawClient.id === 'string') {
+            rawById.set(rawClient.id, rawClient);
+          }
+        }
         const enriched = list.map((c) => {
           const usage = findClientUsage(appState, c.id);
+          const rawClient = rawById.get(c.id);
           return {
             ...c,
             projectsCount: usage.projectsCount,
             trashCount: usage.trashCount,
             tendersCount: usage.tendersCount,
             totalCount: usage.totalCount,
+            isSample: rawClient ? isUntouchedLegacySampleClient(rawClient) : false,
           };
         });
         return res.json({ clients: enriched, total: enriched.length });
@@ -351,6 +361,81 @@ export function registerClientRoutes(
       }
       logger.error('[Clients] Błąd importu CSV zamawiających:', err?.message || err);
       return res.status(500).json({ error: err?.message || 'Nie udało się zaimportować zamawiających.' });
+    }
+  });
+
+  // POST /api/clients/cleanup-samples
+  app.post('/api/clients/cleanup-samples', requireAuth, async (req, res) => {
+    try {
+      const caller = (req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+
+      if (!can(caller, 'clients.edit', undefined, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do usuwania zamawiających.',
+        });
+      }
+      if (req.body && hasForbiddenKeys(req.body)) {
+        return res.status(400).json({ error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).' });
+      }
+
+      const existingClients: Client[] = Array.isArray(appState.clients) ? appState.clients : [];
+      const targets = findUnusedLegacySampleClients(appState);
+
+      if (targets.length === 0) {
+        return res.json({
+          success: true,
+          deletedCount: 0,
+          deleted: [],
+          revision: appState.revision || 0,
+        });
+      }
+
+      const targetIds = new Set(targets.map((t) => t.id));
+      const prevClients = [...existingClients];
+      const prevRev = appState.revision || 0;
+      let newRev: number;
+      try {
+        appState.clients = existingClients.filter((c) => !c || !targetIds.has(c.id));
+        newRev = stateStore.bumpStateRevision();
+        await stateStore.saveStateAtomicAsync();
+      } catch (saveErr) {
+        appState.clients = prevClients;
+        appState.revision = prevRev;
+        throw saveErr;
+      }
+
+      const ip = getClientIp(req);
+      const userAgent = (req.headers['user-agent'] || '').slice(0, 100);
+      for (const target of targets) {
+        await securityLogger
+          .record('client_deleted', {
+            userId: caller.id,
+            ip,
+            userAgent,
+            details: {
+              clientId: target.id,
+              name: target.name,
+              kind: target.kind,
+              reason: 'sample_cleanup',
+            },
+          })
+          .catch(() => {});
+      }
+
+      return res.json({
+        success: true,
+        deletedCount: targets.length,
+        deleted: targets.map((t) => ({ id: t.id, name: t.name })),
+        revision: newRev,
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Clients] Błąd usuwania przykładowych zamawiających:', err?.message || err);
+      return res.status(500).json({ error: err?.message || 'Nie udało się usunąć przykładowych zamawiających.' });
     }
   });
 
