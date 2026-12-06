@@ -1127,7 +1127,7 @@ export default function App() {
                     setNotificationToast(null);
                     fn?.();
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold text-xs transition-colors"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-700 hover:bg-sky-800 text-white font-semibold text-xs transition-colors"
                 >
                   <RotateCcw className="w-3 h-3" aria-hidden="true" />
                   <span>{notificationToast.action.label}</span>
@@ -1298,7 +1298,7 @@ export default function App() {
                 <span
                   data-testid="tenders-nav-badge"
                   aria-label={`${tendersUpcoming7dCount} przetargów z terminem do 7 dni`}
-                  className="ml-0.5 inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold leading-none tabular-nums"
+                  className="ml-0.5 inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-rose-700 text-white text-[10px] font-bold leading-none tabular-nums"
                 >
                   {tendersUpcoming7dCount}
                 </span>
@@ -1758,7 +1758,7 @@ export default function App() {
                   <span
                     data-testid="tenders-nav-badge-mobile"
                     aria-label={`${tendersUpcoming7dCount} przetargów z terminem do 7 dni`}
-                    className="inline-flex items-center justify-center min-w-[15px] h-3.5 px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold leading-none tabular-nums"
+                    className="inline-flex items-center justify-center min-w-[15px] h-3.5 px-1 rounded-full bg-rose-700 text-white text-[9px] font-bold leading-none tabular-nums"
                   >
                     {tendersUpcoming7dCount}
                   </span>

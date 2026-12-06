@@ -451,7 +451,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-full bg-slate-900 dark:bg-sky-600 text-white font-bold text-xs flex items-center justify-center shadow-xs">
+            <div className="w-9 h-9 rounded-full bg-slate-900 dark:bg-sky-700 text-white font-bold text-xs flex items-center justify-center shadow-xs">
               {currentUser?.initials || '??'}
             </div>
             <div>
@@ -1019,7 +1019,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
               <button
                 type="submit"
                 disabled={createUserSubmit.isSubmitting || !validatePassword(password, { name, email }).ok}
-                className="bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium px-4 py-2 rounded text-xs transition-colors"
+                className="bg-slate-900 dark:bg-sky-700 hover:bg-slate-800 dark:hover:bg-sky-800 disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium px-4 py-2 rounded text-xs transition-colors"
               >
                 {createUserSubmit.isSubmitting ? 'Tworzenie konta...' : 'Zarejestruj i utwórz konto'}
               </button>
@@ -1208,7 +1208,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                     if (onDeleteUser) onDeleteUser(userToDelete.id);
                     setUserToDelete(null);
                   }}
-                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded text-xs font-semibold shadow-xs"
+                  className="px-3 py-1.5 bg-rose-700 hover:bg-rose-800 text-white rounded text-xs font-semibold shadow-xs"
                 >
                   Tak, usuń użytkownika
                 </button>

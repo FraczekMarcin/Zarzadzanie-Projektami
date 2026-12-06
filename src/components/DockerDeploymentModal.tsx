@@ -172,7 +172,7 @@ export const DockerDeploymentModal: React.FC<DockerDeploymentModalProps> = ({ is
                 <button
                   type="button"
                   onClick={() => handleCopy(INSTALL_COMMAND, 'install')}
-                  className="shrink-0 flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium px-3 py-1.5 rounded transition-all shadow-xs"
+                  className="shrink-0 flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium px-3 py-1.5 rounded transition-all shadow-xs"
                 >
                   {copiedKey === 'install' ? <Check className="w-3.5 h-3.5 text-white" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
                   <span>{copiedKey === 'install' ? 'Skopiowano!' : 'Kopiuj'}</span>
@@ -210,7 +210,7 @@ export const DockerDeploymentModal: React.FC<DockerDeploymentModalProps> = ({ is
                 <button
                   type="button"
                   onClick={() => handleCopy(UPDATE_COMMAND, 'update')}
-                  className="shrink-0 flex items-center gap-1.5 bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium px-3 py-1.5 rounded transition-all shadow-xs"
+                  className="shrink-0 flex items-center gap-1.5 bg-sky-700 hover:bg-sky-800 text-white text-xs font-medium px-3 py-1.5 rounded transition-all shadow-xs"
                 >
                   {copiedKey === 'update' ? <Check className="w-3.5 h-3.5 text-white" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
                   <span>{copiedKey === 'update' ? 'Skopiowano!' : 'Kopiuj'}</span>

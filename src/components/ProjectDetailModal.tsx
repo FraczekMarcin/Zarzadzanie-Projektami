@@ -397,7 +397,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                 <button
                   type="button"
                   onClick={confirmArchiveNow}
-                  className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs shadow-xs"
+                  className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-semibold text-xs shadow-xs"
                 >
                   Tak, zarchiwizuj mimo to
                 </button>
@@ -898,7 +898,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                   onClose();
                   onEditProject(project);
                 }}
-                className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 dark:disabled:bg-slate-800 text-white disabled:text-slate-600 dark:disabled:text-slate-400 disabled:cursor-not-allowed font-semibold text-xs shadow-xs transition-colors"
+                className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 disabled:bg-slate-300 dark:disabled:bg-slate-800 text-white disabled:text-slate-600 dark:disabled:text-slate-400 disabled:cursor-not-allowed font-semibold text-xs shadow-xs transition-colors"
               >
                 <Edit3 className="w-3.5 h-3.5" />
                 <span>Edytuj dane projektu</span>

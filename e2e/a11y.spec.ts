@@ -339,7 +339,69 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
       (res) => res.url().includes('/api/tasks') && res.request().method() === 'POST'
     );
     await page.getByRole('button', { name: 'Utwórz zadanie' }).click();
-    expect((await task1Promise).status()).toBe(201);
+    const task1Res = await task1Promise;
+    expect(task1Res.status()).toBe(201);
+    const task1Json = await task1Res.json();
+    const refTaskId = String(task1Json?.task?.id || '');
+    const refProjectId = String(task1Json?.task?.projectId || '');
+    expect(refTaskId).toBeTruthy();
+
+    // Dodaj komentarz, podzadanie (w toku, z terminem urzędowym) oraz zadanie ukończone, aby przetestować bogate stany kart Kanban
+    const kanbanSeedStatus = await page.evaluate(
+      async ({ parentId, projectId }) => {
+        const commentRes = await fetch('/api/comments', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            taskId: parentId,
+            content: 'Komentarz referencyjny A11y do zadania głównego.',
+          }),
+        });
+        if (!commentRes.ok) return { step: 'comment', status: commentRes.status };
+
+        const subtaskRes = await fetch('/api/tasks', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            projectId,
+            parentId,
+            title: 'Etap podrzędny A11y',
+            type: 'opis',
+            status: 'in_progress',
+            priority: 'high',
+            startDate: '2026-04-01',
+            dueDate: '2026-12-20',
+            durationDays: 5,
+            isOfficialDeadline: true,
+          }),
+        });
+        if (!subtaskRes.ok) return { step: 'subtask', status: subtaskRes.status };
+
+        const doneTaskRes = await fetch('/api/tasks', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            projectId,
+            title: 'Zadanie ukończone A11y',
+            type: 'rysunek',
+            status: 'done',
+            priority: 'normal',
+            startDate: '2026-04-01',
+            dueDate: '2026-04-05',
+            durationDays: 3,
+            progress: 100,
+          }),
+        });
+        if (!doneTaskRes.ok) return { step: 'doneTask', status: doneTaskRes.status };
+
+        return { step: 'ok', status: 201 };
+      },
+      { parentId: refTaskId, projectId: refProjectId }
+    );
+    expect(kanbanSeedStatus).toEqual({ step: 'ok', status: 201 });
 
     await page.getByRole('button', { name: 'Nowe zadanie' }).first().click();
     await page.getByLabel(/Tytuł zadania/i).fill('Zadanie do kosza A11y');
@@ -518,11 +580,11 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
 
       // 2. Lista zadań
       await nav.getByRole('button', { name: 'Zadania', exact: true }).click();
-      await expect(page.getByRole('button', { name: 'Zadanie referencyjne A11y' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Zadanie referencyjne A11y', exact: true })).toBeVisible();
       await scanView(page, scanResults, 'tasks', 'Lista zadań', theme);
 
       // 3. Szczegóły zadania (TaskDetailDrawer)
-      await page.getByRole('button', { name: 'Zadanie referencyjne A11y' }).click();
+      await page.getByRole('button', { name: 'Zadanie referencyjne A11y', exact: true }).click();
       const drawer = page.getByRole('dialog', { name: 'Zadanie referencyjne A11y' });
       await expect(drawer).toBeVisible();
       await scanView(page, scanResults, 'task-detail', 'Szczegóły zadania', theme);
@@ -548,10 +610,28 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
       await taskFilterDialog.getByRole('button', { name: 'Zamknij okno filtrowanych zadań' }).click();
       await expect(taskFilterDialog).toHaveCount(0);
 
-      // 5. Kanban
+      // 5. Kanban (tablica z kartami zawierającymi podzadanie/komentarz, otwarte menu „Przenieś do…” oraz zakładka Ukończone)
       await nav.getByRole('button', { name: 'Tablica Kanban', exact: true }).click();
       await expect(nav.getByRole('button', { name: 'Tablica Kanban', exact: true })).toHaveAttribute('aria-current', 'page');
+      const refKanbanCard = page.locator('[data-testid="kanban-card"]').filter({ hasText: 'Zadanie referencyjne A11y' });
+      await expect(refKanbanCard).toBeVisible();
+      await expect(page.locator('[data-testid="kanban-card"]').filter({ hasText: 'Etap podrzędny A11y' })).toBeVisible();
       await scanView(page, scanResults, 'kanban', 'Tablica Kanban', theme);
+
+      await refKanbanCard.hover();
+      const moveTrigger = refKanbanCard.getByRole('button', { name: 'Przenieś do…' });
+      await moveTrigger.click();
+      const moveMenu = page.getByRole('menu', { name: /Przenieś zadanie Zadanie referencyjne A11y do statusu/i });
+      await expect(moveMenu).toBeVisible();
+      await scanView(page, scanResults, 'kanban-move-menu', 'Tablica Kanban: Menu Przenieś do…', theme);
+      await page.keyboard.press('Escape');
+      await expect(moveMenu).toBeHidden();
+      await expect(moveTrigger).toBeFocused();
+
+      await page.getByRole('tab', { name: /Wyróżnik: Ukończone/i }).click();
+      await expect(page.getByRole('button', { name: 'Zadanie ukończone A11y' })).toBeVisible();
+      await scanView(page, scanResults, 'kanban-completed', 'Tablica Kanban: Ukończone', theme);
+      await page.getByRole('tab', { name: /Aktywne zadania/i }).click();
 
       // 5b. Drzewo zadań (+ okno przenoszenia zadania)
       await nav.getByRole('button', { name: 'Drzewo zadań', exact: true }).click();

@@ -161,7 +161,7 @@ test.describe.serial('Testy end-to-end aplikacji Zarządzanie Projektami', () =>
     createdTaskId = String(createTaskJson?.task?.id || '');
     expect(createdTaskId).toBeTruthy();
 
-    const createdCard = page.getByRole('button', { name: /Zadanie .*: Projekt koncepcyjny E2E/i });
+    const createdCard = page.getByRole('article', { name: /Zadanie .*: Projekt koncepcyjny E2E/i });
     await expect(createdCard).toBeVisible();
 
     // Edycja tytułu zadania
@@ -175,7 +175,7 @@ test.describe.serial('Testy end-to-end aplikacji Zarządzanie Projektami', () =>
     await page.getByRole('button', { name: 'Zapisz zmiany' }).click();
     await patchTitlePromise;
 
-    const renamedCard = page.getByRole('button', { name: /Zadanie .*: Projekt budowlany E2E/i });
+    const renamedCard = page.getByRole('article', { name: /Zadanie .*: Projekt budowlany E2E/i });
     await expect(renamedCard).toBeVisible();
 
     // Przeniesienie zadania w Kanbanie przez menu „Przenieś do…”
@@ -191,13 +191,13 @@ test.describe.serial('Testy end-to-end aplikacji Zarządzanie Projektami', () =>
     const inProgressColumn = page.locator('section', {
       has: page.getByRole('heading', { name: 'W toku' }),
     });
-    await expect(inProgressColumn.getByRole('button', { name: /Projekt budowlany E2E/i })).toBeVisible();
+    await expect(inProgressColumn.getByRole('article', { name: /Projekt budowlany E2E/i })).toBeVisible();
 
     // Przeładowanie strony i weryfikacja trwałości
     await page.reload();
     await expect(page.getByRole('button', { name: 'Wyloguj się z systemu' })).toBeVisible();
     await page.getByRole('button', { name: 'Tablica Kanban' }).click();
-    await expect(inProgressColumn.getByRole('button', { name: /Projekt budowlany E2E/i })).toBeVisible();
+    await expect(inProgressColumn.getByRole('article', { name: /Projekt budowlany E2E/i })).toBeVisible();
 
     await monitor.assertClean();
   });
@@ -442,8 +442,8 @@ test.describe.serial('Testy end-to-end aplikacji Zarządzanie Projektami', () =>
       await pageA.getByRole('button', { name: 'Tablica Kanban' }).click();
       await pageB.getByRole('button', { name: 'Tablica Kanban' }).click();
 
-      const taskCardA = pageA.getByRole('button', { name: /Zadanie .*: Projekt budowlany E2E/i });
-      const taskCardB = pageB.getByRole('button', { name: /Zadanie .*: Projekt budowlany E2E/i });
+      const taskCardA = pageA.getByRole('article', { name: /Zadanie .*: Projekt budowlany E2E/i });
+      const taskCardB = pageB.getByRole('article', { name: /Zadanie .*: Projekt budowlany E2E/i });
       await expect(taskCardA).toBeVisible();
       await expect(taskCardB).toBeVisible();
 
@@ -463,7 +463,7 @@ test.describe.serial('Testy end-to-end aplikacji Zarządzanie Projektami', () =>
 
       // Weryfikacja aktualizacji w kontekście B w ciągu 3 sekund
       await expect(
-        pageB.getByRole('button', { name: /Zadanie .*: Projekt wykonawczy E2E/i })
+        pageB.getByRole('article', { name: /Zadanie .*: Projekt wykonawczy E2E/i })
       ).toBeVisible({ timeout: 3000 });
 
       await monitorA.assertClean();

@@ -1235,7 +1235,7 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
                 type="button"
                 disabled={companySubmit.isSubmitting}
                 onClick={() => executeSaveEdit(pendingVatConfirm.company, pendingVatConfirm.payload)}
-                className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-semibold"
+                className="px-3.5 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 disabled:opacity-50 text-white text-xs font-semibold"
               >
                 Potwierdź zmianę
               </button>

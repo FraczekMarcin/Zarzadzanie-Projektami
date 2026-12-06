@@ -672,7 +672,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
 
             {/* Drop target indicators during drag */}
             {isHoveredDropTarget && isDropValid && (
-              <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-sky-700 text-white dark:bg-sky-600 dark:text-white shrink-0">
+              <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-sky-700 text-white dark:bg-sky-700 dark:text-white shrink-0">
                 Jako podzadanie: {task.code}
               </span>
             )}

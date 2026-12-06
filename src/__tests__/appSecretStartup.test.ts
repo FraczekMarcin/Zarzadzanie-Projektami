@@ -3,10 +3,54 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { resolveServerConfig } from '../server/config.js';
 import { createApp } from '../../server.js';
 import { logger } from '../server/logger.js';
+
+const HEALTH_TIMEOUT_MS = 30_000;
+const HEALTH_POLL_INTERVAL_MS = 200;
+const EXPECT_EXIT_TIMEOUT_MS = 30_000;
+const PROCESS_TEST_TIMEOUT_MS = 60_000;
+const SIGKILL_GRACE_MS = 2_000;
+
+async function terminateChildProcess(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(killTimer);
+      clearTimeout(hardTimer);
+      resolve();
+    };
+
+    child.once('exit', finish);
+    child.once('close', finish);
+
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      finish();
+      return;
+    }
+
+    const killTimer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          finish();
+        }
+      }
+    }, SIGKILL_GRACE_MS);
+
+    const hardTimer = setTimeout(finish, SIGKILL_GRACE_MS + 1_000);
+  });
+}
 
 const VALID_APP_SECRET = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const REPO_ROOT = process.cwd();
@@ -30,54 +74,9 @@ function getFreePort(): Promise<number> {
   });
 }
 
-function runServerExpectExit(
-  envOverrides: Record<string, string | undefined>,
-  dataDir: string
-): Promise<{ code: number | null; signal: NodeJS.Signals | null; output: string }> {
-  return new Promise((resolve, reject) => {
-    const childEnv: NodeJS.ProcessEnv = { ...process.env };
-    delete childEnv.APP_SECRET;
-    childEnv.NODE_ENV = 'production';
-    childEnv.DATA_DIR = dataDir;
-    childEnv.HOST = '127.0.0.1';
-    childEnv.PORT = '0';
-    for (const [k, v] of Object.entries(envOverrides)) {
-      if (v === undefined) delete childEnv[k];
-      else childEnv[k] = v;
-    }
-
-    const child = spawn(process.execPath, [TSX_CLI, SERVER_TS], {
-      cwd: dataDir, // pusty katalog bez .env, aby dotenv/config nie nadpisał APP_SECRET
-      env: childEnv,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-
-    let output = '';
-    child.stdout?.on('data', (chunk) => {
-      output += chunk.toString('utf8');
-    });
-    child.stderr?.on('data', (chunk) => {
-      output += chunk.toString('utf8');
-    });
-
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      reject(new Error(`Serwer nie zakończył się w czasie (output:\n${output})`));
-    }, 15000);
-
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.on('exit', (code, signal) => {
-      clearTimeout(timer);
-      resolve({ code, signal, output });
-    });
-  });
-}
-
 describe('P89: wymóg APP_SECRET w produkcji i obsługa .dev_app_secret', () => {
   const tempDirs: string[] = [];
+  const activeChildren = new Set<ChildProcess>();
   const origAppSecret = process.env.APP_SECRET;
   const origNodeEnv = process.env.NODE_ENV;
 
@@ -87,7 +86,88 @@ describe('P89: wymóg APP_SECRET w produkcji i obsługa .dev_app_secret', () => 
     return dir;
   }
 
-  afterEach(() => {
+  function spawnTrackedServer(
+    env: NodeJS.ProcessEnv,
+    cwd: string
+  ): { child: ChildProcess; getOutput: () => string } {
+    const child = spawn(process.execPath, [TSX_CLI, SERVER_TS], {
+      cwd, // pusty katalog bez .env, aby dotenv/config nie nadpisał APP_SECRET
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    activeChildren.add(child);
+    child.once('exit', () => {
+      activeChildren.delete(child);
+    });
+
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr?.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+
+    const getOutput = () => {
+      const parts: string[] = [];
+      if (stdout.trim()) parts.push(`[stdout]\n${stdout}`);
+      if (stderr.trim()) parts.push(`[stderr]\n${stderr}`);
+      return parts.length > 0 ? parts.join('\n') : '(brak wyjścia procesu)';
+    };
+
+    return { child, getOutput };
+  }
+
+  function runServerExpectExit(
+    envOverrides: Record<string, string | undefined>,
+    dataDir: string
+  ): Promise<{ code: number | null; signal: NodeJS.Signals | null; output: string }> {
+    return new Promise((resolve, reject) => {
+      const childEnv: NodeJS.ProcessEnv = { ...process.env };
+      delete childEnv.APP_SECRET;
+      childEnv.NODE_ENV = 'production';
+      childEnv.DATA_DIR = dataDir;
+      childEnv.HOST = '127.0.0.1';
+      childEnv.PORT = '0';
+      for (const [k, v] of Object.entries(envOverrides)) {
+        if (v === undefined) delete childEnv[k];
+        else childEnv[k] = v;
+      }
+
+      const { child, getOutput } = spawnTrackedServer(childEnv, dataDir);
+      const startedAt = Date.now();
+
+      const timer = setTimeout(() => {
+        void terminateChildProcess(child).finally(() => {
+          reject(
+            new Error(
+              `Serwer nie zakończył się w czasie ${EXPECT_EXIT_TIMEOUT_MS} ms (upłynęło ${Date.now() - startedAt} ms).\nPełny log procesu:\n${getOutput()}`
+            )
+          );
+        });
+      }, EXPECT_EXIT_TIMEOUT_MS);
+
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        reject(
+          new Error(
+            `Błąd uruchomienia procesu serwera: ${err.message}\nPełny log procesu:\n${getOutput()}`
+          )
+        );
+      });
+      child.on('exit', (code, signal) => {
+        clearTimeout(timer);
+        resolve({ code, signal, output: getOutput() });
+      });
+    });
+  }
+
+  afterEach(async () => {
+    const childrenToStop = Array.from(activeChildren);
+    await Promise.all(childrenToStop.map((child) => terminateChildProcess(child)));
+    activeChildren.clear();
+
     vi.restoreAllMocks();
     if (origAppSecret === undefined) delete process.env.APP_SECRET;
     else process.env.APP_SECRET = origAppSecret;
@@ -216,91 +296,96 @@ describe('P89: wymóg APP_SECRET w produkcji i obsługa .dev_app_secret', () => 
     expect(saved).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it('start bez APP_SECRET w produkcji: proces kończy się kodem 1 dla braku, pustej wartości i "abc", bez tworzenia .dev_app_secret', async () => {
-    for (const [label, secretVal] of [
-      ['brak', undefined],
-      ['puste', ''],
-      ['krotkie', 'abc'],
-    ] as const) {
-      const dir = mkTempDir(`zp-p89-proc-${label}-`);
-      const res = await runServerExpectExit({ APP_SECRET: secretVal }, dir);
-      expect(res.code, `Przypadek "${label}" powinien zakończyć się kodem 1`).toBe(1);
-      expect(res.output).toContain('APP_SECRET');
-      expect(res.output).toMatch(/Niepoprawna wartość APP_SECRET/);
-      expect(fs.existsSync(path.join(dir, '.dev_app_secret'))).toBe(false);
-    }
-  }, 45000);
+  it(
+    'start bez APP_SECRET w produkcji: proces kończy się kodem 1 dla braku, pustej wartości i "abc", bez tworzenia .dev_app_secret',
+    async () => {
+      for (const [label, secretVal] of [
+        ['brak', undefined],
+        ['puste', ''],
+        ['krotkie', 'abc'],
+      ] as const) {
+        const dir = mkTempDir(`zp-p89-proc-${label}-`);
+        const res = await runServerExpectExit({ APP_SECRET: secretVal }, dir);
+        expect(
+          res.code,
+          `Przypadek "${label}" powinien zakończyć się kodem 1 (signal=${String(res.signal)}).\nPełny log procesu:\n${res.output}`
+        ).toBe(1);
+        expect(res.output, `Brak komunikatu APP_SECRET dla "${label}".\nPełny log procesu:\n${res.output}`).toContain(
+          'APP_SECRET'
+        );
+        expect(
+          res.output,
+          `Brak polskiego komunikatu błędu dla "${label}".\nPełny log procesu:\n${res.output}`
+        ).toMatch(/Niepoprawna wartość APP_SECRET/);
+        expect(fs.existsSync(path.join(dir, '.dev_app_secret'))).toBe(false);
+      }
+    },
+    PROCESS_TEST_TIMEOUT_MS
+  );
 
-  it('start z poprawnym APP_SECRET w produkcji: proces startuje, odpowiada na /api/health i ostrzega o pozostawionym .dev_app_secret', async () => {
-    const dir = mkTempDir('zp-p89-proc-ok-');
-    const devFile = path.join(dir, '.dev_app_secret');
-    fs.writeFileSync(
-      devFile,
-      'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n',
-      { encoding: 'utf8', mode: 0o600 }
-    );
-    const port = await getFreePort();
+  it(
+    'start z poprawnym APP_SECRET w produkcji: proces startuje, odpowiada na /api/health i ostrzega o pozostawionym .dev_app_secret',
+    async () => {
+      const dir = mkTempDir('zp-p89-proc-ok-');
+      const devFile = path.join(dir, '.dev_app_secret');
+      fs.writeFileSync(
+        devFile,
+        'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n',
+        { encoding: 'utf8', mode: 0o600 }
+      );
+      const port = await getFreePort();
 
-    const childEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      NODE_ENV: 'production',
-      DATA_DIR: dir,
-      APP_SECRET: VALID_APP_SECRET,
-      HOST: '127.0.0.1',
-      PORT: String(port),
-    };
+      const childEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        NODE_ENV: 'production',
+        DATA_DIR: dir,
+        APP_SECRET: VALID_APP_SECRET,
+        HOST: '127.0.0.1',
+        PORT: String(port),
+      };
 
-    const child = spawn(process.execPath, [TSX_CLI, SERVER_TS], {
-      cwd: dir,
-      env: childEnv,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+      const { child, getOutput } = spawnTrackedServer(childEnv, dir);
+      const startedAt = Date.now();
+      let lastFetchError = '';
 
-    let output = '';
-    child.stdout?.on('data', (chunk) => {
-      output += chunk.toString('utf8');
-    });
-    child.stderr?.on('data', (chunk) => {
-      output += chunk.toString('utf8');
-    });
-
-    try {
-      const deadline = Date.now() + 15000;
-      let healthy = false;
-      while (Date.now() < deadline) {
-        if (child.exitCode !== null) {
-          throw new Error(`Serwer niespodziewanie zakończył się kodem ${child.exitCode}:\n${output}`);
-        }
-        try {
-          const r = await fetch(`http://127.0.0.1:${port}/api/health`);
-          if (r.ok) {
-            healthy = true;
-            break;
+      try {
+        const deadline = startedAt + HEALTH_TIMEOUT_MS;
+        let healthy = false;
+        while (Date.now() < deadline) {
+          if (child.exitCode !== null || child.signalCode !== null) {
+            throw new Error(
+              `Serwer niespodziewanie zakończył się (code=${String(child.exitCode)}, signal=${String(child.signalCode)}) po ${Date.now() - startedAt} ms.\nPełny log procesu:\n${getOutput()}`
+            );
           }
-        } catch {
-          // serwer jeszcze wstaje
+          try {
+            const r = await fetch(`http://127.0.0.1:${port}/api/health`);
+            if (r.ok) {
+              healthy = true;
+              break;
+            }
+            lastFetchError = `HTTP ${r.status}`;
+          } catch (err) {
+            lastFetchError = err instanceof Error ? err.message : String(err);
+          }
+          await new Promise((r) => setTimeout(r, HEALTH_POLL_INTERVAL_MS));
         }
-        await new Promise((r) => setTimeout(r, 150));
-      }
 
-      expect(healthy, `Brak odpowiedzi /api/health. Logi:\n${output}`).toBe(true);
-      expect(output).toContain('.dev_app_secret');
-      expect(output).toContain('można usunąć');
-      expect(fs.existsSync(devFile)).toBe(true);
-    } finally {
-      if (child.exitCode === null) {
-        child.kill('SIGTERM');
-        await new Promise<void>((resolve) => {
-          const t = setTimeout(() => {
-            child.kill('SIGKILL');
-            resolve();
-          }, 5000);
-          child.once('exit', () => {
-            clearTimeout(t);
-            resolve();
-          });
-        });
+        const fullLog = getOutput();
+        expect(
+          healthy,
+          `Brak odpowiedzi /api/health w ciągu ${HEALTH_TIMEOUT_MS} ms (ostatni błąd: ${lastFetchError || 'brak'}).\nPełny log procesu:\n${fullLog}`
+        ).toBe(true);
+        expect(fullLog, `Brak wzmianki o .dev_app_secret w logu.\nPełny log procesu:\n${fullLog}`).toContain(
+          '.dev_app_secret'
+        );
+        expect(fullLog, `Brak ostrzeżenia „można usunąć” w logu.\nPełny log procesu:\n${fullLog}`).toContain(
+          'można usunąć'
+        );
+        expect(fs.existsSync(devFile)).toBe(true);
+      } finally {
+        await terminateChildProcess(child);
       }
-    }
-  }, 30000);
+    },
+    PROCESS_TEST_TIMEOUT_MS
+  );
 });

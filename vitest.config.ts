@@ -7,6 +7,35 @@ export default defineConfig((env) =>
     defineConfig({
       test: {
         exclude: ['**/node_modules/**', '**/dist/**', 'e2e/**'],
+        projects: [
+          {
+            extends: true,
+            test: {
+              name: 'unit',
+              exclude: [
+                '**/node_modules/**',
+                '**/dist/**',
+                'e2e/**',
+                'src/__tests__/appSecretStartup.test.ts',
+              ],
+              sequence: {
+                groupOrder: 0,
+              },
+            },
+          },
+          {
+            extends: true,
+            test: {
+              name: 'startup',
+              include: ['src/__tests__/appSecretStartup.test.ts'],
+              pool: 'forks',
+              sequence: {
+                groupOrder: 1,
+                concurrent: false,
+              },
+            },
+          },
+        ],
       },
     })
   )

@@ -308,7 +308,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
               if (!canCreateTask) return;
               onOpenNewTask();
             }}
-            className="flex items-center gap-1.5 bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-700 disabled:bg-slate-300 dark:disabled:bg-slate-800 text-white disabled:text-slate-600 dark:disabled:text-slate-400 disabled:cursor-not-allowed text-xs font-medium px-3 py-1.5 rounded transition-colors shadow-xs"
+            className="flex items-center gap-1.5 bg-slate-900 dark:bg-sky-700 hover:bg-slate-800 dark:hover:bg-sky-800 disabled:bg-slate-300 dark:disabled:bg-slate-800 text-white disabled:text-slate-600 dark:disabled:text-slate-400 disabled:cursor-not-allowed text-xs font-medium px-3 py-1.5 rounded transition-colors shadow-xs"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Nowe zadanie</span>
@@ -383,17 +383,15 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                       const moveTargetColumns = ALL_COLUMNS.filter((c) => c.id !== task.status);
 
                       return (
-                        <div
+                        <article
                           key={task.id}
-                          role="button"
-                          tabIndex={0}
-                          aria-label={`Zadanie ${task.code}: ${task.title}, naciśnij Enter aby otworzyć szczegóły`}
-                          onClick={() => onSelectTask(task)}
-                          onKeyDown={(e) => {
-                            if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-                              e.preventDefault();
-                              onSelectTask(task);
-                            }
+                          data-testid="kanban-card"
+                          data-task-id={task.id}
+                          aria-label={`Zadanie ${task.code}: ${task.title}`}
+                          onClick={(e) => {
+                            const target = e.target as HTMLElement | null;
+                            if (target && target.closest('button, a, input, select, [role="menu"]')) return;
+                            onSelectTask(task);
                           }}
                           className={`rounded-md p-3 shadow-xs hover:shadow-sm cursor-pointer transition-all group relative border ${
                             isBlocked
@@ -458,8 +456,18 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                           )}
 
                           {/* Title */}
-                          <h4 className="text-xs font-semibold text-slate-900 dark:text-white line-clamp-2 mb-2 group-hover:text-sky-700 dark:group-hover:text-sky-400 transition-colors">
-                            {task.title}
+                          <h4 className="mb-2">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectTask(task);
+                              }}
+                              aria-label={`Zadanie ${task.code}: ${task.title}`}
+                              className="w-full text-left text-xs font-semibold text-slate-900 dark:text-white line-clamp-2 group-hover:text-sky-700 dark:group-hover:text-sky-400 hover:text-sky-700 dark:hover:text-sky-400 transition-colors rounded-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 cursor-pointer"
+                            >
+                              {task.title}
+                            </button>
                           </h4>
 
                           {/* Progress bar */}
@@ -653,7 +661,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                               </button>
                             )}
                           </div>
-                        </div>
+                        </article>
                       );
                     })
                   )}

@@ -249,7 +249,7 @@ export const GitHubUpdateModal: React.FC<GitHubUpdateModalProps> = ({
                 <button
                   type="button"
                   onClick={handleRunSimulation}
-                  className="flex-1 py-3 px-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-all"
+                  className="flex-1 py-3 px-4 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-all"
                 >
                   <RefreshCw className="w-4 h-4" aria-hidden="true" />
                   <span>Uruchom procedurę aktualizacji do {latestVersion}</span>
