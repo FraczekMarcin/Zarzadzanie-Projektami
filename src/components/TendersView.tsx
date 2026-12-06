@@ -312,9 +312,33 @@ export const TendersView: React.FC<TendersViewProps> = ({
     onTendersChanged?.();
   };
 
+  const syncLocalTenderRevision = (updated: TenderDetail) => {
+    setItems((prev) =>
+      prev.map((row) =>
+        row.id === updated.id
+          ? {
+              ...row,
+              name: updated.name,
+              status: updated.status,
+              linkedProjectId: updated.linkedProjectId,
+              revision: updated.revision,
+              updatedAt: updated.updatedAt,
+            }
+          : row
+      )
+    );
+    setDetailTender((prev) => (prev && prev.id === updated.id ? updated : prev));
+    setFormState((prev) =>
+      prev.editingTender && prev.editingTender.id === updated.id
+        ? { ...prev, editingTender: updated }
+        : prev
+    );
+    setCopyTargetTender((prev) => (prev && prev.id === updated.id ? updated : prev));
+  };
+
   const handleTenderSaved = (saved: TenderDetail, isCreate: boolean) => {
-    if (detailTender && detailTender.id === saved.id) {
-      setDetailTender(saved);
+    if (!isCreate) {
+      syncLocalTenderRevision(saved);
     }
     onNotify?.(
       isCreate
@@ -338,9 +362,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
       ...(result.tasks ? { tasks: result.tasks } : {}),
       revision: result.revision,
     });
-    if (detailTender && detailTender.id === result.tender.id) {
-      setDetailTender(result.tender);
-    }
+    syncLocalTenderRevision(result.tender);
     setCreatedProjectBanner(result.project);
     onNotify?.(
       `Utworzono projekt [${result.project.key}]: ${getProjectDisplayName(result.project)}.`,

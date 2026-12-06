@@ -21,6 +21,7 @@ import {
   CONTRACTOR_ORDER_STATUS_LABELS,
   canViewContractorsModule,
 } from '../utils/contractors';
+import { createKeyedWriteQueue } from '../utils/projectWriteQueue';
 import { computeProjectTypeBreakdown, isPaymentOverdue } from '../utils/finance';
 import { calcGrossFromNet } from '../utils/money';
 import { getTodayIso } from '../utils/today';
@@ -231,8 +232,17 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
     initialTab: FinancialsModalTab;
   } | null>(null);
 
-  // Stan operacji asynchronicznych i blokady duplikatów
+  // Stan operacji asynchronicznych, blokady duplikatów i kolejka zapisów per projectId
   const inFlightKeysRef = useRef<Set<string>>(new Set());
+  const projectWriteQueueRef = useRef(createKeyedWriteQueue());
+  const projectsRef = useRef<Map<string, Project>>(new Map());
+  for (const p of projects) {
+    if (!projectWriteQueueRef.current.hasPending(p.id)) {
+      projectsRef.current.set(p.id, p);
+    } else if (!projectsRef.current.has(p.id)) {
+      projectsRef.current.set(p.id, p);
+    }
+  }
   const [busyItemKey, setBusyItemKey] = useState<string | null>(null);
 
   // Masowe dodawanie nadchodzących płatności
@@ -460,36 +470,40 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
     inFlightKeysRef.current.add(itemKey);
     setBusyItemKey(itemKey);
     try {
-      const res = await schedulePaymentItemOnServer({
-        project,
-        candidate,
-        existingTasks: tasks,
-        defaultTaskType,
-        amountMode,
+      await projectWriteQueueRef.current.enqueue(project.id, async () => {
+        const latestProject = projectsRef.current.get(project.id) ?? project;
+        const res = await schedulePaymentItemOnServer({
+          project: latestProject,
+          candidate,
+          existingTasks: tasks,
+          defaultTaskType,
+          amountMode,
+        });
+
+        if (!res.ok) {
+          onNotify?.(
+            res.rolledBack
+              ? `${res.error || 'Nie udało się zapisać powiązania.'} Utworzone zadanie zostało wycofane.`
+              : res.error || 'Nie udało się dodać płatności do harmonogramu.',
+            'error'
+          );
+          return;
+        }
+
+        if (res.alreadyScheduled && res.task) {
+          handleOpenTaskLink(res.task);
+          return;
+        }
+
+        if (res.task) {
+          onTaskCreatedFromEconomy?.(res.task, res.revision);
+        }
+        if (res.project) {
+          projectsRef.current.set(project.id, res.project);
+          onApplyFreshProject?.(res.project, res.revision);
+        }
+        onNotify?.(`Dodano płatność "${candidate.title}" do harmonogramu.`, 'success');
       });
-
-      if (!res.ok) {
-        onNotify?.(
-          res.rolledBack
-            ? `${res.error || 'Nie udało się zapisać powiązania.'} Utworzone zadanie zostało wycofane.`
-            : res.error || 'Nie udało się dodać płatności do harmonogramu.',
-          'error'
-        );
-        return;
-      }
-
-      if (res.alreadyScheduled && res.task) {
-        handleOpenTaskLink(res.task);
-        return;
-      }
-
-      if (res.task) {
-        onTaskCreatedFromEconomy?.(res.task, res.revision);
-      }
-      if (res.project) {
-        onApplyFreshProject?.(res.project, res.revision);
-      }
-      onNotify?.(`Dodano płatność "${candidate.title}" do harmonogramu.`, 'success');
     } finally {
       inFlightKeysRef.current.delete(itemKey);
       setBusyItemKey(null);
@@ -538,72 +552,76 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
       }
 
       for (const [projId, items] of byProject.entries()) {
-        const project = projects.find((p) => p.id === projId);
-        if (!project || !canEditFinance(currentUser, project)) {
-          failedCount += items.length;
-          continue;
-        }
-
-        const createdPairs: Array<{ item: PaymentScheduleCandidate; task: Task }> = [];
-        for (const item of items) {
-          if (item.scheduledTaskId && tasksById.has(item.scheduledTaskId)) {
-            continue;
+        await projectWriteQueueRef.current.enqueue(projId, async () => {
+          const project = projectsRef.current.get(projId) ?? projects.find((p) => p.id === projId);
+          if (!project || !canEditFinance(currentUser, project)) {
+            failedCount += items.length;
+            return;
           }
-          const payload = buildPaymentTaskPayload(project, item, defaultTaskType, amountMode);
-          const postRes = await fetch('/api/tasks', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-          });
-          const postData = await postRes.json().catch(() => ({}));
-          if (!postRes.ok || !postData?.task?.id) {
-            failedCount += 1;
-            continue;
-          }
-          createdPairs.push({ item, task: postData.task as Task });
-        }
 
-        if (createdPairs.length === 0) continue;
-
-        const patch = buildProjectPatchWithScheduledTask(
-          project,
-          createdPairs.map((pair) => ({
-            kind: pair.item.kind,
-            itemId: pair.item.itemId,
-            taskId: pair.task.id,
-          }))
-        );
-
-        const patchRes = await fetch(`/api/projects/${encodeURIComponent(project.id)}`, {
-          method: 'PATCH',
-          credentials: 'same-origin',
-          headers: {
-            'Content-Type': 'application/json',
-            'If-Match': String(project.revision || 1),
-          },
-          body: JSON.stringify(patch),
-        });
-        const patchData = await patchRes.json().catch(() => ({}));
-
-        if (!patchRes.ok || !patchData?.project) {
-          // Cofnij nowo utworzone zadania tego projektu, by uniknąć niespójności
-          for (const pair of createdPairs) {
-            await fetch(`/api/tasks/${encodeURIComponent(pair.task.id)}`, {
-              method: 'DELETE',
+          const createdPairs: Array<{ item: PaymentScheduleCandidate; task: Task }> = [];
+          for (const item of items) {
+            if (item.scheduledTaskId && tasksById.has(item.scheduledTaskId)) {
+              continue;
+            }
+            const payload = buildPaymentTaskPayload(project, item, defaultTaskType, amountMode);
+            const postRes = await fetch('/api/tasks', {
+              method: 'POST',
               credentials: 'same-origin',
-            }).catch(() => {});
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            const postData = await postRes.json().catch(() => ({}));
+            if (!postRes.ok || !postData?.task?.id) {
+              failedCount += 1;
+              continue;
+            }
+            createdPairs.push({ item, task: postData.task as Task });
           }
-          failedCount += createdPairs.length;
-        } else {
-          const patchRev =
-            typeof patchData.revision === 'number' ? patchData.revision : undefined;
-          for (const pair of createdPairs) {
-            onTaskCreatedFromEconomy?.(pair.task, patchRev);
+
+          if (createdPairs.length === 0) return;
+
+          const patch = buildProjectPatchWithScheduledTask(
+            project,
+            createdPairs.map((pair) => ({
+              kind: pair.item.kind,
+              itemId: pair.item.itemId,
+              taskId: pair.task.id,
+            }))
+          );
+
+          const patchRes = await fetch(`/api/projects/${encodeURIComponent(project.id)}`, {
+            method: 'PATCH',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              'If-Match': String(project.revision || 1),
+            },
+            body: JSON.stringify(patch),
+          });
+          const patchData = await patchRes.json().catch(() => ({}));
+
+          if (!patchRes.ok || !patchData?.project) {
+            // Cofnij nowo utworzone zadania tego projektu, by uniknąć niespójności
+            for (const pair of createdPairs) {
+              await fetch(`/api/tasks/${encodeURIComponent(pair.task.id)}`, {
+                method: 'DELETE',
+                credentials: 'same-origin',
+              }).catch(() => {});
+            }
+            failedCount += createdPairs.length;
+          } else {
+            const freshProject = patchData.project as Project;
+            projectsRef.current.set(projId, freshProject);
+            const patchRev =
+              typeof patchData.revision === 'number' ? patchData.revision : undefined;
+            for (const pair of createdPairs) {
+              onTaskCreatedFromEconomy?.(pair.task, patchRev);
+            }
+            onApplyFreshProject?.(freshProject, patchRev);
+            createdCount += createdPairs.length;
           }
-          onApplyFreshProject?.(patchData.project as Project, patchRev);
-          createdCount += createdPairs.length;
-        }
+        });
       }
 
       if (createdCount > 0 && failedCount === 0) {
@@ -631,64 +649,74 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
     const itemKey = `${project.id}:paid:${kind}:${itemId}`;
     if (inFlightKeysRef.current.has(itemKey)) return;
 
-    let linkedTaskId: string | undefined;
-    const patch: Partial<Project> = {};
-
-    if (kind === 'cost') {
-      const target = (project.costs || []).find((c) => c.id === itemId);
-      if (!target) return;
-      linkedTaskId = target.scheduledTaskId;
-      patch.costs = (project.costs || []).map((c: CostItem) =>
-        c.id === itemId
-          ? { ...c, isPaid: true, status: 'paid', paidAt: c.paidAt || todayIso }
-          : c
-      );
-    } else if (kind === 'tranche') {
-      const target = (project.paymentTranches || []).find((t) => t.id === itemId);
-      if (!target) return;
-      linkedTaskId = target.scheduledTaskId;
-      patch.paymentTranches = (project.paymentTranches || []).map((t: PaymentTranche) =>
-        t.id === itemId
-          ? {
-              ...t,
-              isPaid: true,
-              paidAt: t.paidAt || todayIso,
-              paidAmount: t.paidAmount !== undefined ? t.paidAmount : t.amountNet,
-            }
-          : t
-      );
-    } else {
-      const target = (project.quotations || []).find((q) => q.id === itemId);
-      if (!target) return;
-      linkedTaskId = target.scheduledTaskId;
-      patch.quotations = (project.quotations || []).map((q: QuotationItem) =>
-        q.id === itemId
-          ? {
-              ...q,
-              isPaid: true,
-              paidAt: q.paidAt || todayIso,
-              paidAmount: q.paidAmount !== undefined ? q.paidAmount : q.totalNet,
-            }
-          : q
-      );
-    }
-
     inFlightKeysRef.current.add(itemKey);
     setBusyItemKey(itemKey);
     try {
-      const res = await onUpdateProjectFinance(project.id, patch, project.revision || 1);
-      if (!res.ok) {
-        onNotify?.(res.error || 'Nie udało się oznaczyć pozycji jako zapłaconej.', 'error');
-        return;
-      }
-      onNotify?.('Pozycja została oznaczona jako zapłacona.', 'success');
+      await projectWriteQueueRef.current.enqueue(project.id, async () => {
+        const latestProject = projectsRef.current.get(project.id) ?? project;
+        let linkedTaskId: string | undefined;
+        const patch: Partial<Project> = {};
 
-      if (linkedTaskId) {
-        const linkedTask = tasksById.get(linkedTaskId);
-        if (linkedTask && linkedTask.status !== 'done') {
-          setCloseTaskPromptTasks([linkedTask]);
+        if (kind === 'cost') {
+          const target = (latestProject.costs || []).find((c) => c.id === itemId);
+          if (!target) return;
+          linkedTaskId = target.scheduledTaskId;
+          patch.costs = (latestProject.costs || []).map((c: CostItem) =>
+            c.id === itemId
+              ? { ...c, isPaid: true, status: 'paid', paidAt: c.paidAt || todayIso }
+              : c
+          );
+        } else if (kind === 'tranche') {
+          const target = (latestProject.paymentTranches || []).find((t) => t.id === itemId);
+          if (!target) return;
+          linkedTaskId = target.scheduledTaskId;
+          patch.paymentTranches = (latestProject.paymentTranches || []).map((t: PaymentTranche) =>
+            t.id === itemId
+              ? {
+                  ...t,
+                  isPaid: true,
+                  paidAt: t.paidAt || todayIso,
+                  paidAmount: t.paidAmount !== undefined ? t.paidAmount : t.amountNet,
+                }
+              : t
+          );
+        } else {
+          const target = (latestProject.quotations || []).find((q) => q.id === itemId);
+          if (!target) return;
+          linkedTaskId = target.scheduledTaskId;
+          patch.quotations = (latestProject.quotations || []).map((q: QuotationItem) =>
+            q.id === itemId
+              ? {
+                  ...q,
+                  isPaid: true,
+                  paidAt: q.paidAt || todayIso,
+                  paidAmount: q.paidAmount !== undefined ? q.paidAmount : q.totalNet,
+                }
+              : q
+          );
         }
-      }
+
+        const res = await onUpdateProjectFinance(
+          latestProject.id,
+          patch,
+          latestProject.revision || 1
+        );
+        if (!res.ok) {
+          onNotify?.(res.error || 'Nie udało się oznaczyć pozycji jako zapłaconej.', 'error');
+          return;
+        }
+        if (res.project) {
+          projectsRef.current.set(latestProject.id, res.project);
+        }
+        onNotify?.('Pozycja została oznaczona jako zapłacona.', 'success');
+
+        if (linkedTaskId) {
+          const linkedTask = tasksById.get(linkedTaskId);
+          if (linkedTask && linkedTask.status !== 'done') {
+            setCloseTaskPromptTasks([linkedTask]);
+          }
+        }
+      });
     } finally {
       inFlightKeysRef.current.delete(itemKey);
       setBusyItemKey(null);

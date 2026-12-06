@@ -492,4 +492,128 @@ test.describe.serial('P85: Kontrahenci — interfejs, zamówienia z kosztów, pr
     await expect(mergeDialog).toHaveCount(0);
     await expect(settingsDialog.getByText(/Scalono/)).toBeVisible();
   });
+
+  test('4) Kolejne szybkie edycje inline bez opóźnień, automatyczne ponowienie po zmianie innego pola i prawdziwy konflikt 409', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await loginThroughUi(page, baseUrl, ADMIN_EMAIL, ADMIN_PASS, '/?view=contractors');
+
+    await page.getByRole('button', { name: 'Hydro-Wiert S.C.' }).click();
+    const drawer = page.getByRole('dialog', { name: 'Hydro-Wiert S.C.' });
+    await expect(drawer).toBeVisible();
+
+    const dueInput = drawer.getByLabel('Termin wykonania Odwierty geologiczne');
+    const statusSelect = drawer.getByLabel('Status zamówienia Odwierty geologiczne');
+
+    // (a) Dwie szybkie zmiany bez czekania na odpowiedź pierwszej — kolejka per projekt gwarantuje 2× 200
+    const rapidDate = addDaysIsoLocal(9);
+    const rapidStatuses: number[] = [];
+    const onRapidResponse = (res: any) => {
+      if (res.url().includes('/api/contractors/orders/') && res.request().method() === 'PATCH') {
+        rapidStatuses.push(res.status());
+      }
+    };
+    page.on('response', onRapidResponse);
+    await dueInput.fill(rapidDate);
+    await statusSelect.selectOption('ordered');
+    await expect.poll(() => rapidStatuses.length, { timeout: 15_000 }).toBe(2);
+    page.off('response', onRapidResponse);
+    expect(rapidStatuses).toEqual([200, 200]);
+    await expect(dueInput).toHaveValue(rapidDate);
+    await expect(statusSelect).toHaveValue('ordered');
+
+    // Pobierz ID projektu, kosztu i aktualną rewizję projektu
+    const feedRes = await page.request.get(`${baseUrl}/api/contractors/orders`);
+    expect(feedRes.status()).toBe(200);
+    const feedData = await feedRes.json();
+    const targetOrder = feedData.orders.find((o: any) => o.title === 'Odwierty geologiczne');
+    expect(targetOrder).toBeTruthy();
+
+    // (b) Inna osoba zmienia niezwiązane pole projektu (description) -> 409 i ciche, pojedyncze ponowienie -> 200
+    const bumpRes = await page.request.patch(
+      `${baseUrl}/api/projects/${encodeURIComponent(targetOrder.projectId)}`,
+      {
+        headers: { 'If-Match': String(targetOrder.projectRevision) },
+        data: { description: 'Zaktualizowany opis w tle' },
+      }
+    );
+    expect(bumpRes.status()).toBe(200);
+
+    const retryDate = addDaysIsoLocal(11);
+    const retryStatuses: number[] = [];
+    const onRetryResponse = (res: any) => {
+      if (res.url().includes('/api/contractors/orders/') && res.request().method() === 'PATCH') {
+        retryStatuses.push(res.status());
+      }
+    };
+    page.on('response', onRetryResponse);
+    await dueInput.fill(retryDate);
+    await expect.poll(() => retryStatuses.length, { timeout: 15_000 }).toBe(2);
+    page.off('response', onRetryResponse);
+    expect(retryStatuses).toEqual([409, 200]);
+    await expect(drawer.getByText('Zamówienie zostało zmienione przez inną osobę')).toHaveCount(0);
+    await expect(dueInput).toHaveValue(retryDate);
+
+    // (c) Prawdziwy konflikt na statusie: inna osoba zmienia status na 'delivered', my wybieramy 'planned'
+    const feedBeforeConflict = await (
+      await page.request.get(`${baseUrl}/api/contractors/orders`)
+    ).json();
+    const orderNow = feedBeforeConflict.orders.find((o: any) => o.title === 'Odwierty geologiczne');
+    const otherStatusRes = await page.request.patch(
+      `${baseUrl}/api/contractors/orders/${encodeURIComponent(orderNow.projectId)}/${encodeURIComponent(orderNow.costId)}`,
+      {
+        headers: { 'If-Match': String(orderNow.projectRevision) },
+        data: { orderStatus: 'delivered' },
+      }
+    );
+    expect(otherStatusRes.status()).toBe(200);
+
+    await statusSelect.selectOption('planned');
+    const conflictAlert = drawer.getByRole('alert');
+    await expect(conflictAlert).toContainText('Zamówienie zostało zmienione przez inną osobę');
+    await expect(conflictAlert).toContainText('Dostarczone');
+    // Zachowuje wpisaną/wybraną wartość użytkownika
+    await expect(statusSelect).toHaveValue('planned');
+
+    // Przywróć wartość z serwera
+    await conflictAlert.getByRole('button', { name: 'Przywróć wartość z serwera' }).click();
+    await expect(drawer.getByText('Zamówienie zostało zmienione przez inną osobę')).toHaveCount(0);
+    await expect(statusSelect).toHaveValue('delivered');
+
+    // (d) Drugi prawdziwy konflikt (termin): przycisk 'Zapisz moją wartość' nadpisuje z aktualną rewizją
+    const feedBeforeOverwrite = await (
+      await page.request.get(`${baseUrl}/api/contractors/orders`)
+    ).json();
+    const orderBeforeOverwrite = feedBeforeOverwrite.orders.find(
+      (o: any) => o.title === 'Odwierty geologiczne'
+    );
+    const otherDueDate = addDaysIsoLocal(14);
+    const myDueDate = addDaysIsoLocal(18);
+    const otherDueRes = await page.request.patch(
+      `${baseUrl}/api/contractors/orders/${encodeURIComponent(orderBeforeOverwrite.projectId)}/${encodeURIComponent(orderBeforeOverwrite.costId)}`,
+      {
+        headers: { 'If-Match': String(orderBeforeOverwrite.projectRevision) },
+        data: { deliveryDueDate: otherDueDate },
+      }
+    );
+    expect(otherDueRes.status()).toBe(200);
+
+    await dueInput.fill(myDueDate);
+    await expect(conflictAlert).toContainText('Zamówienie zostało zmienione przez inną osobę');
+    await expect(conflictAlert).toContainText(otherDueDate);
+    await expect(dueInput).toHaveValue(myDueDate);
+
+    const overwritePromise = page.waitForResponse(
+      (res) => res.url().includes('/api/contractors/orders/') && res.request().method() === 'PATCH'
+    );
+    await conflictAlert.getByRole('button', { name: 'Zapisz moją wartość' }).click();
+    expect((await overwritePromise).status()).toBe(200);
+    await expect(drawer.getByText('Zamówienie zostało zmienione przez inną osobę')).toHaveCount(0);
+    await expect(dueInput).toHaveValue(myDueDate);
+
+    const verifyAfter = await (await page.request.get(`${baseUrl}/api/contractors/orders`)).json();
+    const verifiedOrder = verifyAfter.orders.find((o: any) => o.title === 'Odwierty geologiczne');
+    expect(verifiedOrder.deliveryDueDate).toBe(myDueDate);
+  });
 });

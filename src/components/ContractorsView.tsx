@@ -21,6 +21,14 @@ import {
   type ContractorOrdersFeedItem,
   type ContractorSentReminderItem,
 } from '../utils/contractors';
+import {
+  createKeyedWriteQueue,
+  detectOrderConflict,
+  isContractorOrderEditableField,
+  normalizeOrderFieldValue,
+  type ContractorOrderEditableField,
+  type NormalizedOrderFieldValue,
+} from '../utils/projectWriteQueue';
 import { normalizeClientSearchText } from '../utils/clients';
 import { evaluateProjectDeadline, getTodayIsoInTimezone } from '../utils/deadlines';
 import { formatCsvCell, formatPln } from '../utils/economy';
@@ -94,11 +102,111 @@ interface ReminderPreviewPayload {
   smtpConfigured: boolean;
 }
 
+interface OrderInlinePatch {
+  orderStatus?: ContractorOrderStatus | '';
+  deliveryDueDate?: string;
+  remindersMuted?: boolean;
+}
+
+interface OrderConflictDisplayField {
+  field: ContractorOrderEditableField;
+  label: string;
+  serverDisplay: string;
+}
+
+interface OrderConflictInfo {
+  serverRevision: number;
+  serverOrder: Record<string, any> | null;
+  serverValues: Record<string, unknown>;
+  conflictingFields: OrderConflictDisplayField[];
+  pendingPatch: OrderInlinePatch;
+}
+
 interface OrderRowDraft {
   orderStatus: ContractorOrderStatus | '';
   deliveryDueDate: string;
+  remindersMuted?: boolean;
   saving?: boolean;
   error?: string | null;
+  conflict?: OrderConflictInfo;
+}
+
+const ORDER_CONFLICT_FIELD_LABELS: Record<ContractorOrderEditableField, string> = {
+  orderStatus: 'Status',
+  deliveryDueDate: 'Termin wykonania',
+  orderedAt: 'Data zamówienia',
+  deliveredAt: 'Data dostarczenia',
+  remindersMuted: 'Przypomnienia',
+  contractorId: 'Kontrahent',
+};
+
+function formatOrderConflictValue(
+  field: ContractorOrderEditableField,
+  value: NormalizedOrderFieldValue
+): string {
+  if (field === 'remindersMuted') {
+    return value ? 'Wyciszone' : 'Aktywne';
+  }
+  if (field === 'orderStatus') {
+    if (typeof value === 'string' && value in CONTRACTOR_ORDER_STATUS_LABELS) {
+      return CONTRACTOR_ORDER_STATUS_LABELS[value as ContractorOrderStatus];
+    }
+    return 'Brak statusu';
+  }
+  if (field === 'deliveryDueDate') {
+    return typeof value === 'string' && value ? value : 'Brak terminu';
+  }
+  if (field === 'orderedAt' || field === 'deliveredAt') {
+    return typeof value === 'string' && value ? value : 'Brak daty';
+  }
+  return typeof value === 'string' && value ? value : 'Brak';
+}
+
+function mergeOrderRowWithServerFields<T extends ContractorOrderView>(
+  row: T,
+  nextProjectRevision: number,
+  serverFields: Record<string, any> | null | undefined
+): T {
+  const next: T = { ...row, projectRevision: nextProjectRevision };
+  if (!serverFields) return next;
+
+  if (Object.prototype.hasOwnProperty.call(serverFields, 'orderStatus')) {
+    const val = serverFields.orderStatus;
+    next.orderStatus =
+      typeof val === 'string' && val.trim() ? (val.trim() as ContractorOrderStatus) : undefined;
+  }
+  if (Object.prototype.hasOwnProperty.call(serverFields, 'deliveryDueDate')) {
+    const val = serverFields.deliveryDueDate;
+    next.deliveryDueDate = typeof val === 'string' && val.trim() ? val.trim() : undefined;
+  }
+  if (Object.prototype.hasOwnProperty.call(serverFields, 'deliveredAt')) {
+    const val = serverFields.deliveredAt;
+    next.deliveredAt = typeof val === 'string' && val.trim() ? val.trim() : undefined;
+  }
+  if (Object.prototype.hasOwnProperty.call(serverFields, 'orderedAt')) {
+    const val = serverFields.orderedAt;
+    next.orderedAt = typeof val === 'string' && val.trim() ? val.trim() : undefined;
+  }
+  if (Object.prototype.hasOwnProperty.call(serverFields, 'remindersMuted')) {
+    next.remindersMuted = Boolean(serverFields.remindersMuted);
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(serverFields, 'contractorId') &&
+    'contractorId' in next
+  ) {
+    const val = serverFields.contractorId;
+    if (typeof val === 'string' && val.trim()) {
+      (next as unknown as ContractorOrdersFeedItem).contractorId = val.trim();
+    }
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(serverFields, 'contractorName') &&
+    typeof serverFields.contractorName === 'string' &&
+    'contractorName' in next
+  ) {
+    (next as unknown as ContractorOrdersFeedItem).contractorName = serverFields.contractorName;
+  }
+  return next;
 }
 
 export interface ContractorsViewProps {
@@ -232,8 +340,57 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
   const reminderSendSubmit = useFormSubmit();
 
   // Inline Order row drafts (shared cleanly by drawer and "Wg terminów")
-  // Preserves entered status / deliveryDueDate even on server error!
+  // Preserves entered status / deliveryDueDate / remindersMuted even on server error!
   const [orderDrafts, setOrderDrafts] = useState<Record<string, OrderRowDraft>>({});
+
+  // Kolejka zapisów per projectId + synchroniczna pamięć najnowszej rewizji i wiersza
+  const writeQueueRef = useRef(createKeyedWriteQueue());
+  const projectRevisionsRef = useRef<Map<string, number>>(new Map());
+  const latestOrdersRef = useRef<Map<string, ContractorOrderView>>(new Map());
+  const projectMutationGenRef = useRef<Map<string, number>>(new Map());
+  const pendingDraftSeqRef = useRef<Map<string, number>>(new Map());
+  const selectedContractorIdRef = useRef<string | null>(selectedContractorId);
+  selectedContractorIdRef.current = selectedContractorId;
+  const subTabRef = useRef<SubTab>(subTab);
+  subTabRef.current = subTab;
+
+  const reconcileFetchedOrders = useCallback(
+    <T extends ContractorOrderView>(
+      incoming: T[],
+      genSnapshot: Map<string, number>
+    ): T[] => {
+      return incoming.map((item) => {
+        const key = orderDraftKey(item.projectId, item.costId);
+        const genChanged =
+          (projectMutationGenRef.current.get(item.projectId) || 0) !==
+          (genSnapshot.get(item.projectId) || 0);
+        const isPending = writeQueueRef.current.hasPending(item.projectId);
+        if (isPending || genChanged) {
+          const cached = latestOrdersRef.current.get(key);
+          const cachedRev = projectRevisionsRef.current.get(item.projectId);
+          if (cached) {
+            return {
+              ...item,
+              orderStatus: cached.orderStatus,
+              deliveryDueDate: cached.deliveryDueDate,
+              deliveredAt: cached.deliveredAt,
+              orderedAt: cached.orderedAt,
+              remindersMuted: cached.remindersMuted,
+              projectRevision: cachedRev ?? cached.projectRevision,
+            };
+          }
+          if (cachedRev !== undefined) {
+            return { ...item, projectRevision: cachedRev };
+          }
+          return item;
+        }
+        projectRevisionsRef.current.set(item.projectId, item.projectRevision);
+        latestOrdersRef.current.set(key, item);
+        return item;
+      });
+    },
+    []
+  );
 
   const fetchContractors = useCallback(async () => {
     if (!canView) return;
@@ -256,6 +413,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
 
   const fetchOrdersFeed = useCallback(async () => {
     if (!canView) return;
+    const genSnapshot = new Map(projectMutationGenRef.current);
     setIsLoadingFeed(true);
     setFeedError(null);
     try {
@@ -265,7 +423,8 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
         setFeedError(data?.error || 'Nie udało się pobrać listy zamówień.');
         return;
       }
-      setOrdersFeed(Array.isArray(data.orders) ? data.orders : []);
+      const rawOrders: ContractorOrdersFeedItem[] = Array.isArray(data.orders) ? data.orders : [];
+      setOrdersFeed(reconcileFetchedOrders(rawOrders, genSnapshot));
       if (data.summary) {
         setFeedSummary({
           openOrdersCount: Number(data.summary.openOrdersCount || 0),
@@ -278,11 +437,12 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
     } finally {
       setIsLoadingFeed(false);
     }
-  }, [canView]);
+  }, [canView, reconcileFetchedOrders]);
 
   const fetchContractorDetail = useCallback(
     async (contractorId: string) => {
       if (!canView || !contractorId) return;
+      const genSnapshot = new Map(projectMutationGenRef.current);
       setIsLoadingDetail(true);
       setDetailError(null);
       try {
@@ -294,14 +454,18 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
           setDetailError(data?.error || 'Nie udało się pobrać szczegółów kontrahenta.');
           return;
         }
-        setDetail(data as ContractorDetailPayload);
+        const payload = data as ContractorDetailPayload;
+        const reconciledOrders = Array.isArray(payload.orders)
+          ? reconcileFetchedOrders(payload.orders, genSnapshot)
+          : [];
+        setDetail({ ...payload, orders: reconciledOrders });
       } catch (err: any) {
         setDetailError(err?.message || 'Błąd połączenia z serwerem.');
       } finally {
         setIsLoadingDetail(false);
       }
     },
-    [canView]
+    [canView, reconcileFetchedOrders]
   );
 
   useEffect(() => {
@@ -791,48 +955,181 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
     );
   };
 
-  // Inline order row mutation (keeps entered values in orderDrafts on error!)
-  const patchOrderInline = async (
-    order: ContractorOrderView,
-    patch: {
-      orderStatus?: ContractorOrderStatus | '';
-      deliveryDueDate?: string;
-      remindersMuted?: boolean;
+  const applyProjectRevisionOnly = useCallback((projectId: string, nextProjectRevision: number) => {
+    projectRevisionsRef.current.set(projectId, nextProjectRevision);
+    projectMutationGenRef.current.set(
+      projectId,
+      (projectMutationGenRef.current.get(projectId) || 0) + 1
+    );
+    for (const [entryKey, entryOrder] of latestOrdersRef.current.entries()) {
+      if (entryOrder.projectId === projectId) {
+        latestOrdersRef.current.set(entryKey, {
+          ...entryOrder,
+          projectRevision: nextProjectRevision,
+        });
+      }
     }
-  ) => {
-    const key = orderDraftKey(order.projectId, order.costId);
-    const prevDraft = orderDrafts[key];
-    const nextOrderStatus =
-      patch.orderStatus !== undefined
-        ? patch.orderStatus
-        : prevDraft?.orderStatus ?? order.orderStatus ?? '';
-    const nextDeliveryDueDate =
-      patch.deliveryDueDate !== undefined
-        ? patch.deliveryDueDate
-        : prevDraft?.deliveryDueDate ?? order.deliveryDueDate ?? '';
+    setDetail((prev) =>
+      prev
+        ? {
+            ...prev,
+            orders: prev.orders.map((row) =>
+              row.projectId === projectId ? { ...row, projectRevision: nextProjectRevision } : row
+            ),
+          }
+        : prev
+    );
+    setOrdersFeed((prev) =>
+      prev.map((row) =>
+        row.projectId === projectId ? { ...row, projectRevision: nextProjectRevision } : row
+      )
+    );
+  }, []);
 
-    setOrderDrafts((prev) => ({
-      ...prev,
-      [key]: {
-        orderStatus: nextOrderStatus,
-        deliveryDueDate: nextDeliveryDueDate,
-        saving: true,
-        error: null,
-      },
-    }));
+  const applyServerOrderUpdate = useCallback(
+    (
+      projectId: string,
+      costId: string,
+      nextProjectRevision: number,
+      serverFields: Record<string, any> | null | undefined,
+      fallbackRow?: ContractorOrderView
+    ) => {
+      const targetKey = orderDraftKey(projectId, costId);
+      projectRevisionsRef.current.set(projectId, nextProjectRevision);
+      projectMutationGenRef.current.set(
+        projectId,
+        (projectMutationGenRef.current.get(projectId) || 0) + 1
+      );
+
+      let updatedTargetInCache = false;
+      for (const [entryKey, entryOrder] of latestOrdersRef.current.entries()) {
+        if (entryOrder.projectId !== projectId) continue;
+        if (entryOrder.costId === costId) {
+          latestOrdersRef.current.set(
+            entryKey,
+            mergeOrderRowWithServerFields(entryOrder, nextProjectRevision, serverFields)
+          );
+          updatedTargetInCache = true;
+        } else {
+          latestOrdersRef.current.set(entryKey, {
+            ...entryOrder,
+            projectRevision: nextProjectRevision,
+          });
+        }
+      }
+      if (!updatedTargetInCache && fallbackRow) {
+        latestOrdersRef.current.set(
+          targetKey,
+          mergeOrderRowWithServerFields(fallbackRow, nextProjectRevision, serverFields)
+        );
+      }
+
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              orders: prev.orders.map((row) => {
+                if (row.projectId !== projectId) return row;
+                if (row.costId === costId) {
+                  return mergeOrderRowWithServerFields(row, nextProjectRevision, serverFields);
+                }
+                return { ...row, projectRevision: nextProjectRevision };
+              }),
+            }
+          : prev
+      );
+      setOrdersFeed((prev) =>
+        prev.map((row) => {
+          if (row.projectId !== projectId) return row;
+          if (row.costId === costId) {
+            return mergeOrderRowWithServerFields(row, nextProjectRevision, serverFields);
+          }
+          return { ...row, projectRevision: nextProjectRevision };
+        })
+      );
+    },
+    []
+  );
+
+  const refreshViewsAfterOrderMutation = useCallback(async () => {
+    await fetchContractors();
+    const activeContractorId = selectedContractorIdRef.current;
+    if (activeContractorId) {
+      await fetchContractorDetail(activeContractorId);
+    }
+    if (subTabRef.current === 'deadlines') {
+      await fetchOrdersFeed();
+    }
+    await onRefreshState?.();
+  }, [fetchContractors, fetchContractorDetail, fetchOrdersFeed, onRefreshState]);
+
+  const buildConflictDisplayFields = (
+    body: Record<string, any>,
+    serverValues: Record<string, unknown>,
+    detectedFields: ContractorOrderEditableField[]
+  ): OrderConflictDisplayField[] => {
+    const fieldsToShow: ContractorOrderEditableField[] =
+      detectedFields.length > 0
+        ? detectedFields
+        : Object.keys(body).filter(isContractorOrderEditableField);
+    return fieldsToShow.map((field) => {
+      const normalized = normalizeOrderFieldValue(field, serverValues[field]);
+      return {
+        field,
+        label: ORDER_CONFLICT_FIELD_LABELS[field],
+        serverDisplay: formatOrderConflictValue(field, normalized),
+      };
+    });
+  };
+
+  // Inline order row mutation (queued per projectId, keeps entered values on error/conflict!)
+  const patchOrderInline = (
+    order: ContractorOrderView,
+    patch: OrderInlinePatch,
+    options?: { forceRevision?: number; allowAutoRetry?: boolean }
+  ): Promise<void> => {
+    const key = orderDraftKey(order.projectId, order.costId);
+    const seq = (pendingDraftSeqRef.current.get(key) || 0) + 1;
+    pendingDraftSeqRef.current.set(key, seq);
+
+    setOrderDrafts((prev) => {
+      const prevDraft = prev[key];
+      const cachedRow = latestOrdersRef.current.get(key) ?? order;
+      return {
+        ...prev,
+        [key]: {
+          orderStatus:
+            patch.orderStatus !== undefined
+              ? patch.orderStatus
+              : prevDraft?.orderStatus ?? cachedRow.orderStatus ?? '',
+          deliveryDueDate:
+            patch.deliveryDueDate !== undefined
+              ? patch.deliveryDueDate
+              : prevDraft?.deliveryDueDate ?? cachedRow.deliveryDueDate ?? '',
+          remindersMuted:
+            patch.remindersMuted !== undefined
+              ? patch.remindersMuted
+              : prevDraft?.remindersMuted ?? Boolean(cachedRow.remindersMuted),
+          saving: true,
+          error: null,
+          conflict: undefined,
+        },
+      };
+    });
 
     const body: Record<string, any> = {};
     if (patch.orderStatus !== undefined) {
       body.orderStatus = patch.orderStatus === '' ? null : patch.orderStatus;
     }
     if (patch.deliveryDueDate !== undefined) {
-      body.deliveryDueDate = patch.deliveryDueDate.trim() === '' ? null : patch.deliveryDueDate.trim();
+      body.deliveryDueDate =
+        patch.deliveryDueDate.trim() === '' ? null : patch.deliveryDueDate.trim();
     }
     if (patch.remindersMuted !== undefined) {
       body.remindersMuted = patch.remindersMuted;
     }
 
-    try {
+    const sendPatch = async (revisionToSend: number) => {
       const res = await fetch(
         `/api/contractors/orders/${encodeURIComponent(order.projectId)}/${encodeURIComponent(order.costId)}`,
         {
@@ -840,64 +1137,241 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
           credentials: 'same-origin',
           headers: {
             'Content-Type': 'application/json',
-            'If-Match': String(order.projectRevision),
+            'If-Match': String(revisionToSend),
           },
           body: JSON.stringify(body),
         }
       );
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg =
-          typeof data?.error === 'string' && data.error.trim()
-            ? data.error
-            : 'Nie udało się zapisać zmiany zamówienia.';
-        // Keep user's typed values in the row & show server error!
-        setOrderDrafts((prev) => ({
-          ...prev,
-          [key]: {
-            orderStatus: nextOrderStatus,
-            deliveryDueDate: nextDeliveryDueDate,
-            saving: false,
-            error: msg,
-          },
-        }));
-        return;
-      }
+      return { res, data };
+    };
 
-      // Clear draft error on success and refresh views from server
-      setOrderDrafts((prev) => {
-        const copy = { ...prev };
-        delete copy[key];
-        return copy;
-      });
-      await fetchContractors();
-      if (selectedContractorId) {
-        await fetchContractorDetail(selectedContractorId);
+    const parseStructured409 = (data: any) => {
+      if (typeof data?.projectRevision !== 'number') return null;
+      const hasValues = data?.currentValues && typeof data.currentValues === 'object';
+      const hasOrder = data?.currentOrder && typeof data.currentOrder === 'object';
+      if (!hasValues && !hasOrder) return null;
+      return {
+        serverRevision: data.projectRevision as number,
+        serverValues: (hasValues ? data.currentValues : data.currentOrder) as Record<
+          string,
+          unknown
+        >,
+        serverOrder: hasOrder ? (data.currentOrder as Record<string, any>) : null,
+      };
+    };
+
+    return writeQueueRef.current.enqueue(order.projectId, async () => {
+      const baselineOrder = latestOrdersRef.current.get(key) ?? order;
+      const initialRevision =
+        options?.forceRevision ??
+        projectRevisionsRef.current.get(order.projectId) ??
+        baselineOrder.projectRevision ??
+        order.projectRevision;
+
+      try {
+        let { res, data } = await sendPatch(initialRevision);
+        let structuredConflict: ReturnType<typeof parseStructured409> = null;
+        let conflictCheck: ReturnType<typeof detectOrderConflict> | null = null;
+
+        if (res.status === 409) {
+          structuredConflict = parseStructured409(data);
+          if (structuredConflict) {
+            applyProjectRevisionOnly(order.projectId, structuredConflict.serverRevision);
+            conflictCheck = detectOrderConflict(
+              baselineOrder as unknown as Record<string, unknown>,
+              body,
+              structuredConflict.serverValues
+            );
+            // Automatyczna pojedyncza ponowna próba, gdy edytowane pola nie zmieniły się na serwerze
+            if (!conflictCheck.hasRealConflict && options?.allowAutoRetry !== false) {
+              const retried = await sendPatch(structuredConflict.serverRevision);
+              res = retried.res;
+              data = retried.data;
+              if (res.status === 409) {
+                structuredConflict = parseStructured409(data);
+                if (structuredConflict) {
+                  applyProjectRevisionOnly(order.projectId, structuredConflict.serverRevision);
+                  conflictCheck = detectOrderConflict(
+                    baselineOrder as unknown as Record<string, unknown>,
+                    body,
+                    structuredConflict.serverValues
+                  );
+                } else {
+                  conflictCheck = null;
+                }
+              } else {
+                structuredConflict = null;
+                conflictCheck = null;
+              }
+            }
+          }
+        }
+
+        if (!res.ok) {
+          if (res.status === 409 && structuredConflict) {
+            const conflictingFields = buildConflictDisplayFields(
+              body,
+              structuredConflict.serverValues,
+              (conflictCheck?.conflictingFields || []).map((f) => f.field)
+            );
+            setOrderDrafts((prev) => {
+              const cur = prev[key];
+              return {
+                ...prev,
+                [key]: {
+                  orderStatus:
+                    cur?.orderStatus ??
+                    (patch.orderStatus !== undefined
+                      ? patch.orderStatus
+                      : baselineOrder.orderStatus ?? ''),
+                  deliveryDueDate:
+                    cur?.deliveryDueDate ??
+                    (patch.deliveryDueDate !== undefined
+                      ? patch.deliveryDueDate
+                      : baselineOrder.deliveryDueDate ?? ''),
+                  remindersMuted:
+                    cur?.remindersMuted ??
+                    (patch.remindersMuted !== undefined
+                      ? patch.remindersMuted
+                      : Boolean(baselineOrder.remindersMuted)),
+                  saving: pendingDraftSeqRef.current.get(key) !== seq,
+                  error: 'Zamówienie zostało zmienione przez inną osobę',
+                  conflict: {
+                    serverRevision: structuredConflict!.serverRevision,
+                    serverOrder: structuredConflict!.serverOrder,
+                    serverValues: structuredConflict!.serverValues,
+                    conflictingFields,
+                    pendingPatch: patch,
+                  },
+                },
+              };
+            });
+            return;
+          }
+
+          const msg =
+            typeof data?.error === 'string' && data.error.trim()
+              ? data.error
+              : 'Nie udało się zapisać zmiany zamówienia.';
+          // Zachowaj wpisaną wartość w wierszu i pokaż błąd serwera
+          setOrderDrafts((prev) => {
+            const cur = prev[key];
+            return {
+              ...prev,
+              [key]: {
+                orderStatus:
+                  cur?.orderStatus ??
+                  (patch.orderStatus !== undefined
+                    ? patch.orderStatus
+                    : baselineOrder.orderStatus ?? ''),
+                deliveryDueDate:
+                  cur?.deliveryDueDate ??
+                  (patch.deliveryDueDate !== undefined
+                    ? patch.deliveryDueDate
+                    : baselineOrder.deliveryDueDate ?? ''),
+                remindersMuted:
+                  cur?.remindersMuted ??
+                  (patch.remindersMuted !== undefined
+                    ? patch.remindersMuted
+                    : Boolean(baselineOrder.remindersMuted)),
+                saving: pendingDraftSeqRef.current.get(key) !== seq,
+                error: msg,
+                conflict: undefined,
+              },
+            };
+          });
+          return;
+        }
+
+        // Natychmiastowa aktualizacja rewizji i pól z odpowiedzi serwera (także w pozostałych wierszach projektu)
+        const nextProjectRevision =
+          typeof data?.projectRevision === 'number' ? data.projectRevision : initialRevision;
+        const serverOrderFields =
+          data?.order && typeof data.order === 'object'
+            ? (data.order as Record<string, any>)
+            : body;
+        applyServerOrderUpdate(
+          order.projectId,
+          order.costId,
+          nextProjectRevision,
+          serverOrderFields,
+          baselineOrder
+        );
+
+        setOrderDrafts((prev) => {
+          const isLatestForRow = pendingDraftSeqRef.current.get(key) === seq;
+          if (isLatestForRow) {
+            const copy = { ...prev };
+            delete copy[key];
+            return copy;
+          }
+          const cur = prev[key];
+          if (!cur) return prev;
+          return {
+            ...prev,
+            [key]: {
+              ...cur,
+              error: null,
+              conflict: undefined,
+            },
+          };
+        });
+
+        // Odśwież listy w tle dopiero, gdy brak kolejnego zapisu w kolejce dla tego projektu
+        if (!writeQueueRef.current.hasQueuedAfterCurrent(order.projectId)) {
+          void refreshViewsAfterOrderMutation();
+        }
+      } catch (err: any) {
+        setOrderDrafts((prev) => {
+          const cur = prev[key];
+          return {
+            ...prev,
+            [key]: {
+              orderStatus:
+                cur?.orderStatus ??
+                (patch.orderStatus !== undefined
+                  ? patch.orderStatus
+                  : baselineOrder.orderStatus ?? ''),
+              deliveryDueDate:
+                cur?.deliveryDueDate ??
+                (patch.deliveryDueDate !== undefined
+                  ? patch.deliveryDueDate
+                  : baselineOrder.deliveryDueDate ?? ''),
+              remindersMuted:
+                cur?.remindersMuted ??
+                (patch.remindersMuted !== undefined
+                  ? patch.remindersMuted
+                  : Boolean(baselineOrder.remindersMuted)),
+              saving: pendingDraftSeqRef.current.get(key) !== seq,
+              error: err?.message || 'Błąd połączenia z serwerem.',
+              conflict: undefined,
+            },
+          };
+        });
       }
-      if (subTab === 'deadlines') {
-        await fetchOrdersFeed();
-      }
-      await onRefreshState?.();
-    } catch (err: any) {
-      setOrderDrafts((prev) => ({
-        ...prev,
-        [key]: {
-          orderStatus: nextOrderStatus,
-          deliveryDueDate: nextDeliveryDueDate,
-          saving: false,
-          error: err?.message || 'Błąd połączenia z serwerem.',
-        },
-      }));
-    }
+    });
   };
 
   const resetOrderRowDraft = (projectId: string, costId: string) => {
     const key = orderDraftKey(projectId, costId);
+    const existingDraft = orderDrafts[key];
+    if (existingDraft?.conflict) {
+      applyServerOrderUpdate(
+        projectId,
+        costId,
+        existingDraft.conflict.serverRevision,
+        existingDraft.conflict.serverOrder ?? existingDraft.conflict.serverValues
+      );
+    }
     setOrderDrafts((prev) => {
       const copy = { ...prev };
       delete copy[key];
       return copy;
     });
+    if (existingDraft?.conflict && !writeQueueRef.current.hasPending(projectId)) {
+      void refreshViewsAfterOrderMutation();
+    }
   };
 
   // Filtered feed for "Wg terminów"
@@ -1555,6 +2029,10 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                         draft !== undefined ? draft.orderStatus : order.orderStatus || '';
                       const currentDueDate =
                         draft !== undefined ? draft.deliveryDueDate : order.deliveryDueDate || '';
+                      const currentRemindersMuted =
+                        draft?.remindersMuted !== undefined
+                          ? draft.remindersMuted
+                          : Boolean(order.remindersMuted);
                       const deadlineEval = evaluateProjectDeadline(
                         currentDueDate || null,
                         projectDeadline,
@@ -1574,7 +2052,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                                 <input
                                   type="date"
                                   aria-label={`Termin wykonania: ${order.title}`}
-                                  disabled={Boolean(draft?.saving)}
+                                  aria-busy={Boolean(draft?.saving)}
                                   value={currentDueDate}
                                   onChange={(e) =>
                                     void patchOrderInline(order, {
@@ -1653,7 +2131,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                               {order.canEditOrder ? (
                                 <select
                                   aria-label={`Status zamówienia: ${order.title}`}
-                                  disabled={Boolean(draft?.saving)}
+                                  aria-busy={Boolean(draft?.saving)}
                                   value={currentStatus}
                                   onChange={(e) =>
                                     void patchOrderInline(order, {
@@ -1705,24 +2183,24 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                               {order.canEditOrder ? (
                                 <button
                                   type="button"
-                                  disabled={Boolean(draft?.saving)}
+                                  aria-busy={Boolean(draft?.saving)}
                                   onClick={() =>
                                     void patchOrderInline(order, {
-                                      remindersMuted: !order.remindersMuted,
+                                      remindersMuted: !currentRemindersMuted,
                                     })
                                   }
                                   className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[10px] font-semibold transition-colors ${
-                                    order.remindersMuted
+                                    currentRemindersMuted
                                       ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
                                       : 'bg-sky-50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-300'
                                   }`}
                                   title={
-                                    order.remindersMuted
+                                    currentRemindersMuted
                                       ? 'Kliknij, aby włączyć przypomnienia dla tego zamówienia'
                                       : 'Kliknij, aby wyciszyć przypomnienia dla tego zamówienia'
                                   }
                                 >
-                                  {order.remindersMuted ? (
+                                  {currentRemindersMuted ? (
                                     <>
                                       <BellOff className="w-3 h-3" aria-hidden="true" />
                                       <span>Wyciszone</span>
@@ -1752,14 +2230,44 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                                 className="px-3 py-2 text-[11px] text-rose-800 dark:text-rose-200"
                               >
                                 <div role="alert" className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-semibold">{draft.error}</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => resetOrderRowDraft(order.projectId, order.costId)}
-                                    className="px-2 py-0.5 rounded border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 text-rose-800 dark:text-rose-200 font-semibold"
-                                  >
-                                    Przywróć wartość z serwera
-                                  </button>
+                                  <div className="space-y-0.5">
+                                    <div className="font-semibold">{draft.error}</div>
+                                    {draft.conflict && draft.conflict.conflictingFields.length > 0 && (
+                                      <div className="text-[11px] text-rose-900 dark:text-rose-100">
+                                        Aktualna wartość na serwerze:{' '}
+                                        {draft.conflict.conflictingFields.map((cf, idx) => (
+                                          <React.Fragment key={cf.field}>
+                                            {idx > 0 ? ', ' : ''}
+                                            <span>{cf.label}: </span>
+                                            <strong className="font-semibold">{cf.serverDisplay}</strong>
+                                          </React.Fragment>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => resetOrderRowDraft(order.projectId, order.costId)}
+                                      className="px-2 py-0.5 rounded border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 text-rose-800 dark:text-rose-200 font-semibold hover:bg-rose-100/70 dark:hover:bg-rose-900/40"
+                                    >
+                                      Przywróć wartość z serwera
+                                    </button>
+                                    {draft.conflict && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void patchOrderInline(order, draft.conflict!.pendingPatch, {
+                                            forceRevision: draft.conflict!.serverRevision,
+                                            allowAutoRetry: false,
+                                          })
+                                        }
+                                        className="px-2 py-0.5 rounded border border-rose-700 bg-rose-700 hover:bg-rose-800 text-white font-semibold"
+                                      >
+                                        Zapisz moją wartość
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                               </td>
                             </tr>
@@ -2182,7 +2690,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                                         {order.canEditOrder ? (
                                           <select
                                             aria-label={`Status zamówienia ${order.title}`}
-                                            disabled={Boolean(draft?.saving)}
+                                            aria-busy={Boolean(draft?.saving)}
                                             value={currentStatus}
                                             onChange={(e) =>
                                               void patchOrderInline(order, {
@@ -2219,7 +2727,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                                           <input
                                             type="date"
                                             aria-label={`Termin wykonania ${order.title}`}
-                                            disabled={Boolean(draft?.saving)}
+                                            aria-busy={Boolean(draft?.saving)}
                                             value={currentDueDate}
                                             onChange={(e) =>
                                               void patchOrderInline(order, {
@@ -2270,34 +2778,40 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                                         </td>
                                       )}
                                       <td className="py-2 px-3 align-top text-center">
-                                        {order.canEditOrder ? (
-                                          <button
-                                            type="button"
-                                            disabled={Boolean(draft?.saving)}
-                                            onClick={() =>
-                                              void patchOrderInline(order, {
-                                                remindersMuted: !order.remindersMuted,
-                                              })
-                                            }
-                                            className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[10px] font-semibold ${
-                                              order.remindersMuted
-                                                ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
-                                                : 'bg-sky-50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-300'
-                                            }`}
-                                          >
-                                            {order.remindersMuted ? (
-                                              <>
-                                                <BellOff className="w-3 h-3" aria-hidden="true" />
-                                                <span>Wyciszone</span>
-                                              </>
-                                            ) : (
-                                              <>
-                                                <Bell className="w-3 h-3" aria-hidden="true" />
-                                                <span>Aktywne</span>
-                                              </>
-                                            )}
-                                          </button>
-                                        ) : (
+                                        {order.canEditOrder ? (() => {
+                                          const currentRemindersMuted =
+                                            draft?.remindersMuted !== undefined
+                                              ? draft.remindersMuted
+                                              : Boolean(order.remindersMuted);
+                                          return (
+                                            <button
+                                              type="button"
+                                              aria-busy={Boolean(draft?.saving)}
+                                              onClick={() =>
+                                                void patchOrderInline(order, {
+                                                  remindersMuted: !currentRemindersMuted,
+                                                })
+                                              }
+                                              className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[10px] font-semibold ${
+                                                currentRemindersMuted
+                                                  ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                                                  : 'bg-sky-50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-300'
+                                              }`}
+                                            >
+                                              {currentRemindersMuted ? (
+                                                <>
+                                                  <BellOff className="w-3 h-3" aria-hidden="true" />
+                                                  <span>Wyciszone</span>
+                                                </>
+                                              ) : (
+                                                <>
+                                                  <Bell className="w-3 h-3" aria-hidden="true" />
+                                                  <span>Aktywne</span>
+                                                </>
+                                              )}
+                                            </button>
+                                          );
+                                        })() : (
                                           <span className="text-[10px] text-slate-500 dark:text-slate-400">
                                             {order.remindersMuted ? 'Wyciszone' : 'Aktywne'}
                                           </span>
@@ -2314,16 +2828,56 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                                             role="alert"
                                             className="flex flex-wrap items-center justify-between gap-2"
                                           >
-                                            <span className="font-semibold">{draft.error}</span>
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                resetOrderRowDraft(order.projectId, order.costId)
-                                              }
-                                              className="px-2 py-0.5 rounded border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 text-rose-800 dark:text-rose-200 font-semibold"
-                                            >
-                                              Przywróć wartość z serwera
-                                            </button>
+                                            <div className="space-y-0.5">
+                                              <div className="font-semibold">{draft.error}</div>
+                                              {draft.conflict &&
+                                                draft.conflict.conflictingFields.length > 0 && (
+                                                  <div className="text-[11px] text-rose-900 dark:text-rose-100">
+                                                    Aktualna wartość na serwerze:{' '}
+                                                    {draft.conflict.conflictingFields.map(
+                                                      (cf, idx) => (
+                                                        <React.Fragment key={cf.field}>
+                                                          {idx > 0 ? ', ' : ''}
+                                                          <span>{cf.label}: </span>
+                                                          <strong className="font-semibold">
+                                                            {cf.serverDisplay}
+                                                          </strong>
+                                                        </React.Fragment>
+                                                      )
+                                                    )}
+                                                  </div>
+                                                )}
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  resetOrderRowDraft(order.projectId, order.costId)
+                                                }
+                                                className="px-2 py-0.5 rounded border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 text-rose-800 dark:text-rose-200 font-semibold hover:bg-rose-100/70 dark:hover:bg-rose-900/40"
+                                              >
+                                                Przywróć wartość z serwera
+                                              </button>
+                                              {draft.conflict && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    void patchOrderInline(
+                                                      order,
+                                                      draft.conflict!.pendingPatch,
+                                                      {
+                                                        forceRevision:
+                                                          draft.conflict!.serverRevision,
+                                                        allowAutoRetry: false,
+                                                      }
+                                                    )
+                                                  }
+                                                  className="px-2 py-0.5 rounded border border-rose-700 bg-rose-700 hover:bg-rose-800 text-white font-semibold"
+                                                >
+                                                  Zapisz moją wartość
+                                                </button>
+                                              )}
+                                            </div>
                                           </div>
                                         </td>
                                       </tr>

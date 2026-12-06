@@ -446,6 +446,13 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   // Save / Server Error / Conflict State
   const [isSaving, setIsSaving] = useState(false);
   const inFlightSaveRef = useRef(false);
+  const latestProjectRef = useRef<Project>(project);
+  if (
+    latestProjectRef.current.id !== project.id ||
+    (project.revision || 1) >= (latestProjectRef.current.revision || 1)
+  ) {
+    latestProjectRef.current = project;
+  }
   const saveErrorAlertRef = useRef<HTMLDivElement>(null);
   const conflictAlertRef = useRef<HTMLDivElement>(null);
   const [saveError, setSaveError] = useState<{
@@ -2105,13 +2112,15 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
 
     setSchedulingMilestoneId(m.id);
     setSaveError(null);
+    const currentProject =
+      latestProjectRef.current.id === project.id ? latestProjectRef.current : project;
     try {
       const res = await schedulePaymentItemOnServer({
-        project,
+        project: currentProject,
         candidate: {
-          projectId: project.id,
-          projectKey: project.key,
-          projectName: getProjectDisplayName(project),
+          projectId: currentProject.id,
+          projectKey: currentProject.key,
+          projectName: getProjectDisplayName(currentProject),
           kind: 'milestone',
           itemId: m.id,
           title: m.name,
@@ -2168,6 +2177,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
         });
       }
       if (res.project) {
+        latestProjectRef.current = res.project;
         onRefreshProject?.(res.project);
       }
     } finally {
@@ -2226,7 +2236,9 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       budget: computedBudget,
     };
 
-    const patch = buildFinancePatch(project, draftWithBudget);
+    const baseProject =
+      latestProjectRef.current.id === project.id ? latestProjectRef.current : project;
+    const patch = buildFinancePatch(baseProject, draftWithBudget);
 
     if (Object.keys(patch).length === 0) {
       onClose();
@@ -2267,7 +2279,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
       inFlightSaveRef.current = true;
       setIsSaving(true);
       try {
-        const res = await onSaveFinancePatch(project.id, patch, project.revision || 1);
+        const res = await onSaveFinancePatch(baseProject.id, patch, baseProject.revision || 1);
 
         if (res.ok) {
           const newlyPaidTaskIds = collectNewlyPaidTaskIds();

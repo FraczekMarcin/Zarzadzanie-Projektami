@@ -18,6 +18,7 @@ import {
   validateContractorOrderPatch,
   validateContractorPayload,
 } from '../../utils/contractors.js';
+import { extractOrderEditableValues } from '../../utils/projectWriteQueue.js';
 import { can } from '../../utils/permissions.js';
 import type { ContractorReminderService } from '../contractorReminders.js';
 import { logger } from '../logger.js';
@@ -27,6 +28,27 @@ import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.j
 import { buildFinanceAuditDetails } from './projects.js';
 
 const MAX_CSV_IMPORT_LENGTH = 2 * 1024 * 1024;
+
+function redactOrderForCaller(
+  cost: Record<string, any>,
+  projectId: string,
+  projectRevision: number,
+  canSeeFinance: boolean
+): Record<string, any> {
+  const responseOrder: Record<string, any> = {
+    ...cost,
+    projectId,
+    costId: cost.id,
+    projectRevision,
+  };
+  if (!canSeeFinance) {
+    delete responseOrder.amountNet;
+    delete responseOrder.amountGross;
+    delete responseOrder.vatRate;
+    delete responseOrder.invoiceNumber;
+  }
+  return responseOrder;
+}
 
 export function registerContractorRoutes(
   app: express.Express,
@@ -371,21 +393,32 @@ export function registerContractorRoutes(
         delete body.expectedRevision;
       }
 
+      const existingCost = costs[costIndex];
       const rawIfMatch =
         req.headers['if-match'] || (expectedRev !== undefined ? String(expectedRev) : null);
       if (rawIfMatch) {
         const cleanMatch = String(rawIfMatch).replace(/["W\/]/g, '').trim();
-        const currentRev = String(project.revision !== undefined ? project.revision : 1);
+        const currentRevNum = project.revision !== undefined ? project.revision : 1;
+        const currentRev = String(currentRevNum);
         if (cleanMatch !== '*' && cleanMatch !== currentRev) {
+          const canSeeFinanceOnConflict = can(caller, 'finance.view', project, permConfig);
+          const requestedKeys =
+            body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body) : [];
           return res.status(409).json({
             error: 'Konflikt wersji projektu (został zmodyfikowany przez innego użytkownika).',
-            projectRevision: project.revision !== undefined ? project.revision : 1,
+            projectRevision: currentRevNum,
             revision: appState.revision,
+            currentValues: extractOrderEditableValues(existingCost, requestedKeys),
+            currentOrder: redactOrderForCaller(
+              existingCost,
+              project.id,
+              currentRevNum,
+              canSeeFinanceOnConflict
+            ),
           });
         }
       }
 
-      const existingCost = costs[costIndex];
       const validation = validateContractorOrderPatch(body, {
         existingCost,
         contractors: Array.isArray(appState.contractors) ? appState.contractors : [],
@@ -456,18 +489,18 @@ export function registerContractorRoutes(
       }
 
       const canSeeFinance = can(caller, 'finance.view', project, permConfig);
-      const responseOrder = { ...validation.updatedCost } as Record<string, any>;
-      if (!canSeeFinance) {
-        delete responseOrder.amountNet;
-        delete responseOrder.amountGross;
-        delete responseOrder.vatRate;
-        delete responseOrder.invoiceNumber;
-      }
+      const nextProjectRevision = project.revision !== undefined ? project.revision : 1;
+      const responseOrder = redactOrderForCaller(
+        validation.updatedCost,
+        project.id,
+        nextProjectRevision,
+        canSeeFinance
+      );
 
       return res.json({
         success: true,
         order: responseOrder,
-        projectRevision: project.revision !== undefined ? project.revision : 1,
+        projectRevision: nextProjectRevision,
         revision: newRev,
       });
     } catch (err: any) {

@@ -667,6 +667,13 @@ describe('API Kontrahenci (/api/contractors, zamówienia, scalanie, kategorie i 
       }
     );
     expect(stalePatch.status).toBe(409);
+    const staleData = await stalePatch.json();
+    expect(staleData.projectRevision).toBe(rev);
+    expect(staleData.currentValues).toEqual({ orderStatus: 'ordered' });
+    expect(staleData.currentOrder.id).toBe('cost-a');
+    expect(staleData.currentOrder.costId).toBe('cost-a');
+    expect(staleData.currentOrder.projectId).toBe(project.id);
+    expect(staleData.currentOrder.projectRevision).toBe(rev);
 
     const okOrderPatch = await fetch(
       `${srv.baseUrl}/api/contractors/orders/${project.id}/cost-a`,
@@ -682,9 +689,31 @@ describe('API Kontrahenci (/api/contractors, zamówienia, scalanie, kategorie i 
     );
     expect(okOrderPatch.status).toBe(200);
     const okOrderData = await okOrderPatch.json();
+    expect(okOrderData.projectRevision).toBe(rev + 1);
+    expect(okOrderData.order.projectId).toBe(project.id);
+    expect(okOrderData.order.costId).toBe('cost-a');
+    expect(okOrderData.order.projectRevision).toBe(rev + 1);
     expect(okOrderData.order.orderStatus).toBe('delivered');
     expect(okOrderData.order.deliveredAt).toBe(getTodayIso());
     expect(okOrderData.order.remindersMuted).toBe(true);
+
+    // Kolejna natychmiastowa edycja z zwróconym projectRevision kończy się 200
+    const nextOrderPatch = await fetch(
+      `${srv.baseUrl}/api/contractors/orders/${project.id}/cost-a`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': `"${okOrderData.projectRevision}"`,
+          Cookie: adminCookie,
+        },
+        body: JSON.stringify({ orderStatus: 'accepted' }),
+      }
+    );
+    expect(nextOrderPatch.status).toBe(200);
+    const nextOrderData = await nextOrderPatch.json();
+    expect(nextOrderData.projectRevision).toBe(rev + 2);
+    expect(nextOrderData.order.orderStatus).toBe('accepted');
   });
 
   it('egzekwuje RBAC, maskowanie kwot przy braku finance.view oraz wysyła przypomnienia z ccOwner i bez kwot', async () => {
@@ -877,16 +906,47 @@ describe('API Kontrahenci (/api/contractors, zamówienia, scalanie, kategorie i 
     expect(techDetailAData.orders[0].amountGross).toBeUndefined();
 
     // uTech może zaktualizować status zamówienia bez finance.edit (bo ma contractors.edit w Firmie A)
+    // Odpowiedź 409 ani 200 nie może ujawniać pól finansowych użytkownikowi bez finance.view
     const projAId = techDetailAData.orders[0].projectId;
+    const techConflict = await fetch(
+      `${srv.baseUrl}/api/contractors/orders/${projAId}/cost-a-1`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': '999',
+          Cookie: uTech.cookie,
+        },
+        body: JSON.stringify({ orderStatus: 'ordered' }),
+      }
+    );
+    expect(techConflict.status).toBe(409);
+    const techConflictData = await techConflict.json();
+    expect(typeof techConflictData.projectRevision).toBe('number');
+    expect(techConflictData.currentValues).toHaveProperty('orderStatus');
+    expect(techConflictData.currentOrder.amountNet).toBeUndefined();
+    expect(techConflictData.currentOrder.amountGross).toBeUndefined();
+    expect(techConflictData.currentOrder.vatRate).toBeUndefined();
+    expect(techConflictData.currentOrder.invoiceNumber).toBeUndefined();
+
     const techOrderPatch = await fetch(
       `${srv.baseUrl}/api/contractors/orders/${projAId}/cost-a-1`,
       {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', Cookie: uTech.cookie },
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': String(techConflictData.projectRevision),
+          Cookie: uTech.cookie,
+        },
         body: JSON.stringify({ orderStatus: 'ordered' }),
       }
     );
     expect(techOrderPatch.status).toBe(200);
+    const techOrderData = await techOrderPatch.json();
+    expect(techOrderData.order.amountNet).toBeUndefined();
+    expect(techOrderData.order.amountGross).toBeUndefined();
+    expect(techOrderData.order.vatRate).toBeUndefined();
+    expect(techOrderData.order.invoiceNumber).toBeUndefined();
 
     // Zwykły viewer bez contractors.edit nie ma dostępu do przypomnień -> 403
     const viewerForbidden = await fetch(`${srv.baseUrl}/api/contractor-reminders/run-now`, {
