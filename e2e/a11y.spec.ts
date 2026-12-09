@@ -576,7 +576,13 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
       // 1. Gantt
       await nav.getByRole('button', { name: 'Harmonogram Gantta', exact: true }).click();
       await expect(nav.getByRole('button', { name: 'Harmonogram Gantta', exact: true })).toHaveAttribute('aria-current', 'page');
+      const ganttContainer = page.getByTestId('gantt-scroll-container');
+      await expect(ganttContainer).toBeVisible();
+      await expect(ganttContainer).toHaveAttribute('tabindex', '0');
       await scanView(page, scanResults, 'gantt', 'Harmonogram Gantta', theme);
+      await page.getByRole('button', { name: 'Widok kompaktowy' }).click();
+      await scanView(page, scanResults, 'gantt-compact', 'Harmonogram Gantta: Widok kompaktowy', theme);
+      await page.getByRole('button', { name: 'Widok dni' }).click();
 
       // 2. Lista zadań
       await nav.getByRole('button', { name: 'Zadania', exact: true }).click();

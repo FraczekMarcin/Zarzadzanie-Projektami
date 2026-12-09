@@ -11,6 +11,8 @@ export interface ScrollRegionProps {
   style?: React.CSSProperties;
   /** Opcjonalny identyfikator testowy (data-testid). */
   'data-testid'?: string;
+  /** Opcjonalna obsługa klawiatury na kontenerze przewijania. */
+  onKeyDown?: React.KeyboardEventHandler<HTMLDivElement>;
 }
 
 const FOCUS_RING_CLASSES =
@@ -20,7 +22,7 @@ const FOCUS_RING_CLASSES =
  * Dostępny z klawiatury przewijalny kontener zgodny z regułą WCAG / axe `scrollable-region-focusable`.
  */
 export const ScrollRegion = React.forwardRef<HTMLDivElement, ScrollRegionProps>(
-  ({ label, className = '', children, style, 'data-testid': testId }, ref) => {
+  ({ label, className = '', children, style, 'data-testid': testId, onKeyDown }, ref) => {
     const mergedClassName = className
       ? `${className} ${FOCUS_RING_CLASSES}`
       : FOCUS_RING_CLASSES;
@@ -34,6 +36,7 @@ export const ScrollRegion = React.forwardRef<HTMLDivElement, ScrollRegionProps>(
         className={mergedClassName}
         style={style}
         data-testid={testId}
+        onKeyDown={onKeyDown}
       >
         {children}
       </div>

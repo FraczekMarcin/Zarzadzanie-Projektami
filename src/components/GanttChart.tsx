@@ -1,24 +1,19 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { ScrollRegion } from './ScrollRegion';
 import { Task, Project, User, Priority, Company } from '../types';
-import { generateGoogleCalendarUrl } from '../utils/calendar';
-import { 
-  Calendar, 
-  ExternalLink, 
-  ChevronRight, 
-  CheckCircle2, 
-  Clock, 
-  AlertTriangle, 
-  Diamond, 
-  Bug, 
-  Sparkles, 
-  Layers, 
+import {
+  CheckCircle2,
+  AlertTriangle,
+  Diamond,
+  Bug,
+  Sparkles,
+  Layers,
   Filter,
   Plus,
   Lock,
-  GitMerge,
   ShieldAlert,
-  Briefcase
+  Briefcase,
+  Calendar,
 } from 'lucide-react';
 import { isApproachingOfficialDeadline, getBusinessDaysRemaining } from '../utils/businessDays';
 import { getTodayIso, parseIsoDate } from '../utils/today';
@@ -28,6 +23,11 @@ import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
 import { ProjectNameLabel } from './ProjectNameLabel';
 import { can, canUserUseCompanyPermission } from '../utils/permissions';
+
+const ROW_HEIGHT = 56;
+const HEADER_HEIGHT = 64;
+const LEFT_COL_WIDTH = 336;
+const MIN_SCROLL_CONTAINER_HEIGHT = 320;
 
 interface GanttChartProps {
   tasks: Task[];
@@ -171,19 +171,112 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   const chartWidthPx = Math.max(860, totalDays * dayColWidth);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const footerRef = useRef<HTMLDivElement>(null);
   const todayLineRef = useRef<HTMLDivElement>(null);
+  const [containerMaxHeight, setContainerMaxHeight] = useState<number>(520);
+
+  const scrollTimelineToDate = useCallback(
+    (dateStr: string, behavior: ScrollBehavior = 'smooth') => {
+      const container = scrollContainerRef.current;
+      if (!container || totalDays <= 0) return;
+      const idx = daysList.findIndex((d) => d.dateStr === dateStr);
+      const offsetDays =
+        idx !== -1
+          ? idx
+          : Math.floor(
+              (parseIsoDate(dateStr).getTime() - minDate.getTime()) / (1000 * 60 * 60 * 24)
+            );
+      const clampedOffset = Math.max(0, Math.min(totalDays, offsetDays));
+      const targetPx = (clampedOffset / totalDays) * chartWidthPx;
+      const timelineViewportWidth = Math.max(100, container.clientWidth - LEFT_COL_WIDTH);
+      const targetScroll = Math.max(0, targetPx - timelineViewportWidth / 2);
+      container.scrollTo({ left: targetScroll, behavior });
+    },
+    [chartWidthPx, daysList, minDate, totalDays]
+  );
+
+  useEffect(() => {
+    const updateMaxHeight = () => {
+      const el = scrollContainerRef.current;
+      if (!el || typeof window === 'undefined') return;
+      const rect = el.getBoundingClientRect();
+      const footerHeight = footerRef.current?.getBoundingClientRect().height ?? 0;
+      const available = Math.floor(window.innerHeight - rect.top - footerHeight - 16);
+      setContainerMaxHeight(Math.max(MIN_SCROLL_CONTAINER_HEIGHT, available));
+    };
+
+    updateMaxHeight();
+    window.addEventListener('resize', updateMaxHeight);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(updateMaxHeight);
+      if (footerRef.current) ro.observe(footerRef.current);
+      if (document.body) ro.observe(document.body);
+    }
+    return () => {
+      window.removeEventListener('resize', updateMaxHeight);
+      ro?.disconnect();
+    };
+  }, [filteredTasks.length]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      if (scrollContainerRef.current) {
-        const container = scrollContainerRef.current;
-        const todayPx = (todayOffsetDays / totalDays) * chartWidthPx;
-        const targetScroll = Math.max(0, todayPx - container.clientWidth / 2 + 168);
-        container.scrollTo({ left: targetScroll, behavior: 'smooth' });
-      }
-    }, 120);
+      scrollTimelineToDate(todayStr, 'auto');
+    }, 60);
     return () => clearTimeout(timer);
-  }, [totalDays, chartWidthPx, todayOffsetDays]);
+  }, [scrollTimelineToDate, todayStr]);
+
+  const handleContainerKeyDown: React.KeyboardEventHandler<HTMLDivElement> = (e) => {
+    const container = scrollContainerRef.current;
+    if (!container || e.target !== e.currentTarget) return;
+
+    const pageStep = Math.max(ROW_HEIGHT, container.clientHeight - HEADER_HEIGHT - ROW_HEIGHT);
+    const horizontalStep = Math.max(60, dayColWidth * 3);
+
+    switch (e.key) {
+      case 'ArrowDown':
+        e.preventDefault();
+        container.scrollTop += ROW_HEIGHT;
+        break;
+      case 'ArrowUp':
+        e.preventDefault();
+        container.scrollTop -= ROW_HEIGHT;
+        break;
+      case 'ArrowRight':
+        e.preventDefault();
+        container.scrollLeft += horizontalStep;
+        break;
+      case 'ArrowLeft':
+        e.preventDefault();
+        container.scrollLeft -= horizontalStep;
+        break;
+      case 'PageDown':
+        e.preventDefault();
+        container.scrollTop += pageStep;
+        break;
+      case 'PageUp':
+        e.preventDefault();
+        container.scrollTop -= pageStep;
+        break;
+      case 'Home':
+        e.preventDefault();
+        container.scrollTop = 0;
+        break;
+      case 'End':
+        e.preventDefault();
+        container.scrollTop = container.scrollHeight;
+        break;
+      default:
+        break;
+    }
+  };
+
+  const handleTaskItemFocus = (e: React.FocusEvent<HTMLElement>) => {
+    const el = e.currentTarget;
+    if (typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  };
 
   const getPriorityBadge = (priority: Priority) => {
     switch (priority) {
@@ -248,6 +341,16 @@ export const GanttChart: React.FC<GanttChartProps> = ({
               Widok kompaktowy
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => scrollTimelineToDate(todayStr, 'smooth')}
+            aria-label="Przewiń harmonogram do dzisiejszej daty"
+            className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+          >
+            <Calendar className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+            <span>Dziś</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-3">
@@ -288,25 +391,111 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         </div>
       </div>
 
-      {/* Main Gantt Split Container */}
+      {/* Main Unified Gantt Scroll Container (single vertical + horizontal scroll) */}
       <ScrollRegion
         ref={scrollContainerRef}
         label="Harmonogram Gantta"
-        className="flex overflow-x-auto select-none"
-        style={{ maxHeight: 'calc(100vh - 280px)' }}
+        data-testid="gantt-scroll-container"
+        onKeyDown={handleContainerKeyDown}
+        className="overflow-auto relative select-none"
+        style={{ maxHeight: `${containerMaxHeight}px` }}
       >
-        {/* Left Column: Tasks Metadata & Hierarchy */}
-        <div className="w-84 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sticky left-0 z-20 shadow-[2px_0_5px_rgba(0,0,0,0.03)]">
-          {/* Table Header */}
-          <div className="h-16 border-b border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-800/80 px-4 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200">
-            <span>Zadanie / Drzewo zależności</span>
-            <span className="text-slate-600 dark:text-slate-400 font-normal">Czas · Priorytet</span>
+        <div
+          style={{ minWidth: LEFT_COL_WIDTH + chartWidthPx }}
+          className="relative flex flex-col"
+        >
+          {/* Sticky Top Header Row */}
+          <div
+            style={{ height: HEADER_HEIGHT }}
+            className="sticky top-0 z-30 flex border-b border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 shrink-0"
+          >
+            {/* Top-left corner: sticky top-0 + left-0 with highest z-index and solid background */}
+            <div
+              data-testid="gantt-list-header"
+              style={{ width: LEFT_COL_WIDTH, minWidth: LEFT_COL_WIDTH }}
+              className="shrink-0 sticky top-0 left-0 z-40 h-full border-r border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 px-4 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200 shadow-[2px_0_5px_rgba(0,0,0,0.04)]"
+            >
+              <span>Zadania</span>
+              <span className="text-slate-600 dark:text-slate-400 font-normal">Czas · Priorytet</span>
+            </div>
+
+            {/* Right Timeline Header: Months & Days */}
+            <div
+              data-testid="gantt-timeline-header"
+              style={{ minWidth: chartWidthPx }}
+              className="flex-1 h-full bg-slate-100 dark:bg-slate-800"
+            >
+              {/* Months Row */}
+              <div className="flex h-8 border-b border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                {monthsList.map((m, idx) => (
+                  <div
+                    key={idx}
+                    style={{ width: `${(m.daysCount / totalDays) * 100}%` }}
+                    className="px-3 border-r border-slate-200 dark:border-slate-700 flex items-center truncate"
+                  >
+                    {m.label}
+                  </div>
+                ))}
+              </div>
+
+              {/* Days Row */}
+              <div className="flex h-8 text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                {daysList.map((d, idx) => (
+                  <div
+                    key={idx}
+                    style={{ width: `${(1 / totalDays) * 100}%` }}
+                    className={`border-r border-slate-200 dark:border-slate-700 flex flex-col items-center justify-center shrink-0 ${
+                      d.isWeekend || d.isHoliday
+                        ? 'bg-slate-200/60 dark:bg-slate-900/60 text-slate-600 dark:text-slate-400'
+                        : ''
+                    } ${
+                      d.dateStr === todayStr
+                        ? 'bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-200 font-bold'
+                        : ''
+                    }`}
+                    title={d.isHoliday ? `Święto ustawowe (${d.dateStr})` : undefined}
+                  >
+                    <span>{d.dayNum}</span>
+                    <span className="text-[8px] font-sans uppercase text-slate-600 dark:text-slate-400">
+                      {d.dayName}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
 
-          {/* Task Rows List */}
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+          {/* Body: Today overlay + Synchronized Task Rows */}
+          <div className="relative divide-y divide-slate-100 dark:divide-slate-800">
+            {/* Today indicator vertical line positioned over the timeline area */}
+            {todayOffsetDays >= 0 && todayOffsetDays <= totalDays && (
+              <div
+                style={{ left: LEFT_COL_WIDTH, right: 0 }}
+                className="absolute top-0 bottom-0 pointer-events-none z-10"
+              >
+                <div
+                  ref={todayLineRef}
+                  className="absolute top-0 bottom-0 pointer-events-none flex flex-col items-center"
+                  style={{ left: `${todayPercent}%` }}
+                >
+                  <div className="bg-red-700 text-white text-[9px] font-bold px-1.5 py-0.5 mt-0.5 rounded shadow-sm whitespace-nowrap">
+                    {todayLabel}
+                  </div>
+                  <div className="w-[1.5px] flex-1 bg-red-500/80" />
+                </div>
+              </div>
+            )}
+
             {filteredTasks.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-600 dark:text-slate-400">Brak zadań w wybranym filtrze.</div>
+              <div className="flex">
+                <div
+                  style={{ width: LEFT_COL_WIDTH, minWidth: LEFT_COL_WIDTH }}
+                  className="shrink-0 sticky left-0 z-20 p-8 text-center text-xs text-slate-600 dark:text-slate-400 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+                >
+                  Brak zadań w wybranym filtrze.
+                </div>
+                <div style={{ minWidth: chartWidthPx }} className="flex-1 p-8" />
+              </div>
             ) : (
               filteredTasks.map((task) => {
                 const assignee = users.find((u) => u.id === task.assigneeId);
@@ -316,97 +505,324 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                 const isOfficialWarning = isApproachingOfficialDeadline(task);
                 const businessDaysRemaining = getBusinessDaysRemaining(task.dueDate);
 
+                const sIdx = daysList.findIndex((d) => d.dateStr === task.startDate);
+                const eIdx = daysList.findIndex((d) => d.dateStr === task.dueDate);
+                const startOffset =
+                  sIdx !== -1
+                    ? sIdx
+                    : Math.max(
+                        0,
+                        Math.floor(
+                          (parseIsoDate(task.startDate).getTime() - minDate.getTime()) /
+                            (1000 * 60 * 60 * 24)
+                        )
+                      );
+                const durationDays =
+                  eIdx !== -1 && eIdx >= startOffset
+                    ? eIdx - startOffset + 1
+                    : Math.max(1, task.durationDays || 1);
+
+                const leftPercent = totalDays > 0 ? Math.max(0, (startOffset / totalDays) * 100) : 0;
+                const widthPercent =
+                  totalDays > 0 ? Math.min(100 - leftPercent, (durationDays / totalDays) * 100) : 0;
+                const isMilestone = task.type === 'milestone';
+
                 return (
                   <div
                     key={task.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => onSelectTask(task)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        onSelectTask(task);
-                      }
-                    }}
-                    aria-label={`Zadanie ${task.code}: ${task.title}`}
-                    className={`h-14 px-3 flex items-center justify-between cursor-pointer transition-colors group relative ${
-                      isBlocked
-                        ? 'task-blocked-style'
-                        : 'hover:bg-sky-50/60 dark:hover:bg-slate-800/60 bg-white dark:bg-slate-900'
-                    } ${isOfficialWarning ? 'animate-official-deadline' : ''}`}
+                    data-testid="gantt-row"
+                    data-task-id={task.id}
+                    style={{ height: ROW_HEIGHT }}
+                    className="flex hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors group relative"
                   >
-                    <div className="flex flex-col justify-center min-w-0 pr-2 flex-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {task.parentId && (
-                          <span className="text-slate-600 dark:text-slate-400 ml-1" aria-hidden="true">↳</span>
-                        )}
-                        <span className="shrink-0">{getTypeIcon(task.type)}</span>
-                        <span className="font-mono text-xs text-slate-600 dark:text-slate-400 tabular-nums shrink-0">{task.code}</span>
-                        <span className={`text-xs font-medium truncate ${isBlocked ? 'text-slate-800 dark:text-slate-200 font-semibold' : 'text-slate-800 dark:text-slate-200'}`} title={task.title}>
-                          {task.title}
-                        </span>
-                        {isOverdue && (
-                          <span
-                            className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1 rounded border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 shrink-0"
-                            title="Zadanie przeterminowane!"
-                          >
-                            <AlertTriangle className="w-2.5 h-2.5 text-rose-700 dark:text-rose-400" aria-hidden="true" />
-                            <span>Po terminie</span>
-                          </span>
-                        )}
-                        {task.isOfficialDeadline && (
-                          <span
-                            className={`inline-flex items-center gap-0.5 text-[10px] font-bold px-1 rounded border shrink-0 ${
-                              isOfficialWarning
-                                ? 'bg-rose-100 text-rose-800 border-rose-300 animate-pulse'
-                                : 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                            }`}
-                            title={`Termin urzędowy. Dni robocze: ${businessDaysRemaining}`}
-                          >
-                            <ShieldAlert className="w-2.5 h-2.5 text-rose-700 dark:text-rose-400" aria-hidden="true" />
-                            <span>{businessDaysRemaining}d</span>
-                          </span>
-                        )}
-                        {isBlocked && (
-                          <span title="Zadanie zablokowane (wymaga ukończenia poprzedników)">
-                            <Lock className="w-3 h-3 text-rose-700 dark:text-rose-400 shrink-0" aria-hidden="true" />
-                          </span>
-                        )}
-                      </div>
-                      {taskProject && (
-                        <div className="text-[10px] text-slate-600 dark:text-slate-400 truncate pl-5 flex items-center gap-1">
-                          <span className="font-mono text-sky-700 dark:text-sky-400 font-semibold">{taskProject.key}</span>
-                          {(() => {
-                            const comp = taskProject.companyId
-                              ? companies.find((c) => c.id === taskProject.companyId)
-                              : undefined;
-                            return comp ? (
+                    {/* Left Sticky Column Cell */}
+                    <div
+                      style={{ width: LEFT_COL_WIDTH, minWidth: LEFT_COL_WIDTH }}
+                      className="shrink-0 sticky left-0 z-20 h-full border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[2px_0_5px_rgba(0,0,0,0.03)]"
+                    >
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        data-testid="gantt-task-cell"
+                        style={{ scrollMarginTop: HEADER_HEIGHT, scrollMarginBottom: 8 }}
+                        onFocus={handleTaskItemFocus}
+                        onClick={() => onSelectTask(task)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onSelectTask(task);
+                          }
+                        }}
+                        aria-label={`Zadanie ${task.code}: ${task.title}`}
+                        className={`w-full h-full px-3 flex items-center justify-between cursor-pointer transition-colors ${
+                          isBlocked
+                            ? 'task-blocked-style'
+                            : 'bg-white dark:bg-slate-900 group-hover:bg-sky-50 dark:group-hover:bg-slate-800'
+                        } ${isOfficialWarning ? 'animate-official-deadline' : ''}`}
+                      >
+                        <div className="flex flex-col justify-center min-w-0 pr-2 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {task.parentId && (
                               <span
-                                style={getCompanyBadgeColors(comp, isDark ? 'dark' : 'light')}
-                                title={comp.name}
-                                className="font-mono text-[9px] font-bold px-1 py-0.2 rounded border shrink-0"
+                                className="text-slate-600 dark:text-slate-400 ml-1"
+                                aria-hidden="true"
                               >
-                                {comp.letter}
+                                ↳
                               </span>
-                            ) : null;
-                          })()}
-                          <span aria-hidden="true">·</span>
-                          <ProjectNameLabel project={taskProject} focusable={false} className="truncate" />
+                            )}
+                            <span className="shrink-0">{getTypeIcon(task.type)}</span>
+                            <span className="font-mono text-xs text-slate-600 dark:text-slate-400 tabular-nums shrink-0">
+                              {task.code}
+                            </span>
+                            <span
+                              className={`text-xs font-medium truncate ${
+                                isBlocked
+                                  ? 'text-slate-800 dark:text-slate-200 font-semibold'
+                                  : 'text-slate-800 dark:text-slate-200'
+                              }`}
+                              title={task.title}
+                            >
+                              {task.title}
+                            </span>
+                            {isOverdue && (
+                              <span
+                                className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1 rounded border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 shrink-0"
+                                title="Zadanie przeterminowane!"
+                              >
+                                <AlertTriangle
+                                  className="w-2.5 h-2.5 text-rose-700 dark:text-rose-400"
+                                  aria-hidden="true"
+                                />
+                                <span>Po terminie</span>
+                              </span>
+                            )}
+                            {task.isOfficialDeadline && (
+                              <span
+                                className={`inline-flex items-center gap-0.5 text-[10px] font-bold px-1 rounded border shrink-0 ${
+                                  isOfficialWarning
+                                    ? 'bg-rose-100 text-rose-800 border-rose-300 animate-pulse'
+                                    : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                }`}
+                                title={`Termin urzędowy. Dni robocze: ${businessDaysRemaining}`}
+                              >
+                                <ShieldAlert
+                                  className="w-2.5 h-2.5 text-rose-700 dark:text-rose-400"
+                                  aria-hidden="true"
+                                />
+                                <span>{businessDaysRemaining}d</span>
+                              </span>
+                            )}
+                            {isBlocked && (
+                              <span title="Zadanie zablokowane (wymaga ukończenia poprzedników)">
+                                <Lock
+                                  className="w-3 h-3 text-rose-700 dark:text-rose-400 shrink-0"
+                                  aria-hidden="true"
+                                />
+                              </span>
+                            )}
+                          </div>
+                          {taskProject && (
+                            <div className="text-[10px] text-slate-600 dark:text-slate-400 truncate pl-5 flex items-center gap-1">
+                              <span className="font-mono text-sky-700 dark:text-sky-400 font-semibold">
+                                {taskProject.key}
+                              </span>
+                              {(() => {
+                                const comp = taskProject.companyId
+                                  ? companies.find((c) => c.id === taskProject.companyId)
+                                  : undefined;
+                                return comp ? (
+                                  <span
+                                    style={getCompanyBadgeColors(comp, isDark ? 'dark' : 'light')}
+                                    title={comp.name}
+                                    className="font-mono text-[9px] font-bold px-1 py-0.2 rounded border shrink-0"
+                                  >
+                                    {comp.letter}
+                                  </span>
+                                ) : null;
+                              })()}
+                              <span aria-hidden="true">·</span>
+                              <ProjectNameLabel
+                                project={taskProject}
+                                focusable={false}
+                                className="truncate"
+                              />
+                            </div>
+                          )}
                         </div>
-                      )}
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono tabular-nums text-[11px] text-slate-700 dark:text-slate-300">
+                            {task.durationDays || 1}d
+                          </span>
+                          {getPriorityBadge(task.priority)}
+                          {assignee && (
+                            <div
+                              className="w-5 h-5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-bold flex items-center justify-center"
+                              title={assignee.name}
+                            >
+                              {assignee.initials}
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="font-mono tabular-nums text-[11px] text-slate-700 dark:text-slate-300">
-                        {task.durationDays || 1}d
-                      </span>
-                      {getPriorityBadge(task.priority)}
-                      {assignee && (
+                    {/* Right Timeline Cell */}
+                    <div
+                      data-testid="gantt-timeline-cell"
+                      style={{ minWidth: chartWidthPx }}
+                      className="flex-1 h-full relative flex items-center"
+                    >
+                      {/* Task Bar / Milestone marker */}
+                      {isMilestone ? (
                         <div
-                          className="w-5 h-5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-bold flex items-center justify-center"
-                          title={assignee.name}
+                          role="button"
+                          tabIndex={0}
+                          style={{ left: `${leftPercent}%` }}
+                          className={`absolute z-10 -ml-3 flex items-center cursor-pointer group/bar ${
+                            isOfficialWarning ? 'animate-official-deadline rounded' : ''
+                          }`}
+                          onClick={() => onSelectTask(task)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onSelectTask(task);
+                            }
+                          }}
+                          aria-label={`Kamień milowy ${task.code}: ${task.title}`}
                         >
-                          {assignee.initials}
+                          <div
+                            className={`w-6 h-6 rotate-45 shadow-sm border flex items-center justify-center hover:scale-110 transition-transform ${
+                              isBlocked
+                                ? 'task-blocked-style border-rose-400'
+                                : isOverdue
+                                  ? 'bg-rose-700 border-rose-800 ring-2 ring-rose-400'
+                                  : 'bg-amber-700 border-amber-800'
+                            }`}
+                          >
+                            <Diamond className="w-3.5 h-3.5 text-white -rotate-45" aria-hidden="true" />
+                          </div>
+                          <span
+                            className={`ml-2 text-xs font-semibold px-1.5 py-0.5 rounded border whitespace-nowrap shadow-xs ${
+                              isBlocked
+                                ? 'task-blocked-style text-slate-800 border-slate-300'
+                                : isOverdue
+                                  ? 'bg-rose-50 text-rose-900 border-rose-300 font-bold'
+                                  : 'bg-amber-50/90 text-amber-900 border-amber-200'
+                            }`}
+                          >
+                            {task.title}{' '}
+                            {isOverdue && (
+                              <span className="text-rose-700 font-bold ml-1">(Po terminie)</span>
+                            )}{' '}
+                            {taskProject && (
+                              <span className="opacity-85 font-normal text-[10px]">
+                                [{taskProject.key}: {getProjectDisplayName(taskProject)}]
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                      ) : (
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          style={{
+                            left: `${leftPercent}%`,
+                            width: `${Math.max(2.2, widthPercent)}%`,
+                          }}
+                          onClick={() => onSelectTask(task)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onSelectTask(task);
+                            }
+                          }}
+                          aria-label={`Pasek zadania ${task.code}: ${task.title}`}
+                          className={`absolute h-9 rounded-md cursor-pointer transition-all hover:ring-2 hover:ring-sky-400 shadow-xs flex items-center overflow-hidden border text-white text-[11px] font-medium group/bar ${
+                            isBlocked
+                              ? 'task-blocked-style border-slate-400 !text-slate-800'
+                              : isOverdue
+                                ? 'border-rose-500 ring-2 ring-rose-500/80 bg-slate-800'
+                                : 'border-slate-300/80 bg-slate-700'
+                          } ${isOfficialWarning ? 'animate-official-deadline' : ''}`}
+                        >
+                          {/* Completed Progress fill (if not blocked) */}
+                          {!isBlocked && (
+                            <div
+                              style={{ width: `${task.progress}%` }}
+                              className={`h-full absolute left-0 top-0 transition-all ${
+                                task.status === 'done'
+                                  ? 'bg-emerald-700'
+                                  : isOverdue
+                                    ? 'bg-rose-700'
+                                    : task.priority === 'critical'
+                                      ? 'bg-rose-700'
+                                      : 'bg-sky-700'
+                              }`}
+                            />
+                          )}
+
+                          {/* Content inside bar with project name */}
+                          <div className="relative z-10 px-2 flex items-center justify-between w-full min-w-0">
+                            <div className="flex flex-col min-w-0 leading-tight">
+                              <div className="flex items-center gap-1 min-w-0">
+                                {isBlocked && (
+                                  <Lock className="w-3 h-3 text-rose-700 shrink-0" aria-hidden="true" />
+                                )}
+                                {task.isOfficialDeadline && (
+                                  <ShieldAlert
+                                    className="w-3 h-3 text-rose-200 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                {isOverdue && (
+                                  <span
+                                    className="bg-rose-700 text-white text-[9px] font-bold px-1 rounded shrink-0 mr-1"
+                                    title="Zadanie przeterminowane!"
+                                  >
+                                    Po terminie
+                                  </span>
+                                )}
+                                <span className="truncate drop-shadow-xs font-semibold text-[11px]">
+                                  {task.title}
+                                </span>
+                              </div>
+                              {taskProject && (
+                                <span className="truncate text-[9px] font-mono opacity-95 drop-shadow-xs text-sky-100">
+                                  [{taskProject.key}] {getProjectDisplayName(taskProject)}
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-mono tabular-nums text-[10px] ml-1.5 opacity-95 shrink-0 self-center">
+                              {durationDays}d
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Project name information on hover */}
+                      {taskProject && (
+                        <div
+                          style={{ left: `${leftPercent + widthPercent}%` }}
+                          className="absolute ml-2 hidden group-hover:flex items-center gap-1.5 z-20"
+                        >
+                          <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 px-2 py-0.5 rounded text-[11px] shadow-md transition-colors whitespace-nowrap font-medium">
+                            <Briefcase
+                              className="w-3 h-3 text-sky-700 dark:text-sky-400 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span className="font-mono text-sky-700 dark:text-sky-300 font-bold">
+                              [{taskProject.key}]
+                            </span>
+                            <span className="truncate max-w-[200px]">
+                              {getProjectDisplayName(taskProject)}
+                            </span>
+                            {hasDistinctShortName(taskProject) && (
+                              <span className="text-[10px] text-slate-600 dark:text-slate-300">
+                                ({taskProject.name})
+                              </span>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -416,217 +832,13 @@ export const GanttChart: React.FC<GanttChartProps> = ({
             )}
           </div>
         </div>
-
-        {/* Right Area: Interactive Timeline Canvas */}
-        <ScrollRegion
-          label="Oś czasu harmonogramu Gantta"
-          className="flex-1 overflow-x-auto relative"
-          style={{ minWidth: chartWidthPx }}
-        >
-          {/* Timeline Header: Months & Days */}
-          <div className="h-16 border-b border-slate-200 dark:border-slate-800 bg-slate-100/90 dark:bg-slate-800/90 sticky top-0 z-10">
-            {/* Months Row */}
-            <div className="flex h-8 border-b border-slate-200/80 dark:border-slate-700/80 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-              {monthsList.map((m, idx) => (
-                <div
-                  key={idx}
-                  style={{ width: `${(m.daysCount / totalDays) * 100}%` }}
-                  className="px-3 border-r border-slate-200 dark:border-slate-700 flex items-center truncate"
-                >
-                  {m.label}
-                </div>
-              ))}
-            </div>
-
-            {/* Days Row */}
-            <div className="flex h-8 text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
-              {daysList.map((d, idx) => (
-                <div
-                  key={idx}
-                  style={{ width: `${(1 / totalDays) * 100}%` }}
-                  className={`border-r border-slate-200 dark:border-slate-700 flex flex-col items-center justify-center shrink-0 ${
-                    d.isWeekend || d.isHoliday ? 'bg-slate-200/40 dark:bg-slate-800/50 text-slate-600 dark:text-slate-400' : ''
-                  } ${d.dateStr === todayStr ? 'bg-amber-100/70 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 font-bold' : ''}`}
-                  title={d.isHoliday ? `Święto ustawowe (${d.dateStr})` : undefined}
-                >
-                  <span>{d.dayNum}</span>
-                  <span className="text-[8px] font-sans uppercase text-slate-600 dark:text-slate-400">{d.dayName}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Timeline Grid Background & Tasks Rows */}
-          <div className="relative divide-y divide-slate-100 dark:divide-slate-800">
-            {/* Today indicator vertical line */}
-            {todayOffsetDays >= 0 && todayOffsetDays <= totalDays && (
-              <div
-                ref={todayLineRef}
-                className="absolute top-0 bottom-0 pointer-events-none z-10 flex flex-col items-center"
-                style={{ left: `${todayPercent}%` }}
-              >
-                <div className="bg-red-700 text-white text-[9px] font-bold px-1.5 py-0.5 rounded shadow-sm whitespace-nowrap -translate-y-1">
-                  {todayLabel}
-                </div>
-                <div className="w-[1.5px] h-full bg-red-500/80 dashed" />
-              </div>
-            )}
-
-            {/* Tasks Gantt Bars */}
-            {filteredTasks.map((task) => {
-              const sIdx = daysList.findIndex((d) => d.dateStr === task.startDate);
-              const eIdx = daysList.findIndex((d) => d.dateStr === task.dueDate);
-              const startOffset = sIdx !== -1 ? sIdx : Math.max(0, Math.floor((parseIsoDate(task.startDate).getTime() - minDate.getTime()) / (1000 * 60 * 60 * 24)));
-              const durationDays = eIdx !== -1 && eIdx >= startOffset ? eIdx - startOffset + 1 : Math.max(1, task.durationDays || 1);
-
-              const leftPercent = totalDays > 0 ? Math.max(0, (startOffset / totalDays) * 100) : 0;
-              const widthPercent = totalDays > 0 ? Math.min(100 - leftPercent, (durationDays / totalDays) * 100) : 0;
-
-              const isMilestone = task.type === 'milestone';
-              const isBlocked = task.status === 'blocked';
-              const isOverdue = task.dueDate < todayStr && task.status !== 'done';
-              const isOfficialWarning = isApproachingOfficialDeadline(task);
-              const businessDaysRemaining = getBusinessDaysRemaining(task.dueDate);
-              const project = projects.find((p) => p.id === task.projectId);
-              const gCalUrl = generateGoogleCalendarUrl(task, project);
-
-              return (
-                <div
-                  key={task.id}
-                  className="h-14 relative flex items-center hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors group"
-                >
-                  {/* Task Bar / Milestone marker */}
-                  {isMilestone ? (
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      style={{ left: `${leftPercent}%` }}
-                      className={`absolute z-10 -ml-3 flex items-center cursor-pointer group/bar ${
-                        isOfficialWarning ? 'animate-official-deadline rounded' : ''
-                      }`}
-                      onClick={() => onSelectTask(task)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onSelectTask(task);
-                        }
-                      }}
-                      aria-label={`Kamień milowy ${task.code}: ${task.title}`}
-                    >
-                      <div className={`w-6 h-6 rotate-45 shadow-sm border flex items-center justify-center hover:scale-110 transition-transform ${
-                        isBlocked
-                          ? 'task-blocked-style border-rose-400'
-                          : isOverdue
-                          ? 'bg-rose-700 border-rose-800 ring-2 ring-rose-400'
-                          : 'bg-amber-700 border-amber-800'
-                      }`}>
-                        <Diamond className="w-3.5 h-3.5 text-white -rotate-45" aria-hidden="true" />
-                      </div>
-                      <span className={`ml-2 text-xs font-semibold px-1.5 py-0.5 rounded border whitespace-nowrap shadow-xs ${
-                        isBlocked
-                          ? 'task-blocked-style text-slate-800 border-slate-300'
-                          : isOverdue
-                          ? 'bg-rose-50 text-rose-900 border-rose-300 font-bold'
-                          : 'bg-amber-50/90 text-amber-900 border-amber-200'
-                      }`}>
-                        {task.title} {isOverdue && <span className="text-rose-700 font-bold ml-1">(Po terminie)</span>} {project && <span className="opacity-85 font-normal text-[10px]">[{project.key}: {getProjectDisplayName(project)}]</span>}
-                      </span>
-                    </div>
-                  ) : (
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      style={{
-                        left: `${leftPercent}%`,
-                        width: `${Math.max(2.2, widthPercent)}%`,
-                      }}
-                      onClick={() => onSelectTask(task)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onSelectTask(task);
-                        }
-                      }}
-                      aria-label={`Pasek zadania ${task.code}: ${task.title}`}
-                      className={`absolute h-9 rounded-md cursor-pointer transition-all hover:ring-2 hover:ring-sky-400 shadow-xs flex items-center overflow-hidden border text-white text-[11px] font-medium group/bar ${
-                        isBlocked
-                          ? 'task-blocked-style border-slate-400 !text-slate-800'
-                          : isOverdue
-                          ? 'border-rose-500 ring-2 ring-rose-500/80 bg-slate-800'
-                          : 'border-slate-300/80 bg-slate-700'
-                      } ${isOfficialWarning ? 'animate-official-deadline' : ''}`}
-                    >
-                      {/* Completed Progress fill (if not blocked) */}
-                      {!isBlocked && (
-                        <div
-                          style={{ width: `${task.progress}%` }}
-                          className={`h-full absolute left-0 top-0 transition-all ${
-                            task.status === 'done'
-                              ? 'bg-emerald-700'
-                              : isOverdue
-                              ? 'bg-rose-700'
-                              : task.priority === 'critical'
-                              ? 'bg-rose-700'
-                              : 'bg-sky-700'
-                          }`}
-                        />
-                      )}
-
-                      {/* Content inside bar with project name */}
-                      <div className="relative z-10 px-2 flex items-center justify-between w-full min-w-0">
-                        <div className="flex flex-col min-w-0 leading-tight">
-                          <div className="flex items-center gap-1 min-w-0">
-                            {isBlocked && <Lock className="w-3 h-3 text-rose-700 shrink-0" aria-hidden="true" />}
-                            {task.isOfficialDeadline && (
-                              <ShieldAlert className="w-3 h-3 text-rose-200 shrink-0" aria-hidden="true" />
-                            )}
-                            {isOverdue && (
-                              <span className="bg-rose-700 text-white text-[9px] font-bold px-1 rounded shrink-0 mr-1" title="Zadanie przeterminowane!">
-                                Po terminie
-                              </span>
-                            )}
-                            <span className="truncate drop-shadow-xs font-semibold text-[11px]">{task.title}</span>
-                          </div>
-                          {project && (
-                            <span className="truncate text-[9px] font-mono opacity-95 drop-shadow-xs text-sky-100">
-                              [{project.key}] {getProjectDisplayName(project)}
-                            </span>
-                          )}
-                        </div>
-                        <span className="font-mono tabular-nums text-[10px] ml-1.5 opacity-95 shrink-0 self-center">
-                          {durationDays}d
-                        </span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Project name information on hover */}
-                  {project && (
-                    <div
-                      style={{ left: `${leftPercent + widthPercent}%` }}
-                      className="absolute ml-2 hidden group-hover:flex items-center gap-1.5 z-20"
-                    >
-                      <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 px-2 py-0.5 rounded text-[11px] shadow-md transition-colors whitespace-nowrap font-medium">
-                        <Briefcase className="w-3 h-3 text-sky-700 dark:text-sky-400 shrink-0" aria-hidden="true" />
-                        <span className="font-mono text-sky-700 dark:text-sky-300 font-bold">[{project.key}]</span>
-                        <span className="truncate max-w-[200px]">{getProjectDisplayName(project)}</span>
-                        {hasDistinctShortName(project) && (
-                          <span className="text-[10px] text-slate-600 dark:text-slate-300">
-                            ({project.name})
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </ScrollRegion>
       </ScrollRegion>
 
       {/* Legend Footer */}
-      <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex flex-wrap items-center justify-between text-xs text-slate-600 dark:text-slate-400 gap-3">
+      <div
+        ref={footerRef}
+        className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex flex-wrap items-center justify-between text-xs text-slate-600 dark:text-slate-400 gap-3"
+      >
         <div className="flex items-center gap-4 flex-wrap">
           <div className="flex items-center gap-1.5">
             <span className="w-3.5 h-3 rounded bg-sky-700 inline-block" aria-hidden="true" />
