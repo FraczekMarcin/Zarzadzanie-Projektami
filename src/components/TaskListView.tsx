@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { ScrollRegion } from './ScrollRegion';
+import { ViewShell } from './ViewShell';
 import { Task, Project, User, Priority, TaskStatus, Company } from '../types';
 import { generateGoogleCalendarUrl } from '../utils/calendar';
 import { 
@@ -200,106 +200,70 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
     }
   };
 
+  const activeFiltersCount =
+    (viewFilter !== 'active' ? 1 : 0) +
+    (statusFilter !== 'all' ? 1 : 0) +
+    (priorityFilter !== 'all' ? 1 : 0) +
+    (searchQuery.trim() ? 1 : 0);
+
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xs overflow-hidden">
-      {/* Top Segmented Tabs: Aktywne vs Ukończone */}
-      <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-xs">
-          <button
-            type="button"
-            onClick={() => setViewFilter('active')}
-            aria-pressed={viewFilter === 'active'}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold transition-colors ${
-              viewFilter === 'active'
-                ? 'bg-sky-700 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800'
-            }`}
-          >
-            <span>Aktywne zadania</span>
-            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-              viewFilter === 'active' ? 'bg-sky-800 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
-            }`}>
-              {activeCount}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setViewFilter('completed')}
-            aria-pressed={viewFilter === 'completed'}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold transition-colors ${
-              viewFilter === 'completed'
-                ? 'bg-emerald-700 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800'
-            }`}
-          >
-            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Wyróżnik: Ukończone</span>
-            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-              viewFilter === 'completed' ? 'bg-emerald-800 text-white' : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
-            }`}>
-              {completedCount}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setViewFilter('all')}
-            aria-pressed={viewFilter === 'all'}
-            className={`px-2.5 py-1.5 rounded text-xs transition-colors ${
-              viewFilter === 'all'
-                ? 'bg-slate-800 text-white font-semibold'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800'
-            }`}
-          >
-            Wszystkie ({projectTasks.length})
-          </button>
-        </div>
-
-        {/* Search Input */}
-        <div className="relative min-w-[200px] flex-1 max-w-xs">
-          <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 dark:text-slate-400" aria-hidden="true" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Szukaj zadania lub kodu..."
-            aria-label="Szukaj zadania lub kodu"
-            className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-sky-500"
-          />
-        </div>
-
-        <div className="flex items-center gap-2">
-          {/* Status Filter */}
-          {viewFilter === 'all' && (
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as TaskStatus | 'all')}
-              aria-label="Filtruj według statusu"
-              className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-300"
+    <ViewShell
+      label="Tabela listy zadań"
+      activeFiltersCount={activeFiltersCount}
+      contentClassName="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xs"
+      header={
+        <div className="p-2.5 sm:p-3 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 shadow-xs flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewFilter('active')}
+              aria-pressed={viewFilter === 'active'}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold transition-colors ${
+                viewFilter === 'active'
+                  ? 'bg-sky-700 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800'
+              }`}
             >
-              <option value="all">Wszystkie statusy</option>
-              <option value="to_do">Do zrobienia</option>
-              <option value="in_progress">W toku</option>
-              <option value="review">Do weryfikacji</option>
-              <option value="blocked">Zablokowane</option>
-              <option value="done">Ukończone</option>
-            </select>
-          )}
+              <span>Aktywne zadania</span>
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                viewFilter === 'active' ? 'bg-sky-800 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
+              }`}>
+                {activeCount}
+              </span>
+            </button>
 
-          {/* Priority Filter */}
-          <select
-            value={priorityFilter}
-            onChange={(e) => setPriorityFilter(e.target.value as Priority | 'all')}
-            aria-label="Filtruj według priorytetu"
-            className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-300"
-          >
-            <option value="all">Wszystkie priorytety</option>
-            <option value="critical">Krytyczny (P1)</option>
-            <option value="high">Wysoki (P2)</option>
-            <option value="normal">Normalny (P3)</option>
-            <option value="low">Niski (P4)</option>
-          </select>
+            <button
+              type="button"
+              onClick={() => setViewFilter('completed')}
+              aria-pressed={viewFilter === 'completed'}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold transition-colors ${
+                viewFilter === 'completed'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800'
+              }`}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Wyróżnik: Ukończone</span>
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                viewFilter === 'completed' ? 'bg-emerald-800 text-white' : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+              }`}>
+                {completedCount}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setViewFilter('all')}
+              aria-pressed={viewFilter === 'all'}
+              className={`px-2.5 py-1.5 rounded text-xs transition-colors ${
+                viewFilter === 'all'
+                  ? 'bg-slate-800 text-white font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800'
+              }`}
+            >
+              Wszystkie ({projectTasks.length})
+            </button>
+          </div>
 
           <button
             type="button"
@@ -313,20 +277,68 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
               if (!canCreateTask) return;
               onOpenNewTask();
             }}
-            className="flex items-center gap-1.5 bg-slate-900 dark:bg-sky-700 hover:bg-slate-800 dark:hover:bg-sky-600 disabled:bg-slate-300 dark:disabled:bg-slate-800 text-white disabled:text-slate-600 dark:disabled:text-slate-400 disabled:cursor-not-allowed text-xs font-medium px-3.5 py-1.5 rounded transition-colors shadow-xs"
+            className="flex items-center gap-1.5 bg-slate-900 dark:bg-sky-700 hover:bg-slate-800 dark:hover:bg-sky-600 disabled:bg-slate-300 dark:disabled:bg-slate-800 text-white disabled:text-slate-600 dark:disabled:text-slate-400 disabled:cursor-not-allowed text-xs font-medium px-3.5 py-1.5 rounded transition-colors shadow-xs shrink-0"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Nowe zadanie</span>
           </button>
         </div>
-      </div>
+      }
+      filters={
+        <div className="p-2.5 sm:px-3 border border-slate-200 dark:border-slate-800 rounded-lg bg-slate-50 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2.5">
+          {/* Search Input */}
+          <div className="relative min-w-[200px] flex-1 max-w-sm">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Szukaj zadania lub kodu..."
+              aria-label="Szukaj zadania lub kodu"
+              className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+            />
+          </div>
 
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Status Filter */}
+            {viewFilter === 'all' && (
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as TaskStatus | 'all')}
+                aria-label="Filtruj według statusu"
+                className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-200"
+              >
+                <option value="all">Wszystkie statusy</option>
+                <option value="to_do">Do zrobienia</option>
+                <option value="in_progress">W toku</option>
+                <option value="review">Do weryfikacji</option>
+                <option value="blocked">Zablokowane</option>
+                <option value="done">Ukończone</option>
+              </select>
+            )}
+
+            {/* Priority Filter */}
+            <select
+              value={priorityFilter}
+              onChange={(e) => setPriorityFilter(e.target.value as Priority | 'all')}
+              aria-label="Filtruj według priorytetu"
+              className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-200"
+            >
+              <option value="all">Wszystkie priorytety</option>
+              <option value="critical">Krytyczny (P1)</option>
+              <option value="high">Wysoki (P2)</option>
+              <option value="normal">Normalny (P3)</option>
+              <option value="low">Niski (P4)</option>
+            </select>
+          </div>
+        </div>
+      }
+    >
       {/* High Density Table */}
-      <ScrollRegion label="Tabela listy zadań" className="overflow-x-auto">
-        <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-800/60 text-[11px] font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider">
-              <th scope="col" className="py-3 px-4 w-12 text-center">Typ</th>
+      <table className="w-full text-left border-collapse">
+        <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
+          <tr>
+            <th scope="col" className="py-3 px-4 w-12 text-center">Typ</th>
               <th
                 scope="col"
                 aria-sort={sortBy === 'code' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'}
@@ -630,7 +642,6 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
             )}
           </tbody>
         </table>
-      </ScrollRegion>
-    </div>
+    </ViewShell>
   );
 };

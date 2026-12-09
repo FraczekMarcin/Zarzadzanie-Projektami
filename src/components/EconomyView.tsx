@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect, useId, Suspense, lazy } from 'react';
 import { ScrollRegion } from './ScrollRegion';
+import { ViewShell } from './ViewShell';
 import type {
   Client,
   Company,
@@ -897,154 +898,158 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
       : [];
 
     return (
-      <section aria-labelledby={`${uidPrefix}-detail-heading`} className="space-y-4">
-        {/* Pasek powrotu i akcji */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedDetailProjectId(null);
-                setHighlightedCostId(null);
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 transition-colors"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Powrót do listy</span>
-            </button>
+      <section aria-labelledby={`${uidPrefix}-detail-heading`} className="flex-1 min-h-0 flex flex-col">
+        <ViewShell
+          label={`Szczegóły finansowe projektu ${project.key}`}
+          contentClassName="space-y-4 pb-2"
+          header={
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 sm:p-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedDetailProjectId(null);
+                    setHighlightedCostId(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 transition-colors"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Powrót do listy</span>
+                </button>
 
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                {selectedDetailRow.company && (
-                  <span
-                    style={getCompanyBadgeColors(selectedDetailRow.company, isDark ? 'dark' : 'light')}
-                    className="font-mono text-[11px] font-bold px-2 py-0.5 rounded border"
-                  >
-                    {selectedDetailRow.company.letter} - {selectedDetailRow.company.name}
-                  </span>
-                )}
-                {summary.isVatExempt && (
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                    Zwolniona z VAT
-                  </span>
-                )}
-                <span className="text-xs px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">
-                  {resolveProjectStatus(project.status, projectStatuses).label}
-                </span>
-                {project.isArchived && (
-                  <span className="text-xs px-2 py-0.5 rounded bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 font-semibold">
-                    Archiwalny
-                  </span>
-                )}
-              </div>
-              <h2
-                id={`${uidPrefix}-detail-heading`}
-                ref={detailHeadingRef}
-                tabIndex={-1}
-                className="text-base sm:text-lg font-bold text-slate-900 dark:text-white mt-1 focus:outline-none"
-              >
-                [{project.key}] <ProjectNameLabel project={project} />
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Zamawiający: <strong className="text-slate-800 dark:text-slate-200">{selectedDetailRow.clientNameDisplay}</strong>
-                {owner ? ` · Właściciel: ${owner.name}` : ''}
-                {project.dueDate &&
-                  (() => {
-                    const detailDeadline = evaluateProjectDeadline(project.dueDate, projectDeadline, {
-                      isClosed: isProjectStatusClosed(project.status, projectStatuses),
-                      isArchived: project.isArchived,
-                      todayIso,
-                      timezone: appTimezone,
-                    });
-                    return (
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {selectedDetailRow.company && (
                       <span
-                        className={
-                          detailDeadline.isRed
-                            ? 'text-rose-700 dark:text-rose-400 font-semibold'
-                            : ''
-                        }
+                        style={getCompanyBadgeColors(selectedDetailRow.company, isDark ? 'dark' : 'light')}
+                        className="font-mono text-[11px] font-bold px-2 py-0.5 rounded border"
                       >
-                        {' · '}Termin projektu:{' '}
-                        <span className="font-mono font-bold">{project.dueDate}</span>
-                        {detailDeadline.showCounter && detailDeadline.text
-                          ? ` (${detailDeadline.text})`
-                          : ''}
+                        {selectedDetailRow.company.letter} - {selectedDetailRow.company.name}
                       </span>
-                    );
-                  })()}
-                {summary.isVatExempt && summary.vatExemptionBasis
-                  ? ` · Podstawa zwolnienia: ${summary.vatExemptionBasis}`
-                  : ''}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Przełącznik netto/brutto */}
-            <div
-              role="group"
-              aria-label="Tryb kwot"
-              className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 p-0.5"
-            >
-              <button
-                type="button"
-                aria-pressed={amountMode === 'net'}
-                onClick={() => handleChangeAmountMode('net')}
-                className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
-                  amountMode === 'net'
-                    ? 'bg-sky-700 text-white shadow-2xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                }`}
-              >
-                Netto
-              </button>
-              <button
-                type="button"
-                aria-pressed={amountMode === 'gross'}
-                onClick={() => handleChangeAmountMode('gross')}
-                className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
-                  amountMode === 'gross'
-                    ? 'bg-sky-700 text-white shadow-2xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                }`}
-              >
-                Brutto
-              </button>
-            </div>
-
-            {canEdit ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => openBulkScheduleModal([project])}
-                  disabled={upcomingForProject.length === 0}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-white transition-colors"
-                >
-                  <CalendarPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>
-                    Dodaj wszystkie nadchodzące płatności do harmonogramu ({upcomingForProject.length})
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFinancialsModalState({ projectId: project.id, initialTab: 'quotations' })
-                  }
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-700 hover:bg-sky-800 text-white transition-colors shadow-2xs"
-                >
-                  <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Edytuj finanse</span>
-                </button>
-              </>
-            ) : (
-              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700">
-                <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Edycja finansów: administrator i właściciel projektu</span>
+                    )}
+                    {summary.isVatExempt && (
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                        Zwolniona z VAT
+                      </span>
+                    )}
+                    <span className="text-xs px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">
+                      {resolveProjectStatus(project.status, projectStatuses).label}
+                    </span>
+                    {project.isArchived && (
+                      <span className="text-xs px-2 py-0.5 rounded bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 font-semibold">
+                        Archiwalny
+                      </span>
+                    )}
+                  </div>
+                  <h2
+                    id={`${uidPrefix}-detail-heading`}
+                    ref={detailHeadingRef}
+                    tabIndex={-1}
+                    className="text-base sm:text-lg font-bold text-slate-900 dark:text-white mt-1 focus:outline-none"
+                  >
+                    [{project.key}] <ProjectNameLabel project={project} />
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Zamawiający: <strong className="text-slate-800 dark:text-slate-200">{selectedDetailRow.clientNameDisplay}</strong>
+                    {owner ? ` · Właściciel: ${owner.name}` : ''}
+                    {project.dueDate &&
+                      (() => {
+                        const detailDeadline = evaluateProjectDeadline(project.dueDate, projectDeadline, {
+                          isClosed: isProjectStatusClosed(project.status, projectStatuses),
+                          isArchived: project.isArchived,
+                          todayIso,
+                          timezone: appTimezone,
+                        });
+                        return (
+                          <span
+                            className={
+                              detailDeadline.isRed
+                                ? 'text-rose-700 dark:text-rose-400 font-semibold'
+                                : ''
+                            }
+                          >
+                            {' · '}Termin projektu:{' '}
+                            <span className="font-mono font-bold">{project.dueDate}</span>
+                            {detailDeadline.showCounter && detailDeadline.text
+                              ? ` (${detailDeadline.text})`
+                              : ''}
+                          </span>
+                        );
+                      })()}
+                    {summary.isVatExempt && summary.vatExemptionBasis
+                      ? ` · Podstawa zwolnienia: ${summary.vatExemptionBasis}`
+                      : ''}
+                  </p>
+                </div>
               </div>
-            )}
-          </div>
-        </div>
 
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Przełącznik netto/brutto */}
+                <div
+                  role="group"
+                  aria-label="Tryb kwot"
+                  className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 p-0.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={amountMode === 'net'}
+                    onClick={() => handleChangeAmountMode('net')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                      amountMode === 'net'
+                        ? 'bg-sky-700 text-white shadow-2xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    Netto
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={amountMode === 'gross'}
+                    onClick={() => handleChangeAmountMode('gross')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                      amountMode === 'gross'
+                        ? 'bg-sky-700 text-white shadow-2xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    Brutto
+                  </button>
+                </div>
+
+                {canEdit ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openBulkScheduleModal([project])}
+                      disabled={upcomingForProject.length === 0}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-white transition-colors"
+                    >
+                      <CalendarPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        Dodaj wszystkie nadchodzące płatności do harmonogramu ({upcomingForProject.length})
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFinancialsModalState({ projectId: project.id, initialTab: 'quotations' })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-700 hover:bg-sky-800 text-white transition-colors shadow-2xs"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Edytuj finanse</span>
+                    </button>
+                  </>
+                ) : (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700">
+                    <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Edycja finansów: administrator i właściciel projektu</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          }
+        >
         {/* 6 kart podsumowania */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-2xs">
@@ -1179,7 +1184,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                   className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto"
                 >
                   <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                    <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
                       <tr>
                         <th scope="col" className="py-2 px-3 font-semibold">Element</th>
                         <th scope="col" className="py-2 px-3 font-semibold">Rodzaj / Podrodzaj</th>
@@ -1268,7 +1273,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                   className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto"
                 >
                   <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                    <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
                       <tr>
                         <th scope="col" className="py-2 px-3 font-semibold">Rodzaj / Podrodzaj (Elementy)</th>
                         <th scope="col" className="py-2 px-3 font-semibold text-right">Wartość</th>
@@ -1916,6 +1921,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
             </div>
           </div>
         </div>
+        </ViewShell>
 
         {/* Modale współdzielone */}
         {renderModals()}
@@ -2129,288 +2135,340 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   const visibleStart = sortedRows.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1;
   const visibleEnd = Math.min(sortedRows.length, safePage * PAGE_SIZE);
 
-  return (
-    <section aria-labelledby={`${uidPrefix}-heading`} className="space-y-4">
-      {/* Nagłówek widoku Ekonomia */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2
-              id={`${uidPrefix}-heading`}
-              className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2"
-            >
-              <Wallet className="w-5 h-5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
-              <span>Ekonomia i finanse firm</span>
-            </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-              Zestawienie przychodów, kosztów, bilansu oraz nadchodzących płatności w podziale na firmy.
-            </p>
-          </div>
+  const activeEconomyFiltersCount =
+    (companyFilter !== 'all' ? 1 : 0) +
+    (yearFilter !== 'all' ? 1 : 0) +
+    (statusFilter !== 'all' ? 1 : 0) +
+    (typeFilter !== 'all' ? 1 : 0) +
+    (clientFilter ? 1 : 0) +
+    (searchQuery.trim() ? 1 : 0) +
+    (showArchived ? 1 : 0);
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Przełącznik Netto / Brutto */}
-            <div className="flex flex-col items-start sm:items-end gap-0.5">
-              <div
-                role="group"
-                aria-label="Tryb wyświetlania kwot"
-                className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 p-0.5"
-              >
+  return (
+    <section aria-labelledby={`${uidPrefix}-heading`} className="flex-1 min-h-0 flex flex-col">
+      <ViewShell
+        label="Tabela zestawienia ekonomicznego projektów"
+        activeFiltersCount={activeEconomyFiltersCount}
+        contentClassName="space-y-4"
+        header={
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 sm:p-4 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2
+                  id={`${uidPrefix}-heading`}
+                  className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2"
+                >
+                  <Wallet className="w-5 h-5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+                  <span>Ekonomia i finanse firm</span>
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 hidden sm:block">
+                  Zestawienie przychodów, kosztów, bilansu oraz nadchodzących płatności w podziale na firmy.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Przełącznik Netto / Brutto */}
+                <div className="flex flex-col items-start sm:items-end gap-0.5">
+                  <div
+                    role="group"
+                    aria-label="Tryb wyświetlania kwot"
+                    className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 p-0.5"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={amountMode === 'net'}
+                      onClick={() => handleChangeAmountMode('net')}
+                      className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                        amountMode === 'net'
+                          ? 'bg-sky-700 text-white shadow-2xs'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      Netto
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={amountMode === 'gross'}
+                      onClick={() => handleChangeAmountMode('gross')}
+                      className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                        amountMode === 'gross'
+                          ? 'bg-sky-700 text-white shadow-2xs'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      Brutto
+                    </button>
+                  </div>
+                  {(hasAnyExemptRows || selectedCompany?.vatPayer === false) && (
+                    <span className="text-[11px] text-amber-800 dark:text-amber-300 hidden sm:inline">
+                      Przełącznik Netto/Brutto dotyczy wyłącznie projektów płatników VAT.
+                    </span>
+                  )}
+                </div>
+
+                {bulkAllCandidates.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => openBulkScheduleModal(filteredRows.map((r) => r.project))}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white transition-colors"
+                  >
+                    <CalendarPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      Dodaj wszystkie nadchodzące płatności do harmonogramu ({bulkAllCandidates.length})
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  aria-pressed={amountMode === 'net'}
-                  onClick={() => handleChangeAmountMode('net')}
-                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
-                    amountMode === 'net'
-                      ? 'bg-sky-700 text-white shadow-2xs'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                  }`}
+                  onClick={handleExportCsv}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 transition-colors"
                 >
-                  Netto
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={amountMode === 'gross'}
-                  onClick={() => handleChangeAmountMode('gross')}
-                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
-                    amountMode === 'gross'
-                      ? 'bg-sky-700 text-white shadow-2xs'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                  }`}
-                >
-                  Brutto
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Eksportuj CSV</span>
                 </button>
               </div>
-              {(hasAnyExemptRows || selectedCompany?.vatPayer === false) && (
-                <span className="text-[11px] text-amber-800 dark:text-amber-300">
-                  Przełącznik Netto/Brutto dotyczy wyłącznie projektów płatników VAT.
-                </span>
-              )}
             </div>
-
-            {bulkAllCandidates.length > 0 && (
+          </div>
+        }
+        filters={
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-xs space-y-3">
+            {/* Przełącznik firm (zakładki) */}
+            <div
+              role="tablist"
+              aria-label="Podział projektów według firmy"
+              className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-2.5"
+            >
               <button
                 type="button"
-                onClick={() => openBulkScheduleModal(filteredRows.map((r) => r.project))}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white transition-colors"
+                role="tab"
+                aria-selected={companyFilter === 'all'}
+                onClick={() => setCompanyFilter('all')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  companyFilter === 'all'
+                    ? 'bg-sky-700 text-white shadow-2xs'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
               >
-                <CalendarPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>
-                  Dodaj wszystkie nadchodzące płatności do harmonogramu ({bulkAllCandidates.length})
-                </span>
+                <Building2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Wszystkie</span>
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 transition-colors"
-            >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Eksportuj CSV</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Przełącznik firm (zakładki) */}
-        <div
-          role="tablist"
-          aria-label="Podział projektów według firmy"
-          className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-3"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={companyFilter === 'all'}
-            onClick={() => setCompanyFilter('all')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-              companyFilter === 'all'
-                ? 'bg-sky-700 text-white shadow-2xs'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-            }`}
-          >
-            <Building2 className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Wszystkie</span>
-          </button>
-
-          {activeCompanies.map((comp) => (
-            <button
-              key={comp.id}
-              type="button"
-              role="tab"
-              aria-selected={companyFilter === comp.id}
-              onClick={() => setCompanyFilter(comp.id)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                companyFilter === comp.id
-                  ? 'bg-sky-700 text-white shadow-2xs'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-              }`}
-            >
-              <span>
-                {comp.letter} - {comp.name}
-              </span>
-              {comp.vatPayer === false && (
-                <span
-                  className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${
+              {activeCompanies.map((comp) => (
+                <button
+                  key={comp.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={companyFilter === comp.id}
+                  onClick={() => setCompanyFilter(comp.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                     companyFilter === comp.id
-                      ? 'bg-amber-400/25 text-amber-100 border border-amber-200/40'
-                      : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                      ? 'bg-sky-700 text-white shadow-2xs'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                   }`}
                 >
-                  Zwolniona z VAT
-                </span>
+                  <span>
+                    {comp.letter} - {comp.name}
+                  </span>
+                  {comp.vatPayer === false && (
+                    <span
+                      className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${
+                        companyFilter === comp.id
+                          ? 'bg-amber-400/25 text-amber-100 border border-amber-200/40'
+                          : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                      }`}
+                    >
+                      Zwolniona z VAT
+                    </span>
+                  )}
+                </button>
+              ))}
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={companyFilter === 'none'}
+                onClick={() => setCompanyFilter('none')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  companyFilter === 'none'
+                    ? 'bg-sky-700 text-white shadow-2xs'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                <span>Bez firmy</span>
+              </button>
+            </div>
+
+            {/* Filtry: rok, status, archiwum, szukaj */}
+            <div className="flex flex-wrap items-end gap-3 text-xs">
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor={`${uidPrefix}-filter-year`}
+                  className="text-[11px] font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  Rok
+                </label>
+                <select
+                  id={`${uidPrefix}-filter-year`}
+                  value={yearFilter === 'all' ? 'all' : String(yearFilter)}
+                  onChange={(e) =>
+                    setYearFilter(e.target.value === 'all' ? 'all' : Number(e.target.value))
+                  }
+                  className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  <option value="all">Wszystkie lata</option>
+                  {availableYears.map((yr) => (
+                    <option key={yr} value={String(yr)}>
+                      {yr}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor={`${uidPrefix}-filter-status`}
+                  className="text-[11px] font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  Status projektu
+                </label>
+                <select
+                  id={`${uidPrefix}-filter-status`}
+                  value={statusFilter}
+                  onChange={(e) =>
+                    setStatusFilter((e.target.value as Project['status'] | 'all') || 'all')
+                  }
+                  className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  <option value="all">Wszystkie statusy</option>
+                  {orderedProjectStatuses.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor={`${uidPrefix}-filter-type`}
+                  className="text-[11px] font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  Rodzaj projektu
+                </label>
+                <select
+                  id={`${uidPrefix}-filter-type`}
+                  value={typeFilter}
+                  onChange={(e) => setTypeFilter(e.target.value || 'all')}
+                  className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  <option value="all">Wszystkie rodzaje</option>
+                  {normalizedProjectTypes.map((pt) => (
+                    <option key={pt.id} value={pt.id}>
+                      {pt.label}
+                    </option>
+                  ))}
+                  <option value="__unassigned">Bez rodzaju</option>
+                </select>
+              </div>
+
+              {clients.length > 0 && (
+                <div className="min-w-[210px] max-w-[260px]">
+                  <ClientCombobox
+                    id={`${uidPrefix}-filter-client`}
+                    label="Zamawiający"
+                    clients={clients}
+                    value={clientFilter}
+                    kindFilter="all"
+                    activeOnly={false}
+                    allowClear
+                    allLabel="Wszyscy zamawiający"
+                    placeholder="Wszyscy zamawiający..."
+                    compact
+                    onChange={(cid) => setClientFilter(cid)}
+                  />
+                </div>
               )}
-            </button>
-          ))}
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={companyFilter === 'none'}
-            onClick={() => setCompanyFilter('none')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-              companyFilter === 'none'
-                ? 'bg-sky-700 text-white shadow-2xs'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-            }`}
-          >
-            <span>Bez firmy</span>
-          </button>
-        </div>
+              <div className="flex flex-col gap-1 flex-1 min-w-[200px]">
+                <label
+                  htmlFor={`${uidPrefix}-filter-search`}
+                  className="text-[11px] font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  Szukaj (numer lub nazwa)
+                </label>
+                <div className="relative">
+                  <Search
+                    className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id={`${uidPrefix}-filter-search`}
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Np. 2026-1_A lub Hala..."
+                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
 
-        {/* Filtry: rok, status, archiwum, szukaj */}
-        <div className="flex flex-wrap items-end gap-3 text-xs">
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor={`${uidPrefix}-filter-year`}
-              className="text-[11px] font-semibold text-slate-700 dark:text-slate-300"
-            >
-              Rok
-            </label>
-            <select
-              id={`${uidPrefix}-filter-year`}
-              value={yearFilter === 'all' ? 'all' : String(yearFilter)}
-              onChange={(e) =>
-                setYearFilter(e.target.value === 'all' ? 'all' : Number(e.target.value))
-              }
-              className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-            >
-              <option value="all">Wszystkie lata</option>
-              {availableYears.map((yr) => (
-                <option key={yr} value={String(yr)}>
-                  {yr}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor={`${uidPrefix}-filter-status`}
-              className="text-[11px] font-semibold text-slate-700 dark:text-slate-300"
-            >
-              Status projektu
-            </label>
-            <select
-              id={`${uidPrefix}-filter-status`}
-              value={statusFilter}
-              onChange={(e) =>
-                setStatusFilter((e.target.value as Project['status'] | 'all') || 'all')
-              }
-              className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-            >
-              <option value="all">Wszystkie statusy</option>
-              {orderedProjectStatuses.map((st) => (
-                <option key={st.id} value={st.id}>
-                  {st.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor={`${uidPrefix}-filter-type`}
-              className="text-[11px] font-semibold text-slate-700 dark:text-slate-300"
-            >
-              Rodzaj projektu
-            </label>
-            <select
-              id={`${uidPrefix}-filter-type`}
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value || 'all')}
-              className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-            >
-              <option value="all">Wszystkie rodzaje</option>
-              {normalizedProjectTypes.map((pt) => (
-                <option key={pt.id} value={pt.id}>
-                  {pt.label}
-                </option>
-              ))}
-              <option value="__unassigned">Bez rodzaju</option>
-            </select>
-          </div>
-
-          {clients.length > 0 && (
-            <div className="min-w-[210px] max-w-[260px]">
-              <ClientCombobox
-                id={`${uidPrefix}-filter-client`}
-                label="Zamawiający"
-                clients={clients}
-                value={clientFilter}
-                kindFilter="all"
-                activeOnly={false}
-                allowClear
-                allLabel="Wszyscy zamawiający"
-                placeholder="Wszyscy zamawiający..."
-                compact
-                onChange={(cid) => setClientFilter(cid)}
-              />
-            </div>
-          )}
-
-          <div className="flex flex-col gap-1 flex-1 min-w-[200px]">
-            <label
-              htmlFor={`${uidPrefix}-filter-search`}
-              className="text-[11px] font-semibold text-slate-700 dark:text-slate-300"
-            >
-              Szukaj (numer lub nazwa)
-            </label>
-            <div className="relative">
-              <Search
-                className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2"
-                aria-hidden="true"
-              />
-              <input
-                id={`${uidPrefix}-filter-search`}
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Np. 2026-1_A lub Hala..."
-                className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-              />
+              <label className="inline-flex items-center gap-2 py-1.5 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={showArchived}
+                  onChange={(e) => setShowArchived(e.target.checked)}
+                  className="rounded border-slate-300 dark:border-slate-600"
+                />
+                <span>Pokaż zarchiwizowane</span>
+              </label>
             </div>
           </div>
+        }
+        footer={
+          sortedRows.length > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300">
+              <span>
+                Wyświetlanie <strong>{visibleStart}–{visibleEnd}</strong> z{' '}
+                <strong>{sortedRows.length}</strong> projektów (po {PAGE_SIZE} na stronę)
+              </span>
 
-          <label className="inline-flex items-center gap-2 py-1.5 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={showArchived}
-              onChange={(e) => setShowArchived(e.target.checked)}
-              className="rounded border-slate-300 dark:border-slate-600"
-            />
-            <span>Pokaż zarchiwizowane</span>
-          </label>
-        </div>
-      </div>
-
-      {/* Tabela listy projektów */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
-        <ScrollRegion label="Tabela zestawienia ekonomicznego projektów" className="overflow-x-auto">
+              {totalPages > 1 && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 font-semibold"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Poprzednia</span>
+                  </button>
+                  <span className="font-mono font-semibold">
+                    Strona {safePage} / {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 font-semibold"
+                  >
+                    <span>Następna</span>
+                    <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : undefined
+        }
+      >
+        {/* Tabela listy projektów */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs">
           <table className="w-full text-left border-collapse text-xs">
             <caption className="sr-only">
               Zestawienie ekonomiczne projektów ({amountMode === 'gross' ? 'kwoty brutto' : 'kwoty netto'}), wiersze: {filteredRows.length}
             </caption>
-            <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">
+            <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">
               <tr>
                 <th scope="col" aria-sort={getAriaSort('key')} className="px-3 py-2.5 whitespace-nowrap">
                   <button
@@ -2688,7 +2746,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
             </tbody>
 
             {filteredRows.length > 0 && (
-              <tfoot className="bg-slate-100 dark:bg-slate-800/90 border-t-2 border-slate-300 dark:border-slate-700 font-bold text-slate-900 dark:text-white">
+              <tfoot className="sticky bottom-0 z-10 bg-slate-100 dark:bg-slate-800 border-t-2 border-slate-300 dark:border-slate-700 font-bold text-slate-900 dark:text-white">
                 <tr>
                   <th scope="row" colSpan={4} className="px-3 py-3 text-left">
                     Suma dla bieżącego filtra ({totals.count}{' '}
@@ -2750,44 +2808,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
               </tfoot>
             )}
           </table>
-        </ScrollRegion>
-
-        {/* Paginacja po 50 wierszy */}
-        {sortedRows.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300">
-            <span>
-              Wyświetlanie <strong>{visibleStart}–{visibleEnd}</strong> z{' '}
-              <strong>{sortedRows.length}</strong> projektów (po {PAGE_SIZE} na stronę)
-            </span>
-
-            {totalPages > 1 && (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={safePage <= 1}
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 font-semibold"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Poprzednia</span>
-                </button>
-                <span className="font-mono font-semibold">
-                  Strona {safePage} / {totalPages}
-                </span>
-                <button
-                  type="button"
-                  disabled={safePage >= totalPages}
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 font-semibold"
-                >
-                  <span>Następna</span>
-                  <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+        </div>
 
       {/* Agregacja wg rodzaju dla bieżącego filtra */}
       {typeAggregations.length > 0 && (
@@ -2865,11 +2886,13 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
       )}
 
       {/* Przypis podstawy wyliczeń */}
-      <p className="text-[11px] text-slate-600 dark:text-slate-400 px-1">
+      <p className="text-[11px] text-slate-600 dark:text-slate-400 px-1 pb-2">
         <strong>Podstawa wyliczeń:</strong> dla firm będących płatnikami VAT przychody i koszty wyliczane są w kwotach{' '}
         {amountMode === 'gross' ? 'brutto' : 'netto'} zgodnie z wybranym trybem. Dla firm oznaczonych jako{' '}
         <strong>Zwolniona z VAT</strong> przychody liczone są bez VAT (stawka ZW, brutto = netto), a koszty i bilans według kwoty brutto (VAT nieodliczalny).
       </p>
+
+      </ViewShell>
 
       {renderModals()}
     </section>

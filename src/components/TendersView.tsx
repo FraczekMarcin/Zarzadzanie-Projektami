@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { ScrollRegion } from './ScrollRegion';
+import { ViewShell } from './ViewShell';
 import type { Client, Company, Contractor, Project, ProjectTemplate, Task, User } from '../types';
 import type { NotificationToast } from '../hooks/useAuthSession';
 import { getProjectDisplayName } from '../utils/projectMeta';
@@ -427,491 +427,439 @@ export const TendersView: React.FC<TendersViewProps> = ({
     [summary.winnerPricePerUnitByUnit]
   );
 
+  const activeTendersFiltersCount =
+    (filters.q.trim() ? 1 : 0) +
+    (filters.clientId ? 1 : 0) +
+    (filters.status ? 1 : 0) +
+    (filters.from ? 1 : 0) +
+    (filters.to ? 1 : 0) +
+    (filters.minPrice.trim() ? 1 : 0) +
+    (filters.maxPrice.trim() ? 1 : 0) +
+    (filters.ourOnly ? 1 : 0) +
+    (filters.won ? 1 : 0);
+
   return (
-    <div className="space-y-4">
-      {/* Nagłówek widoku */}
-      <div className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-xl border border-slate-200 dark:border-slate-800 px-4 sm:px-5 py-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <div className="flex items-center gap-2">
-            <Gavel className="w-5 h-5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
-            <h1 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight">
-              Przetargi
-            </h1>
-          </div>
-          <p className="text-xs text-slate-600 dark:text-slate-400">
-            Rejestr postępowań przetargowych, analiza cen jednostkowych i tworzenie projektów z wygranych ofert.
-          </p>
-        </div>
+    <>
+      <ViewShell
+        label="Tabela listy przetargów"
+        activeFiltersCount={activeTendersFiltersCount}
+        contentClassName="space-y-4 pb-2"
+        header={
+          <div className="space-y-2.5">
+            {/* Nagłówek widoku */}
+            <div className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-xl border border-slate-200 dark:border-slate-800 px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <Gavel className="w-5 h-5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+                  <h1 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight">
+                    Przetargi
+                  </h1>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400 hidden sm:block">
+                  Rejestr postępowań przetargowych, analiza cen jednostkowych i tworzenie projektów z wygranych ofert.
+                </p>
+              </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={isExportingCsv || total === 0}
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold transition-colors whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{isExportingCsv ? 'Eksportowanie...' : 'Eksport CSV'}</span>
-          </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isExportingCsv || total === 0}
+                  onClick={handleExportCsv}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{isExportingCsv ? 'Eksportowanie...' : 'Eksport CSV'}</span>
+                </button>
 
-          {(() => {
-            const canCreateTender = canEditTender(currentUser);
-            return (
-              <button
-                type="button"
-                disabled={!canCreateTender}
-                title={
-                  !canCreateTender
-                    ? 'Brak uprawnienia: tenders.edit. Poproś administratora.'
-                    : undefined
-                }
-                onClick={() => {
-                  if (!canCreateTender) return;
-                  setFormState({ isOpen: true, editingTender: null });
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-700 dark:bg-sky-700 hover:bg-sky-800 dark:hover:bg-sky-600 disabled:bg-slate-300 dark:disabled:bg-slate-800 text-white disabled:text-slate-600 dark:disabled:text-slate-400 disabled:cursor-not-allowed text-xs font-semibold transition-colors whitespace-nowrap"
+                {(() => {
+                  const canCreateTender = canEditTender(currentUser);
+                  return (
+                    <button
+                      type="button"
+                      disabled={!canCreateTender}
+                      title={
+                        !canCreateTender
+                          ? 'Brak uprawnienia: tenders.edit. Poproś administratora.'
+                          : undefined
+                      }
+                      onClick={() => {
+                        if (!canCreateTender) return;
+                        setFormState({ isOpen: true, editingTender: null });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-700 dark:bg-sky-700 hover:bg-sky-800 dark:hover:bg-sky-600 disabled:bg-slate-300 dark:disabled:bg-slate-800 text-white disabled:text-slate-600 dark:disabled:text-slate-400 disabled:cursor-not-allowed text-xs font-semibold transition-colors whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Dodaj przetarg</span>
+                    </button>
+                  );
+                })()}
+              </div>
+            </div>
+
+            {/* Baner z bezpośrednim linkiem do nowo utworzonego projektu */}
+            {createdProjectBanner && (
+              <div
+                role="status"
+                className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3"
               >
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Dodaj przetarg</span>
-              </button>
-            );
-          })()}
-        </div>
-      </div>
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                  <span>
+                    Utworzono projekt{' '}
+                    <strong className="font-mono">{createdProjectBanner.key}</strong> —{' '}
+                    <ProjectNameLabel project={createdProjectBanner} />.
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenProject(createdProjectBanner.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Otwórz projekt {createdProjectBanner.key}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCreatedProjectBanner(null)}
+                    className="px-2 py-1 rounded text-emerald-900 dark:text-emerald-200 hover:bg-emerald-200/60 dark:hover:bg-emerald-900/50 font-medium"
+                  >
+                    Ukryj
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        }
+        filters={
+          <div className="space-y-3">
+            {/* Karty podsumowania nad tabelą */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 px-4 py-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                  Liczba przetargów
+                </div>
+                <div className="mt-0.5 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                  {summary.totalCount}
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+                  Z określonym zakresem ilościowym: <span className="font-mono">{summary.withScopeCount}</span>
+                </div>
+              </div>
 
-      {/* Baner z bezpośrednim linkiem do nowo utworzonego projektu */}
-      {createdProjectBanner && (
-        <div
-          role="status"
-          className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100 px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3"
-        >
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-            <span>
-              Utworzono projekt{' '}
-              <strong className="font-mono">{createdProjectBanner.key}</strong> —{' '}
-              <ProjectNameLabel project={createdProjectBanner} />.
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onOpenProject(createdProjectBanner.id)}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold transition-colors"
-            >
-              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Otwórz projekt {createdProjectBanner.key}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setCreatedProjectBanner(null)}
-              className="px-2 py-1 rounded text-emerald-900 dark:text-emerald-200 hover:bg-emerald-200/60 dark:hover:bg-emerald-900/50 font-medium"
-            >
-              Ukryj
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Karty podsumowania nad tabelą */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 px-4 py-3.5">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
-            Liczba przetargów
-          </div>
-          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-            {summary.totalCount}
-          </div>
-          <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
-            Z określonym zakresem ilościowym: <span className="font-mono">{summary.withScopeCount}</span>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 px-4 py-3.5">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
-            Mediana ceny za jednostkę (zwycięzca)
-          </div>
-          {summary.winnerPricePerUnit ? (
-            <>
-              <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                {formatTenderPricePerUnit(
-                  summary.winnerPricePerUnit.median,
-                  summary.winnerPricePerUnit.unit
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 px-4 py-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                  Mediana ceny za jednostkę (zwycięzca)
+                </div>
+                {summary.winnerPricePerUnit ? (
+                  <>
+                    <div className="mt-0.5 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                      {formatTenderPricePerUnit(
+                        summary.winnerPricePerUnit.median,
+                        summary.winnerPricePerUnit.unit
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+                      Zakres: {formatTenderPln(summary.winnerPricePerUnit.min)} –{' '}
+                      {formatTenderPln(summary.winnerPricePerUnit.max)} (n={summary.winnerPricePerUnit.count})
+                    </div>
+                  </>
+                ) : unitSummaryEntries.length > 0 ? (
+                  <div className="mt-1 space-y-0.5 text-xs">
+                    {unitSummaryEntries.slice(0, 3).map((stat) => (
+                      <div key={stat.unit} className="flex items-center justify-between gap-2 font-mono tabular-nums">
+                        <span className="text-slate-600 dark:text-slate-400">
+                          Jedn. {stat.unit} (n={stat.count}):
+                        </span>
+                        <strong className="text-slate-900 dark:text-white">
+                          {formatTenderPricePerUnit(stat.median, stat.unit)}
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="mt-1 text-sm font-semibold text-slate-600 dark:text-slate-400">
+                    Brak danych jednostkowych
+                  </div>
                 )}
               </div>
-              <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400 font-mono tabular-nums">
-                Zakres: {formatTenderPln(summary.winnerPricePerUnit.min)} –{' '}
-                {formatTenderPln(summary.winnerPricePerUnit.max)} (n={summary.winnerPricePerUnit.count})
-              </div>
-            </>
-          ) : unitSummaryEntries.length > 0 ? (
-            <div className="mt-1.5 space-y-0.5 text-xs">
-              {unitSummaryEntries.slice(0, 3).map((stat) => (
-                <div key={stat.unit} className="flex items-center justify-between gap-2 font-mono tabular-nums">
-                  <span className="text-slate-600 dark:text-slate-400">
-                    Jedn. {stat.unit} (n={stat.count}):
-                  </span>
-                  <strong className="text-slate-900 dark:text-white">
-                    {formatTenderPricePerUnit(stat.median, stat.unit)}
-                  </strong>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 px-4 py-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                  Wygrane przez nas
                 </div>
-              ))}
+                <div className="mt-0.5 text-xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {formatTenderPercent(summary.wonPercent)}
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+                  Wygrane postępowania: <span className="font-mono font-semibold">{summary.wonCount}</span> z{' '}
+                  <span className="font-mono">{summary.totalCount}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Pasek filtrów */}
+            <section
+              aria-label="Filtry przetargów"
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 p-3.5 space-y-2.5 text-xs"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+                <div className="lg:col-span-2">
+                  <label htmlFor={`${uid}-q`} className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Szukaj (nazwa, nr ref., oferent)
+                  </label>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                    <input
+                      id={`${uid}-q`}
+                      type="search"
+                      value={filters.q}
+                      onChange={(e) => handleFilterChange('q', e.target.value)}
+                      placeholder="Wpisz frazę..."
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 pl-8 pr-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <ClientCombobox
+                    id={`${uid}-authority`}
+                    label="Zamawiający"
+                    clients={clients}
+                    value={filters.clientId}
+                    kindFilter="public"
+                    activeOnly={false}
+                    allowClear
+                    allLabel="Wszystkie instytucje"
+                    placeholder="Wszystkie instytucje..."
+                    compact
+                    onChange={(cid) => handleFilterChange('clientId', cid)}
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor={`${uid}-status`} className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Status
+                  </label>
+                  <select
+                    id={`${uid}-status`}
+                    value={filters.status}
+                    onChange={(e) => handleFilterChange('status', e.target.value as TenderFilterState['status'])}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  >
+                    <option value="">Wszystkie statusy</option>
+                    <option value="announced">{TENDER_STATUS_LABELS.announced}</option>
+                    <option value="resolved">{TENDER_STATUS_LABELS.resolved}</option>
+                    <option value="cancelled">{TENDER_STATUS_LABELS.cancelled}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor={`${uid}-from`} className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Rozstrzygnięcie od
+                  </label>
+                  <input
+                    id={`${uid}-from`}
+                    type="date"
+                    value={filters.from}
+                    onChange={(e) => handleFilterChange('from', e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-2.5 py-1.5 font-mono focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor={`${uid}-to`} className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Rozstrzygnięcie do
+                  </label>
+                  <input
+                    id={`${uid}-to`}
+                    type="date"
+                    value={filters.to}
+                    onChange={(e) => handleFilterChange('to', e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-2.5 py-1.5 font-mono focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-end justify-between gap-3 pt-1 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex flex-wrap items-center gap-4">
+                  <div className="flex items-center gap-2">
+                    <label htmlFor={`${uid}-minPrice`} className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                      Cena zwycięzcy od (zł):
+                    </label>
+                    <input
+                      id={`${uid}-minPrice`}
+                      type="text"
+                      inputMode="decimal"
+                      value={filters.minPrice}
+                      onChange={(e) => handleFilterChange('minPrice', e.target.value)}
+                      placeholder="min"
+                      className="w-28 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-2.5 py-1 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label htmlFor={`${uid}-maxPrice`} className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                      do (zł):
+                    </label>
+                    <input
+                      id={`${uid}-maxPrice`}
+                      type="text"
+                      inputMode="decimal"
+                      value={filters.maxPrice}
+                      onChange={(e) => handleFilterChange('maxPrice', e.target.value)}
+                      placeholder="max"
+                      className="w-28 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-2.5 py-1 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                  </div>
+
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={filters.ourOnly}
+                      onChange={(e) => handleFilterChange('ourOnly', e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500"
+                    />
+                    <span className="font-medium text-slate-800 dark:text-slate-200">
+                      Tylko z naszą ofertą
+                    </span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={filters.won}
+                      onChange={(e) => handleFilterChange('won', e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span className="font-medium text-slate-800 dark:text-slate-200">
+                      Wygrane przez nas
+                    </span>
+                  </label>
+                </div>
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={handleResetFilters}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 font-semibold transition-colors"
+                  >
+                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                    <span>Wyczyść filtry</span>
+                  </button>
+                )}
+              </div>
+            </section>
+          </div>
+        }
+        footer={
+          !loadError && items.length > 0 ? (
+            <div className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-3">
+                <span>
+                  Strona <strong className="font-mono text-slate-900 dark:text-white">{page}</strong> z{' '}
+                  <strong className="font-mono text-slate-900 dark:text-white">{totalPages}</strong> (łącznie{' '}
+                  <strong className="font-mono text-slate-900 dark:text-white">{total}</strong>)
+                </span>
+                <label className="inline-flex items-center gap-1.5">
+                  <span>Na stronie:</span>
+                  <select
+                    value={pageSize}
+                    onChange={(e) => {
+                      setPageSize(Number(e.target.value));
+                      setPage(1);
+                    }}
+                    className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-2 py-1 font-mono"
+                  >
+                    <option value={10}>10</option>
+                    <option value={25}>25</option>
+                    <option value={50}>50</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1 || isLoading}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 font-semibold transition-colors"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Poprzednia</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages || isLoading}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 font-semibold transition-colors"
+                >
+                  <span>Następna</span>
+                  <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          ) : undefined
+        }
+      >
+        {/* Tabela wyników */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+          {loadError ? (
+            <div className="p-6 text-center space-y-3 text-xs">
+              <div className="inline-flex items-center gap-2 text-rose-800 dark:text-rose-300 font-semibold">
+                <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+                <span>{loadError}</span>
+              </div>
+              <div>
+                <button
+                  type="button"
+                  onClick={loadTenders}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-sky-700 text-white font-semibold"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Spróbuj ponownie</span>
+                </button>
+              </div>
+            </div>
+          ) : isLoading && items.length === 0 ? (
+            <div role="status" className="p-8 text-center text-xs text-slate-600 dark:text-slate-400 flex items-center justify-center gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin text-sky-700 dark:text-sky-400" aria-hidden="true" />
+              <span>Wczytywanie przetargów...</span>
+            </div>
+          ) : items.length === 0 ? (
+            <div className="p-8 text-center space-y-3 text-xs">
+              <p className="text-slate-700 dark:text-slate-300 font-medium">
+                {hasActiveFilters
+                  ? 'Brak przetargów spełniających wybrane kryteria filtrowania.'
+                  : 'Nie zarejestrowano jeszcze żadnych przetargów.'}
+              </p>
+              <div className="flex justify-center gap-2">
+                {hasActiveFilters ? (
+                  <button
+                    type="button"
+                    onClick={handleResetFilters}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold"
+                  >
+                    Wyczyść filtry
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setFormState({ isOpen: true, editingTender: null })}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-semibold"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Dodaj pierwszy przetarg</span>
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
-            <div className="mt-1 text-sm font-semibold text-slate-600 dark:text-slate-400">
-              Brak danych jednostkowych
-            </div>
-          )}
-        </div>
-
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 px-4 py-3.5">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
-            Wygrane przez nas
-          </div>
-          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-            {formatTenderPercent(summary.wonPercent)}
-          </div>
-          <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
-            Wygrane postępowania: <span className="font-mono font-semibold">{summary.wonCount}</span> z{' '}
-            <span className="font-mono">{summary.totalCount}</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Karta: Nadchodzące terminy składania ofert (do 30 dni, maks. 5) */}
-      {upcoming30d.length > 0 && (
-        <section
-          aria-label="Nadchodzące terminy przetargów"
-          data-testid="tenders-upcoming-card"
-          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 p-4 space-y-2.5"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
-              <span>Nadchodzące terminy</span>
-            </h2>
-            <span className="text-[11px] text-slate-600 dark:text-slate-400">
-              Najbliższe 30 dni (ogłoszone postępowania)
-            </span>
-          </div>
-
-          <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
-            {upcoming30d.map((item) => {
-              const dl = evaluateProjectDeadline(item.submissionDeadline, projectDeadline, {
-                timezone: appTimezone,
-                userBlinkEnabled,
-                reducedMotion,
-              });
-              const rowClass = dl.shouldBlink
-                ? 'deadline-critical-blink bg-rose-50/70 dark:bg-rose-950/30 border-l-4 border-l-rose-600'
-                : dl.showStaticCritical
-                  ? 'bg-rose-50/70 dark:bg-rose-950/30 border-l-4 border-l-rose-600'
-                  : dl.isRed
-                    ? 'bg-rose-50/35 dark:bg-rose-950/15'
-                    : 'bg-white dark:bg-slate-900';
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleOpenTenderDetail(item.id)}
-                  className={`w-full text-left px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors text-xs ${rowClass}`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-sky-800 dark:text-sky-300 truncate">
-                      {item.name}
-                    </div>
-                    <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
-                      {item.contractingAuthority}
-                      {item.referenceNumber ? ` · ${item.referenceNumber}` : ''}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 font-mono tabular-nums whitespace-nowrap">
-                    {dl.isRed && (
-                      <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
-                    )}
-                    <span
-                      className={
-                        dl.isRed
-                          ? 'font-bold text-rose-700 dark:text-rose-300'
-                          : 'font-semibold text-slate-800 dark:text-slate-200'
-                      }
-                    >
-                      {item.submissionDeadline}
-                    </span>
-                    {dl.text && (
-                      <span
-                        className={
-                          dl.isRed
-                            ? 'text-[11px] font-semibold text-rose-700 dark:text-rose-300'
-                            : 'text-[11px] text-slate-600 dark:text-slate-400'
-                        }
-                      >
-                        ({dl.text})
-                      </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Mediana składowych naszej oferty */}
-      {summary.componentMedians && summary.componentMedians.length > 0 && (
-        <section
-          aria-label="Mediana składowych naszej oferty"
-          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 p-4 space-y-2"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
-              Mediana składowych naszej oferty
-            </h2>
-            <span className="text-[11px] text-slate-600 dark:text-slate-400">
-              Statystyki wg nazwy pozycji
-            </span>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
-            {summary.componentMedians.slice(0, 9).map((compStat) => (
-              <div
-                key={compStat.name}
-                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 px-3 py-2 space-y-0.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-900 dark:text-white truncate">
-                    {compStat.name}
-                  </span>
-                  <span className="text-[10px] font-mono text-slate-600 dark:text-slate-400 shrink-0">
-                    n={compStat.count}
-                  </span>
-                </div>
-                <div className="font-mono tabular-nums font-bold text-sky-800 dark:text-sky-300">
-                  {formatTenderPln(compStat.medianAmount)}
-                </div>
-                {compStat.primaryUnitStats && (
-                  <div className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                    Na jedn.: {formatTenderPricePerUnit(compStat.primaryUnitStats.median, compStat.primaryUnitStats.unit)} (n={compStat.primaryUnitStats.count})
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Pasek filtrów */}
-      <section
-        aria-label="Filtry przetargów"
-        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 p-4 space-y-3 text-xs"
-      >
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-          <div className="lg:col-span-2">
-            <label htmlFor={`${uid}-q`} className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Szukaj (nazwa, nr ref., oferent)
-            </label>
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
-              <input
-                id={`${uid}-q`}
-                type="search"
-                value={filters.q}
-                onChange={(e) => handleFilterChange('q', e.target.value)}
-                placeholder="Wpisz frazę..."
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 pl-8 pr-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-sky-500"
-              />
-            </div>
-          </div>
-
-          <div>
-            <ClientCombobox
-              id={`${uid}-authority`}
-              label="Zamawiający"
-              clients={clients}
-              value={filters.clientId}
-              kindFilter="public"
-              activeOnly={false}
-              allowClear
-              allLabel="Wszystkie instytucje"
-              placeholder="Wszystkie instytucje..."
-              compact
-              onChange={(cid) => handleFilterChange('clientId', cid)}
-            />
-          </div>
-
-          <div>
-            <label htmlFor={`${uid}-status`} className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Status
-            </label>
-            <select
-              id={`${uid}-status`}
-              value={filters.status}
-              onChange={(e) => handleFilterChange('status', e.target.value as TenderFilterState['status'])}
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-sky-500"
-            >
-              <option value="">Wszystkie statusy</option>
-              <option value="announced">{TENDER_STATUS_LABELS.announced}</option>
-              <option value="resolved">{TENDER_STATUS_LABELS.resolved}</option>
-              <option value="cancelled">{TENDER_STATUS_LABELS.cancelled}</option>
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor={`${uid}-from`} className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Rozstrzygnięcie od
-            </label>
-            <input
-              id={`${uid}-from`}
-              type="date"
-              value={filters.from}
-              onChange={(e) => handleFilterChange('from', e.target.value)}
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-2.5 py-1.5 font-mono focus:outline-none focus:ring-2 focus:ring-sky-500"
-            />
-          </div>
-
-          <div>
-            <label htmlFor={`${uid}-to`} className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Rozstrzygnięcie do
-            </label>
-            <input
-              id={`${uid}-to`}
-              type="date"
-              value={filters.to}
-              onChange={(e) => handleFilterChange('to', e.target.value)}
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-2.5 py-1.5 font-mono focus:outline-none focus:ring-2 focus:ring-sky-500"
-            />
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-end justify-between gap-3 pt-1 border-t border-slate-100 dark:border-slate-800">
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="flex items-center gap-2">
-              <label htmlFor={`${uid}-minPrice`} className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                Cena zwycięzcy od (zł):
-              </label>
-              <input
-                id={`${uid}-minPrice`}
-                type="text"
-                inputMode="decimal"
-                value={filters.minPrice}
-                onChange={(e) => handleFilterChange('minPrice', e.target.value)}
-                placeholder="min"
-                className="w-28 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-2.5 py-1 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-sky-500"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label htmlFor={`${uid}-maxPrice`} className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                do (zł):
-              </label>
-              <input
-                id={`${uid}-maxPrice`}
-                type="text"
-                inputMode="decimal"
-                value={filters.maxPrice}
-                onChange={(e) => handleFilterChange('maxPrice', e.target.value)}
-                placeholder="max"
-                className="w-28 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-2.5 py-1 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-sky-500"
-              />
-            </div>
-
-            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={filters.ourOnly}
-                onChange={(e) => handleFilterChange('ourOnly', e.target.checked)}
-                className="rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500"
-              />
-              <span className="font-medium text-slate-800 dark:text-slate-200">
-                Tylko z naszą ofertą
-              </span>
-            </label>
-
-            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={filters.won}
-                onChange={(e) => handleFilterChange('won', e.target.checked)}
-                className="rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-500"
-              />
-              <span className="font-medium text-slate-800 dark:text-slate-200">
-                Wygrane przez nas
-              </span>
-            </label>
-          </div>
-
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={handleResetFilters}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 font-semibold transition-colors"
-            >
-              <RotateCcw className="w-3 h-3" aria-hidden="true" />
-              <span>Wyczyść filtry</span>
-            </button>
-          )}
-        </div>
-      </section>
-
-      {/* Tabela wyników */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 overflow-hidden">
-        {loadError ? (
-          <div className="p-6 text-center space-y-3 text-xs">
-            <div className="inline-flex items-center gap-2 text-rose-800 dark:text-rose-300 font-semibold">
-              <AlertTriangle className="w-4 h-4" aria-hidden="true" />
-              <span>{loadError}</span>
-            </div>
-            <div>
-              <button
-                type="button"
-                onClick={loadTenders}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-sky-700 text-white font-semibold"
-              >
-                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Spróbuj ponownie</span>
-              </button>
-            </div>
-          </div>
-        ) : isLoading && items.length === 0 ? (
-          <div role="status" className="p-8 text-center text-xs text-slate-600 dark:text-slate-400 flex items-center justify-center gap-2">
-            <RefreshCw className="w-4 h-4 animate-spin text-sky-700 dark:text-sky-400" aria-hidden="true" />
-            <span>Wczytywanie przetargów...</span>
-          </div>
-        ) : items.length === 0 ? (
-          <div className="p-8 text-center space-y-3 text-xs">
-            <p className="text-slate-700 dark:text-slate-300 font-medium">
-              {hasActiveFilters
-                ? 'Brak przetargów spełniających wybrane kryteria filtrowania.'
-                : 'Nie zarejestrowano jeszcze żadnych przetargów.'}
-            </p>
-            <div className="flex justify-center gap-2">
-              {hasActiveFilters ? (
-                <button
-                  type="button"
-                  onClick={handleResetFilters}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold"
-                >
-                  Wyczyść filtry
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setFormState({ isOpen: true, editingTender: null })}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-semibold"
-                >
-                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Dodaj pierwszy przetarg</span>
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
-          <>
-            <ScrollRegion label="Tabela listy przetargów" className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <caption className="sr-only">
-                  Lista przetargów (znaleziono {total} pozycji)
-                </caption>
-                <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] border-b border-slate-200 dark:border-slate-700">
+            <table className="w-full text-left border-collapse text-xs">
+              <caption className="sr-only">
+                Lista przetargów (znaleziono {total} pozycji)
+              </caption>
+              <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] border-b border-slate-200 dark:border-slate-700">
                   <tr>
                     <th scope="col" aria-sort={getAriaSort('name')} className="px-3 py-2.5 font-semibold">
                       <button
@@ -1147,59 +1095,132 @@ export const TendersView: React.FC<TendersViewProps> = ({
                       </tr>
                     );
                   })}
-                </tbody>
-              </table>
-            </ScrollRegion>
+              </tbody>
+            </table>
+          )}
+        </div>
 
-            {/* Paginacja */}
-            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-slate-700 dark:text-slate-300 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-3">
-                <span>
-                  Strona <strong className="font-mono text-slate-900 dark:text-white">{page}</strong> z{' '}
-                  <strong className="font-mono text-slate-900 dark:text-white">{totalPages}</strong> (łącznie{' '}
-                  <strong className="font-mono text-slate-900 dark:text-white">{total}</strong>)
-                </span>
-                <label className="inline-flex items-center gap-1.5">
-                  <span>Na stronie:</span>
-                  <select
-                    value={pageSize}
-                    onChange={(e) => {
-                      setPageSize(Number(e.target.value));
-                      setPage(1);
-                    }}
-                    className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-2 py-1 font-mono"
-                  >
-                    <option value={10}>10</option>
-                    <option value={25}>25</option>
-                    <option value={50}>50</option>
-                  </select>
-                </label>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={page <= 1 || isLoading}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 font-semibold transition-colors"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Poprzednia</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={page >= totalPages || isLoading}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 font-semibold transition-colors"
-                >
-                  <span>Następna</span>
-                  <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-              </div>
+        {/* Karta: Nadchodzące terminy składania ofert (do 30 dni, maks. 5) */}
+        {upcoming30d.length > 0 && (
+          <section
+            aria-label="Nadchodzące terminy przetargów"
+            data-testid="tenders-upcoming-card"
+            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 p-4 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+                <span>Nadchodzące terminy</span>
+              </h2>
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                Najbliższe 30 dni (ogłoszone postępowania)
+              </span>
             </div>
-          </>
+
+            <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
+              {upcoming30d.map((item) => {
+                const dl = evaluateProjectDeadline(item.submissionDeadline, projectDeadline, {
+                  timezone: appTimezone,
+                  userBlinkEnabled,
+                  reducedMotion,
+                });
+                const rowClass = dl.shouldBlink
+                  ? 'deadline-critical-blink bg-rose-50/70 dark:bg-rose-950/30 border-l-4 border-l-rose-600'
+                  : dl.showStaticCritical
+                    ? 'bg-rose-50/70 dark:bg-rose-950/30 border-l-4 border-l-rose-600'
+                    : dl.isRed
+                      ? 'bg-rose-50/35 dark:bg-rose-950/15'
+                      : 'bg-white dark:bg-slate-900';
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleOpenTenderDetail(item.id)}
+                    className={`w-full text-left px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors text-xs ${rowClass}`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-sky-800 dark:text-sky-300 truncate">
+                        {item.name}
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
+                        {item.contractingAuthority}
+                        {item.referenceNumber ? ` · ${item.referenceNumber}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 font-mono tabular-nums whitespace-nowrap">
+                      {dl.isRed && (
+                        <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
+                      )}
+                      <span
+                        className={
+                          dl.isRed
+                            ? 'font-bold text-rose-700 dark:text-rose-300'
+                            : 'font-semibold text-slate-800 dark:text-slate-200'
+                        }
+                      >
+                        {item.submissionDeadline}
+                      </span>
+                      {dl.text && (
+                        <span
+                          className={
+                            dl.isRed
+                              ? 'text-[11px] font-semibold text-rose-700 dark:text-rose-300'
+                              : 'text-[11px] text-slate-600 dark:text-slate-400'
+                          }
+                        >
+                          ({dl.text})
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
         )}
-      </div>
+
+        {/* Mediana składowych naszej oferty */}
+        {summary.componentMedians && summary.componentMedians.length > 0 && (
+          <section
+            aria-label="Mediana składowych naszej oferty"
+            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 p-4 space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Mediana składowych naszej oferty
+              </h2>
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                Statystyki wg nazwy pozycji
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+              {summary.componentMedians.slice(0, 9).map((compStat) => (
+                <div
+                  key={compStat.name}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 px-3 py-2 space-y-0.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900 dark:text-white truncate">
+                      {compStat.name}
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-600 dark:text-slate-400 shrink-0">
+                      n={compStat.count}
+                    </span>
+                  </div>
+                  <div className="font-mono tabular-nums font-bold text-sky-800 dark:text-sky-300">
+                    {formatTenderPln(compStat.medianAmount)}
+                  </div>
+                  {compStat.primaryUnitStats && (
+                    <div className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                      Na jedn.: {formatTenderPricePerUnit(compStat.primaryUnitStats.median, compStat.primaryUnitStats.unit)} (n={compStat.primaryUnitStats.count})
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+      </ViewShell>
 
       {isDetailLoading && (
         <div role="status" className="sr-only">
@@ -1246,6 +1267,6 @@ export const TendersView: React.FC<TendersViewProps> = ({
           onProjectCreated={handleProjectCreatedFromModal}
         />
       </Suspense>
-    </div>
+    </>
   );
 };

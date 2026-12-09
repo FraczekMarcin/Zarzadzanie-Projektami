@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ScrollRegion } from '../ScrollRegion';
 import {
   Building2,
   Check,
@@ -689,10 +688,10 @@ export const PermissionsTab: React.FC<PermissionsTabProps> = ({
             Zaznacz uprawnienia domyślnie przysługujące poszczególnym rolom. Rola <strong>Administrator</strong> zawsze posiada komplet uprawnień i jest zablokowana przed edycją.
           </div>
 
-          <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-            <ScrollRegion label="Tabela macierzy uprawnień ról" className="overflow-x-auto">
+          <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-clip">
+            <div>
               <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
+                <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
                   <tr>
                     <th scope="col" className="py-2.5 px-3 font-bold min-w-[230px]">
                       Uprawnienie
@@ -764,7 +763,7 @@ export const PermissionsTab: React.FC<PermissionsTabProps> = ({
                   ))}
                 </tbody>
               </table>
-            </ScrollRegion>
+            </div>
           </div>
 
           <FormError
@@ -919,10 +918,10 @@ export const PermissionsTab: React.FC<PermissionsTabProps> = ({
             </span>
           </div>
 
-          <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-            <ScrollRegion label="Tabela użytkowników i ich uprawnień" className="overflow-x-auto">
+          <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-clip">
+            <div>
               <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
+                <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
                   <tr>
                     <th scope="col" className="py-2.5 px-3 font-bold">Użytkownik</th>
                     <th scope="col" className="py-2.5 px-3 font-bold">Rola</th>
@@ -1012,7 +1011,7 @@ export const PermissionsTab: React.FC<PermissionsTabProps> = ({
                   })}
                 </tbody>
               </table>
-            </ScrollRegion>
+            </div>
           </div>
         </div>
       )}

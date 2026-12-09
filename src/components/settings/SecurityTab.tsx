@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { Shield, Filter, RefreshCw, AlertCircle } from 'lucide-react';
 import type { User } from '../../types';
 import type { SecurityEvent, SecurityEventType } from '../../utils/securityLog';
-import { ScrollRegion } from '../ScrollRegion';
 
 const SECURITY_EVENT_LABELS: Record<SecurityEventType, string> = {
   login_success: 'Udane logowanie',
@@ -162,10 +161,9 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ isOpen, users, current
         </div>
       )}
 
-      <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <ScrollRegion label="Tabela dziennika zdarzeń bezpieczeństwa" className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+      <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-clip">
+        <table className="w-full text-left text-xs">
+          <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
               <tr>
                 <th scope="col" className="py-2.5 px-3 font-semibold whitespace-nowrap">Data</th>
                 <th scope="col" className="py-2.5 px-3 font-semibold">Typ zdarzenia</th>
@@ -264,7 +262,6 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ isOpen, users, current
               )}
             </tbody>
           </table>
-        </ScrollRegion>
       </div>
     </div>
   );

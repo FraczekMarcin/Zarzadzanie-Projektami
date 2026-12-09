@@ -903,7 +903,7 @@ export const ContractorsSettingsTab: React.FC<ContractorsSettingsTabProps> = ({
                       className="max-h-40 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-900"
                     >
                       <table className="w-full text-left text-[11px]">
-                        <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                        <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
                           <tr>
                             <th className="py-1 px-2">#</th>
                             <th className="py-1 px-2">Nazwa</th>

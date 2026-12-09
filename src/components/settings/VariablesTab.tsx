@@ -1452,9 +1452,9 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
           </p>
         </div>
 
-        <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+        <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-clip">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+            <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
               <tr>
                 <th scope="col" className="py-2 px-3 font-semibold">Podgląd / Nazwa</th>
                 <th scope="col" className="py-2 px-3 font-semibold text-center">Domyślny</th>
@@ -1725,9 +1725,9 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
           </p>
         </div>
 
-        <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+        <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-clip">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+            <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
               <tr>
                 <th scope="col" className="py-2 px-3 font-semibold">Podgląd / Nazwa</th>
                 <th scope="col" className="py-2 px-3 font-semibold text-center">Domyślny</th>
@@ -1963,9 +1963,9 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
           </p>
         </div>
 
-        <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+        <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-clip">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+            <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
               <tr>
                 <th scope="col" className="py-2 px-3 font-semibold">Rodzaj / ID</th>
                 <th scope="col" className="py-2 px-3 font-semibold text-center">Podrodzaje</th>
@@ -2438,9 +2438,9 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
           )}
         </div>
 
-        <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+        <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-clip">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+            <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
               <tr>
                 <th scope="col" className="py-2 px-3 font-semibold w-24">Stawka %</th>
                 <th scope="col" className="py-2 px-3 font-semibold">Nazwa / Opis stawki</th>
@@ -2671,9 +2671,9 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
           )}
         </div>
 
-        <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+        <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-clip">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+            <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
               <tr>
                 <th scope="col" className="py-2 px-3 font-semibold w-28">Identyfikator</th>
                 <th scope="col" className="py-2 px-3 font-semibold">Nazwa typu zadania</th>

@@ -16,7 +16,6 @@ import { PasswordRequirementsChecklist } from '../PasswordRequirementsChecklist'
 import { TrustedDevicesSection } from '../TrustedDevicesSection';
 import { useSettingsTabDirty } from './SettingsDirtyContext';
 import { FormError } from '../FormError';
-import { ScrollRegion } from '../ScrollRegion';
 import {
   FormSubmitResult,
   normalizeSubmitError,
@@ -608,7 +607,7 @@ export const UsersTab: React.FC<UsersTabProps> = ({
       )}
 
       {/* Active Sessions Section */}
-      <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+      <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-clip">
         <div className="px-4 py-3 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="flex items-center gap-2">
@@ -664,9 +663,9 @@ export const UsersTab: React.FC<UsersTabProps> = ({
           </div>
         )}
 
-        <ScrollRegion label="Tabela aktywnych sesji użytkownika" className="overflow-x-auto">
+        <div>
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-100/70 dark:bg-slate-800/50 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+            <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
               <tr>
                 <th scope="col" className="py-2.5 px-3 font-semibold">Urządzenie / Przeglądarka</th>
                 <th scope="col" className="py-2.5 px-3 font-semibold">Adres IP</th>
@@ -731,7 +730,7 @@ export const UsersTab: React.FC<UsersTabProps> = ({
               )}
             </tbody>
           </table>
-        </ScrollRegion>
+        </div>
       </div>
 
       {/* Trusted Devices Section for Current User */}

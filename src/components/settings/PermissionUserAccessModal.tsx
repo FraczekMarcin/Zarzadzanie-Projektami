@@ -326,7 +326,7 @@ export const PermissionUserAccessModal: React.FC<PermissionUserAccessModalProps>
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-5 space-y-5">
+        <form onSubmit={handleSave} className="flex-1 overflow-auto p-5 space-y-5">
           <FormError
             id={`${baseId}-error`}
             error={submitState.submitError}
@@ -456,7 +456,7 @@ export const PermissionUserAccessModal: React.FC<PermissionUserAccessModalProps>
           </div>
 
           {/* Indywidualne nadania i odmowy */}
-          <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+          <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-clip">
             <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h4 className="font-bold text-slate-900 dark:text-white text-xs">
@@ -476,9 +476,9 @@ export const PermissionUserAccessModal: React.FC<PermissionUserAccessModalProps>
               </div>
             </div>
 
-            <ScrollRegion label="Tabela efektywnych uprawnień użytkownika" className="overflow-x-auto">
+            <div>
               <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-slate-100/70 dark:bg-slate-800/40 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
                   <tr>
                     <th scope="col" className="py-2 px-3 font-semibold">Uprawnienie</th>
                     <th scope="col" className="py-2 px-3 font-semibold text-center w-24">Nadanie</th>
@@ -598,7 +598,7 @@ export const PermissionUserAccessModal: React.FC<PermissionUserAccessModalProps>
                   ))}
                 </tbody>
               </table>
-            </ScrollRegion>
+            </div>
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">

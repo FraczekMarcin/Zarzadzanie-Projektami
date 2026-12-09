@@ -138,7 +138,7 @@ const ViewLoadingFallback: React.FC = () => (
   <div
     role="status"
     aria-live="polite"
-    className="min-h-[60vh] w-full flex items-center justify-center rounded-xl border border-slate-200/70 dark:border-slate-800/70 bg-white/60 dark:bg-slate-900/60"
+    className="flex-1 min-h-0 w-full flex items-center justify-center rounded-xl border border-slate-200/70 dark:border-slate-800/70 bg-white/60 dark:bg-slate-900/60"
   >
     <div className="flex items-center gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-300">
       <RefreshCw className="w-4 h-4 animate-spin text-sky-700 dark:text-sky-400" aria-hidden="true" />
@@ -1080,7 +1080,10 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col text-slate-900">
+    <div
+      data-workspace-shell="true"
+      className="fixed inset-0 overflow-hidden bg-slate-50 dark:bg-slate-950 flex flex-col text-slate-900 dark:text-slate-100"
+    >
       {/* Dynamic Toast Notification for Auto-Unlock, Hierarchy Completion & Errors */}
       {notificationToast && (
         <div
@@ -1147,9 +1150,9 @@ export default function App() {
       )}
 
       {/* 1. TOP BAR CONTRACT */}
-      <header className="flex items-center justify-between gap-6 px-4 sm:px-6 py-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30 shadow-xs">
+      <header className="shrink-0 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-3 sm:px-4 2xl:px-6 py-2 sm:py-2.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 relative z-30 shadow-xs">
         {/* Zone 1: Brand title wordmark */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
           <div className="w-8 h-8 rounded-lg bg-sky-700 dark:bg-sky-700 text-white flex items-center justify-center font-bold text-sm shadow-xs" aria-hidden="true">
             ZP
           </div>
@@ -1164,7 +1167,7 @@ export default function App() {
         </div>
 
         {/* Zone 2: Navigation Links */}
-        <nav aria-label="Główna nawigacja" className="hidden lg:flex items-center gap-5 text-xs font-semibold text-slate-600 dark:text-slate-400">
+        <nav aria-label="Główna nawigacja" className="hidden lg:flex order-3 w-full 2xl:order-none 2xl:w-auto flex-wrap items-center gap-x-4 gap-y-1 2xl:gap-x-5 text-xs font-semibold text-slate-600 dark:text-slate-400">
           <button
             type="button"
             onClick={() => setActiveView('gantt')}
@@ -1550,7 +1553,7 @@ export default function App() {
       </header>
 
       {/* 2. SUB-HEADER WORKSPACE TOOLBAR */}
-      <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs transition-colors">
+      <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 sm:gap-3 text-xs transition-colors">
         {/* Left: Project selector & Duration in days */}
         <div className="flex items-center gap-3">
           <label htmlFor="workspace-project-select" className="font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider text-[11px]">Projekt:</label>
@@ -1667,7 +1670,7 @@ export default function App() {
           )}
 
           {/* Mobile view switch buttons */}
-          <div role="group" aria-label="Widoki aplikacji" className="flex lg:hidden items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded border border-slate-200 dark:border-slate-700">
+          <div role="group" aria-label="Widoki aplikacji" className="flex flex-wrap lg:hidden items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded border border-slate-200 dark:border-slate-700">
             <button
               type="button"
               aria-pressed={activeView === 'gantt'}
@@ -1819,12 +1822,12 @@ export default function App() {
       </div>
 
       {/* 3. MAIN WORKSPACE VIEWPORT (ciemny motyw obejmuje cały obszar roboczy) */}
-      <main id="main-content" tabIndex={-1} className="flex-1 py-3 px-2 sm:px-3 lg:px-4 w-full max-w-none bg-slate-50/50 dark:bg-slate-950 transition-colors focus:outline-none">
+      <main id="main-content" tabIndex={-1} className="flex-1 min-h-0 flex flex-col overflow-hidden py-2.5 sm:py-3 px-2 sm:px-3 lg:px-4 w-full max-w-none bg-slate-50/50 dark:bg-slate-950 transition-colors focus:outline-none">
         {currentUser?.role === 'admin' && smtpConfigured === false && !isSmtpBannerDismissed && (
           <div
             role="region"
             aria-label="Podpowiedź konfiguracji poczty SMTP"
-            className="mb-3 px-4 py-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-100 text-xs flex flex-wrap items-center justify-between gap-3 shadow-2xs"
+            className="shrink-0 mb-3 px-4 py-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-100 text-xs flex flex-wrap items-center justify-between gap-3 shadow-2xs"
           >
             <div className="flex items-center gap-2 min-w-0">
               <AlertCircle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />

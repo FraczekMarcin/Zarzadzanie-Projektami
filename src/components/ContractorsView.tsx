@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ScrollRegion } from './ScrollRegion';
+import { ViewShell } from './ViewShell';
 import type {
   Company,
   Contractor,
@@ -1472,224 +1473,317 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
   );
   const feedShowsAmounts = filteredFeedOrders.some((o) => o.hasFinanceView);
 
+  const activeContractorsFiltersCount =
+    subTab === 'list'
+      ? (searchQuery.trim() ? 1 : 0) +
+        (categoryFilter !== 'all' ? 1 : 0) +
+        (activeFilter !== 'active' ? 1 : 0) +
+        (overdueOnlyFilter ? 1 : 0)
+      : (feedCategoryFilter !== 'all' ? 1 : 0) +
+        (feedContractorFilter !== 'all' ? 1 : 0) +
+        (feedStatusFilter !== 'open' ? 1 : 0);
+
   return (
-    <div className="space-y-4">
-      {/* Header + Subview Switcher */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs">
-        <div className="flex items-start gap-3">
-          <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 shrink-0">
-            <Briefcase className="w-5 h-5" aria-hidden="true" />
-          </div>
-          <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Kontrahenci i podwykonawcy
-            </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-              Baza wykonawców oraz bieżące zlecenia z kosztów projektów i automatyczne przypomnienia.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div
-            role="tablist"
-            aria-label="Widok modułu kontrahentów"
-            className="inline-flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'list'}
-              onClick={() => setSubTab('list')}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-                subTab === 'list'
-                  ? 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              Lista kontrahentów
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'deadlines'}
-              onClick={() => setSubTab('deadlines')}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-                subTab === 'deadlines'
-                  ? 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              Wg terminów
-            </button>
-          </div>
-
-          {onOpenSettingsTab && (currentUser?.role === 'admin' || canEdit) && (
-            <button
-              type="button"
-              onClick={onOpenSettingsTab}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold"
-              title="Kategorie usług, import CSV i scalanie duplikatów"
-            >
-              <SettingsIcon className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Kategorie i narzędzia</span>
-            </button>
-          )}
-
-          {canEdit && (
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold shadow-xs"
-            >
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              <span>Nowy kontrahent</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex items-center justify-between shadow-xs">
-          <div>
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
-              Otwarte zamówienia
-            </div>
-            <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-              {globalSummary.openOrdersCount}
-            </div>
-          </div>
-          <div className="p-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400">
-            <Briefcase className="w-5 h-5" aria-hidden="true" />
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => {
-            if (subTab === 'list') {
-              setOverdueOnlyFilter((prev) => !prev);
-            } else {
-              setFeedStatusFilter((prev) => (prev === 'overdue' ? 'open' : 'overdue'));
-            }
-          }}
-          className={`text-left rounded-xl border p-4 flex items-center justify-between shadow-xs transition-colors ${
-            (subTab === 'list' && overdueOnlyFilter) || (subTab === 'deadlines' && feedStatusFilter === 'overdue')
-              ? 'border-rose-400 dark:border-rose-700 bg-rose-50/70 dark:bg-rose-950/40'
-              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-rose-300 dark:hover:border-rose-800'
-          }`}
-        >
-          <div>
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-rose-700 dark:text-rose-400">
-              Po terminie
-            </div>
-            <div className="text-2xl font-bold text-rose-700 dark:text-rose-300 mt-1 tabular-nums">
-              {globalSummary.overdueOrdersCount}
-            </div>
-          </div>
-          <div className="p-2.5 rounded-xl bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-400">
-            <AlertTriangle className="w-5 h-5" aria-hidden="true" />
-          </div>
-        </button>
-
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex items-center justify-between shadow-xs">
-          <div>
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
-              W tym tygodniu
-            </div>
-            <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-              {globalSummary.dueThisWeekOrdersCount}
-            </div>
-          </div>
-          <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400">
-            <Clock className="w-5 h-5" aria-hidden="true" />
-          </div>
-        </div>
-      </div>
-
-      {/* SUBTAB 1: LISTA KONTRAHENTÓW */}
-      {subTab === 'list' && (
-        <div className="space-y-3">
-          {/* Filters Bar */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-3 flex flex-wrap items-center gap-2.5 shadow-xs text-xs">
-            <div className="relative flex-1 min-w-[200px]">
-              <Search
-                className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                aria-label="Szukaj kontrahenta"
-                placeholder="Szukaj po nazwie, NIP, osobie kontaktowej lub kategorii..."
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white pl-8 pr-3 py-1.5"
-              />
+    <>
+      <ViewShell
+        label={
+          subTab === 'list'
+            ? 'Tabela listy kontrahentów'
+            : 'Tabela zamówień kontrahentów według terminów'
+        }
+        activeFiltersCount={activeContractorsFiltersCount}
+        contentClassName="space-y-3 pb-2"
+        header={
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 shrink-0">
+                <Briefcase className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Kontrahenci i podwykonawcy
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 hidden sm:block">
+                  Baza wykonawców oraz bieżące zlecenia z kosztów projektów i automatyczne przypomnienia.
+                </p>
+              </div>
             </div>
 
-            <select
-              aria-label="Filtruj po kategorii usług"
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white px-2.5 py-1.5"
-            >
-              <option value="all">Wszystkie kategorie</option>
-              {contractorCategories.map((cat) => (
-                <option key={cat.id} value={cat.id}>
-                  {cat.label}
-                </option>
-              ))}
-            </select>
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="tablist"
+                aria-label="Widok modułu kontrahentów"
+                className="inline-flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={subTab === 'list'}
+                  onClick={() => setSubTab('list')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                    subTab === 'list'
+                      ? 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Lista kontrahentów
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={subTab === 'deadlines'}
+                  onClick={() => setSubTab('deadlines')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                    subTab === 'deadlines'
+                      ? 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Wg terminów
+                </button>
+              </div>
 
-            <select
-              aria-label="Filtruj po statusie aktywności"
-              value={activeFilter}
-              onChange={(e) => setActiveFilter(e.target.value as 'all' | 'active' | 'inactive')}
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white px-2.5 py-1.5"
-            >
-              <option value="active">Tylko aktywni</option>
-              <option value="all">Wszyscy</option>
-              <option value="inactive">Tylko nieaktywni</option>
-            </select>
+              {onOpenSettingsTab && (currentUser?.role === 'admin' || canEdit) && (
+                <button
+                  type="button"
+                  onClick={onOpenSettingsTab}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold"
+                  title="Kategorie usług, import CSV i scalanie duplikatów"
+                >
+                  <SettingsIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Kategorie i narzędzia</span>
+                </button>
+              )}
 
-            <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-800 dark:text-slate-200 cursor-pointer font-medium">
-              <input
-                type="checkbox"
-                checked={overdueOnlyFilter}
-                onChange={(e) => setOverdueOnlyFilter(e.target.checked)}
-              />
-              <span>Tylko z zamówieniami po terminie</span>
-            </label>
-
-            <button
-              type="button"
-              onClick={() => void fetchContractors()}
-              aria-label="Odśwież listę kontrahentów"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${isLoadingList ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-              <span>Odśwież</span>
-            </button>
-          </div>
-
-          {listError && (
-            <div
-              role="alert"
-              className="p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 text-xs font-medium"
-            >
-              {listError}
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold shadow-xs"
+                >
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  <span>Nowy kontrahent</span>
+                </button>
+              )}
             </div>
-          )}
+          </div>
+        }
+        filters={
+          <div className="space-y-3">
+            {/* Summary Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 flex items-center justify-between shadow-xs">
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                    Otwarte zamówienia
+                  </div>
+                  <div className="text-xl font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                    {globalSummary.openOrdersCount}
+                  </div>
+                </div>
+                <div className="p-2 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400">
+                  <Briefcase className="w-5 h-5" aria-hidden="true" />
+                </div>
+              </div>
 
-          {/* Contractors Table */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
-            <ScrollRegion label="Tabela listy kontrahentów" className="overflow-x-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  if (subTab === 'list') {
+                    setOverdueOnlyFilter((prev) => !prev);
+                  } else {
+                    setFeedStatusFilter((prev) => (prev === 'overdue' ? 'open' : 'overdue'));
+                  }
+                }}
+                className={`text-left rounded-xl border p-3.5 flex items-center justify-between shadow-xs transition-colors ${
+                  (subTab === 'list' && overdueOnlyFilter) || (subTab === 'deadlines' && feedStatusFilter === 'overdue')
+                    ? 'border-rose-400 dark:border-rose-700 bg-rose-50/70 dark:bg-rose-950/40'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-rose-300 dark:hover:border-rose-800'
+                }`}
+              >
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-rose-700 dark:text-rose-400">
+                    Po terminie
+                  </div>
+                  <div className="text-xl font-bold text-rose-700 dark:text-rose-300 mt-0.5 tabular-nums">
+                    {globalSummary.overdueOrdersCount}
+                  </div>
+                </div>
+                <div className="p-2 rounded-xl bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-400">
+                  <AlertTriangle className="w-5 h-5" aria-hidden="true" />
+                </div>
+              </button>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 flex items-center justify-between shadow-xs">
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
+                    W tym tygodniu
+                  </div>
+                  <div className="text-xl font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                    {globalSummary.dueThisWeekOrdersCount}
+                  </div>
+                </div>
+                <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400">
+                  <Clock className="w-5 h-5" aria-hidden="true" />
+                </div>
+              </div>
+            </div>
+
+            {subTab === 'list' ? (
+              <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-3 flex flex-wrap items-center gap-2.5 shadow-xs text-xs">
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search
+                    className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    aria-label="Szukaj kontrahenta"
+                    placeholder="Szukaj po nazwie, NIP, osobie kontaktowej lub kategorii..."
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white pl-8 pr-3 py-1.5"
+                  />
+                </div>
+
+                <select
+                  aria-label="Filtruj po kategorii usług"
+                  value={categoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white px-2.5 py-1.5"
+                >
+                  <option value="all">Wszystkie kategorie</option>
+                  {contractorCategories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.label}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Filtruj po statusie aktywności"
+                  value={activeFilter}
+                  onChange={(e) => setActiveFilter(e.target.value as 'all' | 'active' | 'inactive')}
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white px-2.5 py-1.5"
+                >
+                  <option value="active">Tylko aktywni</option>
+                  <option value="all">Wszyscy</option>
+                  <option value="inactive">Tylko nieaktywni</option>
+                </select>
+
+                <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-800 dark:text-slate-200 cursor-pointer font-medium">
+                  <input
+                    type="checkbox"
+                    checked={overdueOnlyFilter}
+                    onChange={(e) => setOverdueOnlyFilter(e.target.checked)}
+                  />
+                  <span>Tylko z zamówieniami po terminie</span>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => void fetchContractors()}
+                  aria-label="Odśwież listę kontrahentów"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isLoadingList ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>Odśwież</span>
+                </button>
+              </div>
+            ) : (
+              <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-3 flex flex-wrap items-center justify-between gap-2.5 shadow-xs text-xs">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <select
+                    aria-label="Filtruj zamówienia po kategorii usług"
+                    value={feedCategoryFilter}
+                    onChange={(e) => setFeedCategoryFilter(e.target.value)}
+                    className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white px-2.5 py-1.5"
+                  >
+                    <option value="all">Wszystkie kategorie usług</option>
+                    {contractorCategories.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    aria-label="Filtruj zamówienia po kontrahencie"
+                    value={feedContractorFilter}
+                    onChange={(e) => setFeedContractorFilter(e.target.value)}
+                    className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white px-2.5 py-1.5"
+                  >
+                    <option value="all">Wszyscy kontrahenci</option>
+                    {contractors
+                      .slice()
+                      .sort((a, b) => a.name.localeCompare(b.name, 'pl', { sensitivity: 'base' }))
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                  </select>
+
+                  <select
+                    aria-label="Filtruj po stanie terminu"
+                    value={feedStatusFilter}
+                    onChange={(e) =>
+                      setFeedStatusFilter(e.target.value as 'open' | 'all' | 'overdue')
+                    }
+                    className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white px-2.5 py-1.5"
+                  >
+                    <option value="open">Tylko otwarte</option>
+                    <option value="overdue">Tylko po terminie</option>
+                    <option value="all">Wszystkie (także dostarczone i odebrane)</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void fetchOrdersFeed()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${isLoadingFeed ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>Odśwież</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportFeedCsv}
+                    disabled={filteredFeedOrders.length === 0}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 font-semibold disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Eksport CSV</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        }
+      >
+        {/* SUBTAB 1: LISTA KONTRAHENTÓW */}
+        {subTab === 'list' && (
+          <>
+            {listError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 text-xs font-medium"
+              >
+                {listError}
+              </div>
+            )}
+
+            {/* Contractors Table */}
+            <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
               <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300">
+                <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">
                   <tr>
                     <th className="py-2.5 px-3 font-semibold">
                       <button
@@ -1898,98 +1992,25 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                   )}
                 </tbody>
               </table>
-            </ScrollRegion>
-          </div>
-        </div>
-      )}
-
-      {/* SUBTAB 2: WG TERMINÓW */}
-      {subTab === 'deadlines' && (
-        <div className="space-y-3">
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-3 flex flex-wrap items-center justify-between gap-2.5 shadow-xs text-xs">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <select
-                aria-label="Filtruj zamówienia po kategorii usług"
-                value={feedCategoryFilter}
-                onChange={(e) => setFeedCategoryFilter(e.target.value)}
-                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white px-2.5 py-1.5"
-              >
-                <option value="all">Wszystkie kategorie usług</option>
-                {contractorCategories.map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.label}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                aria-label="Filtruj zamówienia po kontrahencie"
-                value={feedContractorFilter}
-                onChange={(e) => setFeedContractorFilter(e.target.value)}
-                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white px-2.5 py-1.5"
-              >
-                <option value="all">Wszyscy kontrahenci</option>
-                {contractors
-                  .slice()
-                  .sort((a, b) => a.name.localeCompare(b.name, 'pl', { sensitivity: 'base' }))
-                  .map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-              </select>
-
-              <select
-                aria-label="Filtruj po stanie terminu"
-                value={feedStatusFilter}
-                onChange={(e) =>
-                  setFeedStatusFilter(e.target.value as 'open' | 'all' | 'overdue')
-                }
-                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white px-2.5 py-1.5"
-              >
-                <option value="open">Tylko otwarte</option>
-                <option value="overdue">Tylko po terminie</option>
-                <option value="all">Wszystkie (także dostarczone i odebrane)</option>
-              </select>
             </div>
+          </>
+        )}
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void fetchOrdersFeed()}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
+        {/* SUBTAB 2: WG TERMINÓW */}
+        {subTab === 'deadlines' && (
+          <>
+            {feedError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 text-xs font-medium"
               >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${isLoadingFeed ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                <span>Odśwież</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleExportFeedCsv}
-                disabled={filteredFeedOrders.length === 0}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 font-semibold disabled:opacity-50"
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Eksport CSV</span>
-              </button>
-            </div>
-          </div>
+                {feedError}
+              </div>
+            )}
 
-          {feedError && (
-            <div
-              role="alert"
-              className="p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 text-xs font-medium"
-            >
-              {feedError}
-            </div>
-          )}
-
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
-            <ScrollRegion label="Tabela zamówień kontrahentów według terminów" className="overflow-x-auto">
+            <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
               <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300">
+                <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">
                   <tr>
                     <th className="py-2.5 px-3 font-semibold">Termin wykonania</th>
                     <th className="py-2.5 px-3 font-semibold">Kontrahent</th>
@@ -2276,12 +2297,12 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                       );
                     })
                   )}
-                </tbody>
-              </table>
-            </ScrollRegion>
-          </div>
-        </div>
-      )}
+                  </tbody>
+                </table>
+              </div>
+          </>
+        )}
+      </ViewShell>
 
       {/* CONTRACTOR DETAIL DRAWER (Modal Group A: mode='dismiss') */}
       {selectedContractorId && (
@@ -3343,7 +3364,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 };
 

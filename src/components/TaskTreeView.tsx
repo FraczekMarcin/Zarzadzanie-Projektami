@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect, useId } from 'react';
 import { ScrollRegion } from './ScrollRegion';
+import { ViewShell } from './ViewShell';
 import { Task, Project, User, Priority, TaskStatus, Company } from '../types';
 import {
   ChevronRight,
@@ -814,256 +815,267 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
     );
   };
 
+  const activeFiltersCount =
+    (searchQuery.trim() ? 1 : 0) + (statusFilter !== 'all' ? 1 : 0);
+
   return (
-    <div className="space-y-4">
-      {/* Live region dla czytników ekranu */}
-      <div className="sr-only" aria-live="polite" aria-atomic="true">
-        {liveAnnouncement}
-      </div>
-
-      {/* Top Banner: Project Selector & Hierarchy Info */}
-      <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-400">
-              <GitMerge className="w-5 h-5" aria-hidden="true" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  Rozwijane Drzewo Zadań i Gałęzi
-                </h2>
-                <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 font-mono font-bold text-slate-700 dark:text-slate-300">
-                  {projectTasks.length} zadań
-                </span>
-              </div>
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Hierarchiczny podgląd etapów, podzadań i relacji podrzędności w wybranym projekcie.
-              </p>
-            </div>
-          </div>
-
-          {/* Project selector dropdown & Add Main Task Button */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5">
-              <label htmlFor="tree-project-select" className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                Projekt:
-              </label>
-              <select
-                id="tree-project-select"
-                value={currentProject?.id || ''}
-                onChange={(e) => onSelectProject(e.target.value)}
-                className="text-xs font-bold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 rounded px-3 py-1.5 text-slate-900 dark:text-white"
-              >
-                {projects.map((p) => {
-                  const comp = p.companyId ? companies.find((c) => c.id === p.companyId) : undefined;
-                  return (
-                    <option key={p.id} value={p.id}>
-                      [{p.key}]{comp ? ` (${comp.letter})` : ''} {getProjectDisplayName(p)}
-                    </option>
-                  );
-                })}
-              </select>
-              {currentProject?.companyId &&
-                (() => {
-                  const comp = companies.find((c) => c.id === currentProject.companyId);
-                  return comp ? (
-                    <span
-                      style={getCompanyBadgeColors(comp, isDark ? 'dark' : 'light')}
-                      title={`Firma prowadząca: ${comp.name}`}
-                      className="font-mono text-xs font-bold px-2 py-1 rounded border"
-                    >
-                      {comp.letter}
-                    </span>
-                  ) : null;
-                })()}
+    <>
+      <ViewShell
+        label="Drzewo zadań i gałęzi"
+        activeFiltersCount={activeFiltersCount}
+        contentClassName="p-3 sm:p-4 bg-slate-50/50 dark:bg-slate-950/40 rounded-xl border border-slate-200 dark:border-slate-800"
+        header={
+          <div className="space-y-2">
+            {/* Live region dla czytników ekranu */}
+            <div className="sr-only" aria-live="polite" aria-atomic="true">
+              {liveAnnouncement}
             </div>
 
-            {currentProject && (
-              <button
-                type="button"
-                onClick={() => onAddTask(currentProject.id)}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 dark:bg-sky-700 hover:bg-slate-800 dark:hover:bg-sky-600 text-white rounded text-xs font-semibold shadow-xs transition-colors"
-                title="Dodaj nowe główne zadanie (gałąź nadrzędną)"
-              >
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>+ Nowa gałąź zadania</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Selected Project Card Details */}
-        {currentProject && (
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2 text-xs bg-slate-50 dark:bg-slate-800/40 p-3 rounded-lg">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[10px] uppercase font-semibold text-slate-600 dark:text-slate-400">
-                Wybrany projekt:
-              </span>
-              <span className="font-mono font-bold text-sky-700 dark:text-sky-400">
-                [{currentProject.key}]
-              </span>
-              <span className="font-bold text-slate-900 dark:text-white">
-                <ProjectNameLabel project={currentProject} />
-              </span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <div>
-              <span className="text-[10px] uppercase font-semibold text-slate-600 dark:text-slate-400 block">
-                Zamawiający:
-              </span>
-              <span className="font-bold text-slate-800 dark:text-slate-200">
-                {currentProject.clientName || 'Brak wpisu'}
-              </span>
-            </div>
-
-            <div>
-              <span className="text-[10px] uppercase font-semibold text-slate-600 dark:text-slate-400 block">
-                Czas trwania:
-              </span>
-              {(() => {
-                const projDeadlineEval = evaluateProjectDeadline(currentProject.dueDate, projectDeadline, {
-                  isClosed: isProjectStatusClosed(currentProject.status, projectStatuses),
-                  isArchived: currentProject.isArchived,
-                  timezone: appTimezone,
-                });
-                return (
-                  <span className="font-mono text-slate-800 dark:text-slate-200 inline-flex flex-wrap items-center gap-1">
-                    <span>{currentProject.startDate} do</span>
-                    <span
-                      className={
-                        projDeadlineEval.isRed
-                          ? 'text-rose-700 dark:text-rose-400 font-bold inline-flex items-center gap-0.5'
-                          : ''
-                      }
-                    >
-                      {projDeadlineEval.isRed && (
-                        <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      )}
-                      <span>{currentProject.dueDate}</span>
-                    </span>
-                    {projDeadlineEval.showCounter && projDeadlineEval.text && (
-                      <span
-                        data-testid="project-deadline-counter"
-                        className={`font-sans text-[11px] ${
-                          projDeadlineEval.isRed
-                            ? 'text-rose-700 dark:text-rose-400 font-semibold'
-                            : 'text-slate-600 dark:text-slate-400'
-                        }`}
-                      >
-                        ({projDeadlineEval.text})
+            {/* Top Banner: Project Selector & Add Main Task */}
+            <div className="bg-white dark:bg-slate-900 p-3 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-2xs">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 rounded-lg bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-400 shrink-0">
+                    <GitMerge className="w-5 h-5" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                        Rozwijane Drzewo Zadań i Gałęzi
+                      </h2>
+                      <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 font-mono font-bold text-slate-700 dark:text-slate-300">
+                        {projectTasks.length} zadań
                       </span>
-                    )}
-                    <span>({currentProject.durationDays || 30} dni)</span>
-                  </span>
-                );
-              })()}
-            </div>
-
-            <div>
-              <span className="text-[10px] uppercase font-semibold text-slate-600 dark:text-slate-400 block">
-                Postęp projektu:
-              </span>
-              <span className="font-bold text-emerald-700 dark:text-emerald-400 font-mono">
-                {currentProject.progress}% ukończono
-              </span>
-            </div>
-
-            <div>
-              <span className="text-[10px] uppercase font-semibold text-slate-600 dark:text-slate-400 block">
-                Lokalizacja na dysku:
-              </span>
-              {currentProject.diskPath ? (
-                <div className="flex items-center gap-1">
-                  <span
-                    className="font-mono text-[11px] text-amber-700 dark:text-amber-300 truncate"
-                    title={currentProject.diskPath}
-                  >
-                    {currentProject.diskPath}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleCopyDiskPath}
-                    className="p-1 hover:bg-amber-100 dark:hover:bg-amber-900/60 rounded text-amber-700 dark:text-amber-300 shrink-0"
-                    title="Kopiuj ścieżkę"
-                    aria-label="Kopiuj ścieżkę projektu na dysku"
-                  >
-                    {copiedDiskPath ? (
-                      <Check className="w-3 h-3 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
-                    ) : (
-                      <Copy className="w-3 h-3" aria-hidden="true" />
-                    )}
-                  </button>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      Hierarchiczny podgląd etapów, podzadań i relacji podrzędności w wybranym projekcie.
+                    </p>
+                  </div>
                 </div>
-              ) : (
-                <span className="text-slate-600 dark:text-slate-400 italic">Nie zdefiniowano</span>
-              )}
+
+                {/* Project selector dropdown & Add Main Task Button */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <label htmlFor="tree-project-select" className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                      Projekt:
+                    </label>
+                    <select
+                      id="tree-project-select"
+                      value={currentProject?.id || ''}
+                      onChange={(e) => onSelectProject(e.target.value)}
+                      className="text-xs font-bold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 rounded px-3 py-1.5 text-slate-900 dark:text-white max-w-[230px] sm:max-w-xs"
+                    >
+                      {projects.map((p) => {
+                        const comp = p.companyId ? companies.find((c) => c.id === p.companyId) : undefined;
+                        return (
+                          <option key={p.id} value={p.id}>
+                            [{p.key}]{comp ? ` (${comp.letter})` : ''} {getProjectDisplayName(p)}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    {currentProject?.companyId &&
+                      (() => {
+                        const comp = companies.find((c) => c.id === currentProject.companyId);
+                        return comp ? (
+                          <span
+                            style={getCompanyBadgeColors(comp, isDark ? 'dark' : 'light')}
+                            title={`Firma prowadząca: ${comp.name}`}
+                            className="font-mono text-xs font-bold px-2 py-1 rounded border"
+                          >
+                            {comp.letter}
+                          </span>
+                        ) : null;
+                      })()}
+                  </div>
+
+                  {currentProject && (
+                    <button
+                      type="button"
+                      onClick={() => onAddTask(currentProject.id)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 dark:bg-sky-700 hover:bg-slate-800 dark:hover:bg-sky-600 text-white rounded text-xs font-semibold shadow-xs transition-colors"
+                      title="Dodaj nowe główne zadanie (gałąź nadrzędną)"
+                    >
+                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>+ Nowa gałąź zadania</span>
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
+          </div>
+        }
+        filters={
+          <div className="space-y-2">
+            {currentProject && (
+              <div className="border border-slate-200 dark:border-slate-800 space-y-2 text-xs bg-white dark:bg-slate-900 p-3 rounded-lg">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] uppercase font-semibold text-slate-600 dark:text-slate-400">
+                    Wybrany projekt:
+                  </span>
+                  <span className="font-mono font-bold text-sky-700 dark:text-sky-400">
+                    [{currentProject.key}]
+                  </span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    <ProjectNameLabel project={currentProject} />
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div>
+                    <span className="text-[10px] uppercase font-semibold text-slate-600 dark:text-slate-400 block">
+                      Zamawiający:
+                    </span>
+                    <span className="font-bold text-slate-800 dark:text-slate-200">
+                      {currentProject.clientName || 'Brak wpisu'}
+                    </span>
+                  </div>
+
+                  <div>
+                    <span className="text-[10px] uppercase font-semibold text-slate-600 dark:text-slate-400 block">
+                      Czas trwania:
+                    </span>
+                    {(() => {
+                      const projDeadlineEval = evaluateProjectDeadline(currentProject.dueDate, projectDeadline, {
+                        isClosed: isProjectStatusClosed(currentProject.status, projectStatuses),
+                        isArchived: currentProject.isArchived,
+                        timezone: appTimezone,
+                      });
+                      return (
+                        <span className="font-mono text-slate-800 dark:text-slate-200 inline-flex flex-wrap items-center gap-1">
+                          <span>{currentProject.startDate} do</span>
+                          <span
+                            className={
+                              projDeadlineEval.isRed
+                                ? 'text-rose-700 dark:text-rose-400 font-bold inline-flex items-center gap-0.5'
+                                : ''
+                            }
+                          >
+                            {projDeadlineEval.isRed && (
+                              <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            )}
+                            <span>{currentProject.dueDate}</span>
+                          </span>
+                          {projDeadlineEval.showCounter && projDeadlineEval.text && (
+                            <span
+                              data-testid="project-deadline-counter"
+                              className={`font-sans text-[11px] ${
+                                projDeadlineEval.isRed
+                                  ? 'text-rose-700 dark:text-rose-400 font-semibold'
+                                  : 'text-slate-600 dark:text-slate-400'
+                              }`}
+                            >
+                              ({projDeadlineEval.text})
+                            </span>
+                          )}
+                          <span>({currentProject.durationDays || 30} dni)</span>
+                        </span>
+                      );
+                    })()}
+                  </div>
+
+                  <div>
+                    <span className="text-[10px] uppercase font-semibold text-slate-600 dark:text-slate-400 block">
+                      Postęp projektu:
+                    </span>
+                    <span className="font-bold text-emerald-700 dark:text-emerald-400 font-mono">
+                      {currentProject.progress}% ukończono
+                    </span>
+                  </div>
+
+                  <div>
+                    <span className="text-[10px] uppercase font-semibold text-slate-600 dark:text-slate-400 block">
+                      Lokalizacja na dysku:
+                    </span>
+                    {currentProject.diskPath ? (
+                      <div className="flex items-center gap-1">
+                        <span
+                          className="font-mono text-[11px] text-amber-700 dark:text-amber-300 truncate"
+                          title={currentProject.diskPath}
+                        >
+                          {currentProject.diskPath}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleCopyDiskPath}
+                          className="p-1 hover:bg-amber-100 dark:hover:bg-amber-900/60 rounded text-amber-700 dark:text-amber-300 shrink-0"
+                          title="Kopiuj ścieżkę"
+                          aria-label="Kopiuj ścieżkę projektu na dysku"
+                        >
+                          {copiedDiskPath ? (
+                            <Check className="w-3 h-3 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+                          ) : (
+                            <Copy className="w-3 h-3" aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-slate-600 dark:text-slate-400 italic">Nie zdefiniowano</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Filter and Expand/Collapse Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white dark:bg-slate-900 p-2.5 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs shadow-2xs">
+              <div className="flex flex-wrap items-center gap-2.5">
+                {/* Search Input */}
+                <div className="relative">
+                  <Search
+                    className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Szukaj po tytule lub kodzie..."
+                    aria-label="Szukaj zadania po tytule lub kodzie"
+                    className="pl-8 pr-3 py-1.5 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 rounded text-xs text-slate-900 dark:text-white w-48 sm:w-64"
+                  />
+                </div>
+
+                {/* Status Filter */}
+                <div className="flex items-center gap-1">
+                  <label htmlFor="tree-status-filter" className="text-slate-600 dark:text-slate-400">
+                    Status:
+                  </label>
+                  <select
+                    id="tree-status-filter"
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    className="border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
+                  >
+                    <option value="all">Wszystkie statusy</option>
+                    <option value="to_do">Do zrobienia</option>
+                    <option value="in_progress">W toku</option>
+                    <option value="blocked">Zablokowane</option>
+                    <option value="done">Ukończone</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Tree Expand / Collapse Buttons */}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExpandAll}
+                  className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold"
+                >
+                  Rozwiń wszystkie gałęzie
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCollapseAll}
+                  className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold"
+                >
+                  Zwiń drzewko
+                </button>
+              </div>
             </div>
           </div>
-        )}
-      </div>
-
-      {/* Filter and Expand/Collapse Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs shadow-2xs">
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Search Input */}
-          <div className="relative">
-            <Search
-              className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Szukaj po tytule lub kodzie..."
-              aria-label="Szukaj zadania po tytule lub kodzie"
-              className="pl-8 pr-3 py-1.5 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 rounded text-xs text-slate-900 dark:text-white w-48 sm:w-64"
-            />
-          </div>
-
-          {/* Status Filter */}
-          <div className="flex items-center gap-1">
-            <label htmlFor="tree-status-filter" className="text-slate-600 dark:text-slate-400">
-              Status:
-            </label>
-            <select
-              id="tree-status-filter"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
-            >
-              <option value="all">Wszystkie statusy</option>
-              <option value="to_do">Do zrobienia</option>
-              <option value="in_progress">W toku</option>
-              <option value="blocked">Zablokowane</option>
-              <option value="done">Ukończone</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Tree Expand / Collapse Buttons */}
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExpandAll}
-            className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold"
-          >
-            Rozwiń wszystkie gałęzie
-          </button>
-          <button
-            type="button"
-            onClick={handleCollapseAll}
-            className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold"
-          >
-            Zwiń drzewko
-          </button>
-        </div>
-      </div>
-
-      {/* Main Hierarchical Tree Container */}
-      <div className="p-4 bg-slate-50/50 dark:bg-slate-950/40 rounded-xl border border-slate-200 dark:border-slate-800 min-h-[350px]">
+        }
+      >
         {treeNodes.length === 0 ? (
           <div className="text-center py-12 text-slate-600 dark:text-slate-400 space-y-2">
             <GitBranch className="w-8 h-8 mx-auto text-slate-400 dark:text-slate-600" aria-hidden="true" />
@@ -1142,7 +1154,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
             {treeNodes.map((node) => renderTreeNode(node))}
           </div>
         )}
-      </div>
+      </ViewShell>
 
       {/* Okno wyboru celu przeniesienia (klawiatura / czytnik ekranu / Alt+M) */}
       {moveModalTask && (
@@ -1274,6 +1286,6 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 };

@@ -671,7 +671,7 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
           {/* Right Main Content Panel */}
           <ScrollRegion
             label="Panel aktywnej zakładki ustawień"
-            className="flex-1 p-6 overflow-y-auto space-y-6 text-xs bg-white dark:bg-slate-900"
+            className="flex-1 p-6 overflow-auto space-y-6 text-xs bg-white dark:bg-slate-900"
           >
             <Suspense fallback={<SettingsTabLoader />}>
               {activeTab === 'theme' && (

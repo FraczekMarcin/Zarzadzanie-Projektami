@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { ScrollRegion } from './ScrollRegion';
+import { ViewShell } from './ViewShell';
 import {
   Trash2,
   RotateCcw,
@@ -192,77 +192,86 @@ export const TrashView: React.FC<TrashViewProps> = ({
   const isAdmin = currentUser?.role === 'admin';
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 p-5 rounded-lg border border-slate-200 dark:border-slate-800 shadow-xs">
-        <div>
-          <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <Trash2 className="w-5 h-5 text-slate-700 dark:text-slate-300" aria-hidden="true" />
-            <span>Kosz usuniętych zadań i projektów</span>
-            <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono font-bold">
-              {items.length}
-            </span>
-          </h2>
-          <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-            Usunięte elementy pozostają w koszu przez <strong>{retentionDays} dni</strong> od momentu usunięcia i mogą zostać przywrócone wraz z komentarzami oraz zachowanymi zależnościami.
-          </p>
-        </div>
+    <>
+      <ViewShell
+        label="Tabela elementów w koszu"
+        contentClassName={
+          items.length === 0
+            ? ''
+            : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xs'
+        }
+        header={
+          <div className="space-y-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3 sm:p-4 rounded-lg border border-slate-200 dark:border-slate-800 shadow-xs">
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Trash2 className="w-5 h-5 text-slate-700 dark:text-slate-300" aria-hidden="true" />
+                  <span>Kosz usuniętych zadań i projektów</span>
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono font-bold">
+                    {items.length}
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                  Usunięte elementy pozostają w koszu przez <strong>{retentionDays} dni</strong> od momentu usunięcia i mogą zostać przywrócone wraz z komentarzami oraz zachowanymi zależnościami.
+                </p>
+              </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={loadTrash}
-            disabled={isLoading || isEmptying}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>Odśwież</span>
-          </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={loadTrash}
+                  disabled={isLoading || isEmptying}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>Odśwież</span>
+                </button>
 
-          {isAdmin && items.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setIsEmptyModalOpen(true)}
-              disabled={isEmptying}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-600 disabled:opacity-60 rounded transition-colors shadow-xs"
-            >
-              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Opróżnij kosz</span>
-            </button>
-          )}
-        </div>
-      </div>
+                {isAdmin && items.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setIsEmptyModalOpen(true)}
+                    disabled={isEmptying}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-600 disabled:opacity-60 rounded transition-colors shadow-xs"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Opróżnij kosz</span>
+                  </button>
+                )}
+              </div>
+            </div>
 
-      {error && (
-        <div
-          role="alert"
-          className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2"
-        >
-          <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {items.length === 0 ? (
-        <div className="p-12 bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-800 rounded-xl text-center space-y-2.5">
-          <Trash2 className="w-9 h-9 text-slate-400 dark:text-slate-500 mx-auto" aria-hidden="true" />
-          <h3 className="font-bold text-slate-800 dark:text-slate-200 text-sm">
-            {isLoading ? 'Ładowanie kosza...' : 'Kosz jest pusty'}
-          </h3>
-          <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-            {currentUser?.role === 'viewer' &&
-            !can(currentUser, 'trash.manage') &&
-            !canUserUseCompanyPermission(currentUser, 'trash.manage')
-              ? 'Brak uprawnienia: trash.manage. Poproś administratora.'
-              : `Brak usuniętych zadań ani projektów możliwych do przywrócenia. Usunięte elementy są przechowywane przez ${retentionDays} dni.`}
-          </p>
-        </div>
-      ) : (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xs overflow-hidden">
-          <ScrollRegion label="Tabela elementów w koszu" className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
-                <tr>
-                  <th scope="col" className="py-2.5 px-3 font-semibold">Typ</th>
+            {error && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{error}</span>
+              </div>
+            )}
+          </div>
+        }
+      >
+        {items.length === 0 ? (
+          <div className="p-12 bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-800 rounded-xl text-center space-y-2.5">
+            <Trash2 className="w-9 h-9 text-slate-400 dark:text-slate-500 mx-auto" aria-hidden="true" />
+            <h3 className="font-bold text-slate-800 dark:text-slate-200 text-sm">
+              {isLoading ? 'Ładowanie kosza...' : 'Kosz jest pusty'}
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
+              {currentUser?.role === 'viewer' &&
+              !can(currentUser, 'trash.manage') &&
+              !canUserUseCompanyPermission(currentUser, 'trash.manage')
+                ? 'Brak uprawnienia: trash.manage. Poproś administratora.'
+                : `Brak usuniętych zadań ani projektów możliwych do przywrócenia. Usunięte elementy są przechowywane przez ${retentionDays} dni.`}
+            </p>
+          </div>
+        ) : (
+          <table className="w-full text-left text-xs">
+            <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+              <tr>
+                <th scope="col" className="py-2.5 px-3 font-semibold">Typ</th>
                   <th scope="col" className="py-2.5 px-3 font-semibold">Tytuł i kod</th>
                   <th scope="col" className="py-2.5 px-3 font-semibold">Projekt</th>
                   <th scope="col" className="py-2.5 px-3 font-semibold">Usunął / Data</th>
@@ -375,9 +384,8 @@ export const TrashView: React.FC<TrashViewProps> = ({
                 })}
               </tbody>
             </table>
-          </ScrollRegion>
-        </div>
-      )}
+        )}
+      </ViewShell>
 
       {/* Modal potwierdzenia trwałego usunięcia pojedynczego elementu */}
       {purgeTarget && (
@@ -466,7 +474,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 };
 

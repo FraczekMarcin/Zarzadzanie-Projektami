@@ -794,7 +794,7 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
       </div>
 
       {/* Table */}
-      <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+      <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-clip bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
         {loadError ? (
           <div className="p-6 text-center space-y-2 text-xs">
             <p className="text-rose-700 dark:text-rose-300 font-semibold">{loadError}</p>
@@ -813,9 +813,9 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
             <span>Wczytywanie zamawiających...</span>
           </div>
         ) : (
-          <ScrollRegion label="Tabela zamawiających" className="overflow-x-auto">
+          <div>
             <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
+              <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
                 <tr>
                   <th scope="col" className="py-2.5 px-3 font-semibold">
                     <button type="button" onClick={() => handleSort('name')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white">
@@ -973,7 +973,7 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                 )}
               </tbody>
             </table>
-          </ScrollRegion>
+          </div>
         )}
       </div>
 
@@ -1456,7 +1456,7 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                       className="max-h-40 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
                     >
                       <table className="w-full text-left text-[11px]">
-                        <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                        <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
                           <tr>
                             <th className="py-1 px-2">#</th>
                             <th className="py-1 px-2">Nazwa</th>

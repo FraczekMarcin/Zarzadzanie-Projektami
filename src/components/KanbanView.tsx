@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { ScrollRegion } from './ScrollRegion';
+import { ViewShell } from './ViewShell';
 import { Task, Project, User, TaskStatus, Priority, Company } from '../types';
 import { generateGoogleCalendarUrl } from '../utils/calendar';
 import { useMenuDismiss } from '../hooks/useDismissOnOutsideClick';
@@ -213,78 +214,109 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
   };
 
   return (
-    <div className="space-y-4">
-      {/* Screen reader polite live region for task status moves */}
-      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
-        {liveAnnouncement}
-      </div>
-
-      {/* Inline assertive error banner when blocked task cannot be moved */}
-      {moveErrorBanner && (
-        <div
-          role="alert"
-          aria-live="assertive"
-          className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 text-xs font-medium"
-        >
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-700 dark:text-rose-400" aria-hidden="true" />
-            <span>{moveErrorBanner}</span>
+    <ViewShell
+      label={viewTab === 'completed' ? 'Lista ukończonych zadań' : 'Tablica Kanban'}
+      contentMode={viewTab === 'active' ? 'custom' : 'scroll'}
+      activeFiltersCount={viewTab === 'active' && showDoneColumnOnBoard ? 1 : 0}
+      contentClassName={
+        viewTab === 'completed'
+          ? 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 sm:p-6 space-y-4'
+          : ''
+      }
+      header={
+        <div className="space-y-2">
+          {/* Screen reader polite live region for task status moves */}
+          <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+            {liveAnnouncement}
           </div>
-          <button
-            type="button"
-            onClick={() => setMoveErrorBanner(null)}
-            className="text-rose-700 dark:text-rose-300 hover:underline font-semibold shrink-0"
-          >
-            Zamknij
-          </button>
+
+          {/* Inline assertive error banner when blocked task cannot be moved */}
+          {moveErrorBanner && (
+            <div
+              role="alert"
+              aria-live="assertive"
+              className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 text-xs font-medium"
+            >
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-700 dark:text-rose-400" aria-hidden="true" />
+                <span>{moveErrorBanner}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMoveErrorBanner(null)}
+                className="text-rose-700 dark:text-rose-300 hover:underline font-semibold shrink-0"
+              >
+                Zamknij
+              </button>
+            </div>
+          )}
+
+          {/* Top filter bar: Aktywne vs Wyróżnik Ukończone */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5 px-3 sm:px-4 flex flex-wrap items-center justify-between gap-2.5 shadow-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs" role="tablist" aria-label="Widok zadań Kanban">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewTab === 'active'}
+                onClick={() => setViewTab('active')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition-colors ${
+                  viewTab === 'active'
+                    ? 'bg-sky-700 text-white shadow-xs'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <span>Aktywne zadania</span>
+                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                  viewTab === 'active' ? 'bg-sky-800 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200'
+                }`}>
+                  {activeTasks.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewTab === 'completed'}
+                onClick={() => setViewTab('completed')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition-colors ${
+                  viewTab === 'completed'
+                    ? 'bg-emerald-700 text-white shadow-xs'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Wyróżnik: Ukończone</span>
+                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                  viewTab === 'completed' ? 'bg-emerald-700 text-white' : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                }`}>
+                  {completedTasks.length}
+                </span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={!canCreateTask}
+              title={
+                !canCreateTask
+                  ? 'Brak uprawnienia: tasks.edit. Poproś administratora.'
+                  : undefined
+              }
+              onClick={() => {
+                if (!canCreateTask) return;
+                onOpenNewTask();
+              }}
+              className="flex items-center gap-1.5 bg-slate-900 dark:bg-sky-700 hover:bg-slate-800 dark:hover:bg-sky-800 disabled:bg-slate-300 dark:disabled:bg-slate-800 text-white disabled:text-slate-600 dark:disabled:text-slate-400 disabled:cursor-not-allowed text-xs font-medium px-3 py-1.5 rounded transition-colors shadow-xs shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Nowe zadanie</span>
+            </button>
+          </div>
         </div>
-      )}
-
-      {/* Top filter bar: Aktywne vs Wyróżnik Ukończone */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5 px-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
-        <div className="flex items-center gap-2 text-xs" role="tablist" aria-label="Widok zadań Kanban">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewTab === 'active'}
-            onClick={() => setViewTab('active')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition-colors ${
-              viewTab === 'active'
-                ? 'bg-sky-700 text-white shadow-xs'
-                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <span>Aktywne zadania</span>
-            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-              viewTab === 'active' ? 'bg-sky-800 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200'
-            }`}>
-              {activeTasks.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewTab === 'completed'}
-            onClick={() => setViewTab('completed')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition-colors ${
-              viewTab === 'completed'
-                ? 'bg-emerald-700 text-white shadow-xs'
-                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Wyróżnik: Ukończone</span>
-            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-              viewTab === 'completed' ? 'bg-emerald-700 text-white' : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
-            }`}>
-              {completedTasks.length}
-            </span>
-          </button>
-        </div>
-
-        <div className="flex items-center gap-3 text-xs">
-          {viewTab === 'active' && (
+      }
+      filters={
+        viewTab === 'active' ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <label className="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300 select-none">
               <input
                 type="checkbox"
@@ -294,42 +326,33 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
               />
               <span>Pokaż kolumnę "Ukończone" na tablicy</span>
             </label>
-          )}
-
-          <button
-            type="button"
-            disabled={!canCreateTask}
-            title={
-              !canCreateTask
-                ? 'Brak uprawnienia: tasks.edit. Poproś administratora.'
-                : undefined
-            }
-            onClick={() => {
-              if (!canCreateTask) return;
-              onOpenNewTask();
-            }}
-            className="flex items-center gap-1.5 bg-slate-900 dark:bg-sky-700 hover:bg-slate-800 dark:hover:bg-sky-800 disabled:bg-slate-300 dark:disabled:bg-slate-800 text-white disabled:text-slate-600 dark:disabled:text-slate-400 disabled:cursor-not-allowed text-xs font-medium px-3 py-1.5 rounded transition-colors shadow-xs"
-          >
-            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Nowe zadanie</span>
-          </button>
-        </div>
-      </div>
-
+          </div>
+        ) : undefined
+      }
+    >
       {/* VIEW TAB 1: KANBAN BOARD FOR ACTIVE TASKS */}
       {viewTab === 'active' && (
-        <div className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-${activeColumns.length} gap-4 items-start`}>
-          {activeColumns.map((col) => {
-            const colTasks = projectTasks.filter((t) => t.status === col.id);
+        <ScrollRegion
+          label="Tablica Kanban"
+          data-testid="kanban-board-scroll"
+          className="flex-1 min-h-0 overflow-y-auto md:overflow-hidden"
+        >
+          <div
+            className={`grid grid-cols-1 md:grid-cols-2 md:auto-rows-fr ${
+              activeColumns.length === 5 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
+            } gap-4 md:h-full md:min-h-0`}
+          >
+            {activeColumns.map((col) => {
+              const colTasks = projectTasks.filter((t) => t.status === col.id);
 
-            return (
-              <section
-                key={col.id}
-                aria-label={`Kolumna ${col.label} (${colTasks.length})`}
-                className="bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200/90 dark:border-slate-800 rounded-lg p-3 flex flex-col min-h-[460px]"
-              >
-                {/* Column Header */}
-                <div className={`flex items-center justify-between pb-2 mb-2 border-b-2 ${col.headerColor}`}>
+              return (
+                <section
+                  key={col.id}
+                  aria-label={`Kolumna ${col.label} (${colTasks.length})`}
+                  className="bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200/90 dark:border-slate-800 rounded-lg p-3 flex flex-col md:h-full md:min-h-0"
+                >
+                  {/* Column Header */}
+                  <div className={`shrink-0 flex items-center justify-between pb-2 mb-2 border-b-2 ${col.headerColor}`}>
                   <div className="flex items-center gap-2">
                     <h3 className="text-xs font-bold text-slate-800 dark:text-slate-200">{col.label}</h3>
                     <span className="text-xs text-slate-700 dark:text-slate-300 font-mono tabular-nums bg-slate-200 dark:bg-slate-700 px-1.5 py-0.2 rounded-full">
@@ -361,7 +384,8 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                 {/* Cards in column */}
                 <ScrollRegion
                   label={`Karty zadań w kolumnie: ${col.label}`}
-                  className="space-y-2.5 flex-1 overflow-y-auto"
+                  data-testid={`kanban-col-scroll-${col.id}`}
+                  className="space-y-2.5 md:flex-1 md:min-h-0 md:overflow-y-auto pr-0.5"
                 >
                   {colTasks.length === 0 ? (
                     <div className="py-8 text-center text-xs text-slate-600 dark:text-slate-400">
@@ -669,12 +693,13 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
               </section>
             );
           })}
-        </div>
+          </div>
+        </ScrollRegion>
       )}
 
       {/* VIEW TAB 2: DEDICATED COMPLETED TASKS (WYRÓŻNIK: UKOŃCZONE) */}
       {viewTab === 'completed' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-4">
+        <div className="space-y-4">
           <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -761,6 +786,6 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
           )}
         </div>
       )}
-    </div>
+    </ViewShell>
   );
 };

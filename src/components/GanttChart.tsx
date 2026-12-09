@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { ScrollRegion } from './ScrollRegion';
+import { ViewShell } from './ViewShell';
 import { Task, Project, User, Priority, Company } from '../types';
 import {
   CheckCircle2,
@@ -27,7 +28,6 @@ import { can, canUserUseCompanyPermission } from '../utils/permissions';
 const ROW_HEIGHT = 56;
 const HEADER_HEIGHT = 64;
 const LEFT_COL_WIDTH = 336;
-const MIN_SCROLL_CONTAINER_HEIGHT = 320;
 
 interface GanttChartProps {
   tasks: Task[];
@@ -171,9 +171,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   const chartWidthPx = Math.max(860, totalDays * dayColWidth);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const footerRef = useRef<HTMLDivElement>(null);
   const todayLineRef = useRef<HTMLDivElement>(null);
-  const [containerMaxHeight, setContainerMaxHeight] = useState<number>(520);
 
   const scrollTimelineToDate = useCallback(
     (dateStr: string, behavior: ScrollBehavior = 'smooth') => {
@@ -194,30 +192,6 @@ export const GanttChart: React.FC<GanttChartProps> = ({
     },
     [chartWidthPx, daysList, minDate, totalDays]
   );
-
-  useEffect(() => {
-    const updateMaxHeight = () => {
-      const el = scrollContainerRef.current;
-      if (!el || typeof window === 'undefined') return;
-      const rect = el.getBoundingClientRect();
-      const footerHeight = footerRef.current?.getBoundingClientRect().height ?? 0;
-      const available = Math.floor(window.innerHeight - rect.top - footerHeight - 16);
-      setContainerMaxHeight(Math.max(MIN_SCROLL_CONTAINER_HEIGHT, available));
-    };
-
-    updateMaxHeight();
-    window.addEventListener('resize', updateMaxHeight);
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(updateMaxHeight);
-      if (footerRef.current) ro.observe(footerRef.current);
-      if (document.body) ro.observe(document.body);
-    }
-    return () => {
-      window.removeEventListener('resize', updateMaxHeight);
-      ro?.disconnect();
-    };
-  }, [filteredTasks.length]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -307,68 +281,55 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   };
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-sm flex flex-col overflow-hidden transition-colors">
-      {/* Top Filter and Controls Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
-              Harmonogram Gantta & Drzewo Zależności
-            </span>
-            <span className="text-slate-500 dark:text-slate-400" aria-hidden="true">·</span>
-            <span className="text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">{filteredTasks.length} zadań</span>
-          </div>
+    <ViewShell
+      label="Harmonogram Gantta"
+      contentMode="custom"
+      activeFiltersCount={priorityFilter !== 'all' ? 1 : 0}
+      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-sm overflow-hidden transition-colors !gap-0"
+      headerClassName="p-3 sm:p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70"
+      header={
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
+                Harmonogram Gantta & Drzewo Zależności
+              </span>
+              <span className="text-slate-500 dark:text-slate-400" aria-hidden="true">·</span>
+              <span className="text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">{filteredTasks.length} zadań</span>
+            </div>
 
-          <div className="hidden sm:flex items-center gap-1 ml-4 bg-slate-200/70 dark:bg-slate-800 p-0.5 rounded-md">
+            <div className="hidden sm:flex items-center gap-1 ml-2 bg-slate-200/70 dark:bg-slate-800 p-0.5 rounded-md">
+              <button
+                type="button"
+                onClick={() => setZoomLevel('days')}
+                aria-pressed={zoomLevel === 'days'}
+                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                  zoomLevel === 'days' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Widok dni
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoomLevel('weeks')}
+                aria-pressed={zoomLevel === 'weeks'}
+                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                  zoomLevel === 'weeks' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Widok kompaktowy
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={() => setZoomLevel('days')}
-              aria-pressed={zoomLevel === 'days'}
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
-                zoomLevel === 'days' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
+              onClick={() => scrollTimelineToDate(todayStr, 'smooth')}
+              aria-label="Przewiń harmonogram do dzisiejszej daty"
+              className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
             >
-              Widok dni
+              <Calendar className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+              <span>Dziś</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setZoomLevel('weeks')}
-              aria-pressed={zoomLevel === 'weeks'}
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
-                zoomLevel === 'weeks' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              Widok kompaktowy
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => scrollTimelineToDate(todayStr, 'smooth')}
-            aria-label="Przewiń harmonogram do dzisiejszej daty"
-            className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-          >
-            <Calendar className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
-            <span>Dziś</span>
-          </button>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
-            <Filter className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
-            <label htmlFor="gantt-priority-filter">Priorytet:</label>
-            <select
-              id="gantt-priority-filter"
-              value={priorityFilter}
-              onChange={(e) => setPriorityFilter(e.target.value as Priority | 'all')}
-              className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-sky-500"
-            >
-              <option value="all">Wszystkie priorytety</option>
-              <option value="critical">Tylko krytyczne (P1)</option>
-              <option value="high">Wysoki priorytet (P2)</option>
-              <option value="normal">Normalny (P3 - Domyślny)</option>
-              <option value="low">Niski priorytet (P4)</option>
-            </select>
           </div>
 
           <button
@@ -389,16 +350,65 @@ export const GanttChart: React.FC<GanttChartProps> = ({
             <span>Nowe zadanie</span>
           </button>
         </div>
-      </div>
+      }
+      filters={
+        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700 dark:text-slate-300">
+          <div className="flex items-center gap-1.5">
+            <Filter className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+            <label htmlFor="gantt-priority-filter">Priorytet:</label>
+            <select
+              id="gantt-priority-filter"
+              value={priorityFilter}
+              onChange={(e) => setPriorityFilter(e.target.value as Priority | 'all')}
+              className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-sky-500"
+            >
+              <option value="all">Wszystkie priorytety</option>
+              <option value="critical">Tylko krytyczne (P1)</option>
+              <option value="high">Wysoki priorytet (P2)</option>
+              <option value="normal">Normalny (P3 - Domyślny)</option>
+              <option value="low">Niski priorytet (P4)</option>
+            </select>
+          </div>
+        </div>
+      }
+      footer={
+        <div className="p-2.5 sm:p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex flex-wrap items-center justify-between text-xs text-slate-600 dark:text-slate-400 gap-2 sm:gap-3">
+          <div className="flex items-center gap-3 sm:gap-4 flex-wrap">
+            <div className="flex items-center gap-1.5">
+              <span className="w-3.5 h-3 rounded bg-sky-700 inline-block" aria-hidden="true" />
+              <span className="dark:text-slate-300">W toku / Realizacja</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="w-3.5 h-3 rounded bg-emerald-700 inline-block" aria-hidden="true" />
+              <span className="dark:text-slate-300">Ukończone</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="w-4 h-3.5 rounded task-blocked-style inline-block border border-slate-300 dark:border-slate-700" aria-hidden="true" />
+              <span className="font-semibold text-rose-800 dark:text-rose-400">Zablokowane</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="w-3.5 h-3 rounded bg-rose-100 dark:bg-rose-950/60 border border-rose-400 dark:border-rose-800 animate-official-deadline inline-block" aria-hidden="true" />
+              <span className="font-semibold text-rose-700 dark:text-rose-400">Termin urzędowy (alarm ≤ 3 dni robocze)</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Diamond className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 fill-amber-500" aria-hidden="true" />
+              <span className="dark:text-slate-300">Kamień milowy</span>
+            </div>
+          </div>
 
+          <div className="text-slate-600 dark:text-slate-400 text-[11px] hidden lg:block">
+            Ukończenie zadań blokujących automatycznie odblokuje kolejne etapy i przeliczy ich terminy w dniach.
+          </div>
+        </div>
+      }
+    >
       {/* Main Unified Gantt Scroll Container (single vertical + horizontal scroll) */}
       <ScrollRegion
         ref={scrollContainerRef}
         label="Harmonogram Gantta"
         data-testid="gantt-scroll-container"
         onKeyDown={handleContainerKeyDown}
-        className="overflow-auto relative select-none"
-        style={{ maxHeight: `${containerMaxHeight}px` }}
+        className="flex-1 min-h-0 overflow-auto relative select-none"
       >
         <div
           style={{ minWidth: LEFT_COL_WIDTH + chartWidthPx }}
@@ -833,39 +843,6 @@ export const GanttChart: React.FC<GanttChartProps> = ({
           </div>
         </div>
       </ScrollRegion>
-
-      {/* Legend Footer */}
-      <div
-        ref={footerRef}
-        className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex flex-wrap items-center justify-between text-xs text-slate-600 dark:text-slate-400 gap-3"
-      >
-        <div className="flex items-center gap-4 flex-wrap">
-          <div className="flex items-center gap-1.5">
-            <span className="w-3.5 h-3 rounded bg-sky-700 inline-block" aria-hidden="true" />
-            <span className="dark:text-slate-300">W toku / Realizacja</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-3.5 h-3 rounded bg-emerald-700 inline-block" aria-hidden="true" />
-            <span className="dark:text-slate-300">Ukończone</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-4 h-3.5 rounded task-blocked-style inline-block border border-slate-300 dark:border-slate-700" aria-hidden="true" />
-            <span className="font-semibold text-rose-800 dark:text-rose-400">Zablokowane</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-3.5 h-3 rounded bg-rose-100 dark:bg-rose-950/60 border border-rose-400 dark:border-rose-800 animate-official-deadline inline-block" aria-hidden="true" />
-            <span className="font-semibold text-rose-700 dark:text-rose-400">Termin urzędowy (alarm ≤ 3 dni robocze)</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <Diamond className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 fill-amber-500" aria-hidden="true" />
-            <span className="dark:text-slate-300">Kamień milowy</span>
-          </div>
-        </div>
-
-        <div className="text-slate-600 dark:text-slate-400 text-[11px]">
-          Ukończenie zadań blokujących automatycznie odblokuje kolejne etapy i przeliczy ich terminy w dniach.
-        </div>
-      </div>
-    </div>
+    </ViewShell>
   );
 };
