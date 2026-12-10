@@ -55,7 +55,9 @@ import {
   buildPaymentTaskPayload,
   buildProjectPatchWithScheduledTask,
   computeEconomyTotals,
+  computeEconomyTotalsByCompany,
   computeEconomyTypeAggregations,
+  computeEconomyTypeByCompanyMatrix,
   exportEconomyCsv,
   filterEconomyRows,
   formatPln,
@@ -217,9 +219,10 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [amountMode, setAmountMode] = useState<EconomyAmountMode>(() => loadEconomyAmountsPref());
 
-  // Sortowanie i paginacja
+  // Sortowanie, tryb agregacji i paginacja
   const [sortKey, setSortKey] = useState<EconomySortKey>('key');
   const [sortDir, setSortDir] = useState<EconomySortDirection>('asc');
+  const [typeAggMode, setTypeAggMode] = useState<'overall' | 'by_company'>('overall');
   const [currentPage, setCurrentPage] = useState<number>(1);
 
   // Widok szczegółów projektu
@@ -346,9 +349,17 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   );
 
   const totals = useMemo(() => computeEconomyTotals(filteredRows), [filteredRows]);
+  const totalsByCompany = useMemo(
+    () => computeEconomyTotalsByCompany(filteredRows, companies, todayIso),
+    [filteredRows, companies, todayIso]
+  );
   const typeAggregations = useMemo(
     () => computeEconomyTypeAggregations(filteredRows, projectTypes),
     [filteredRows, projectTypes]
+  );
+  const typeByCompanyMatrix = useMemo(
+    () => computeEconomyTypeByCompanyMatrix(filteredRows, companies, projectTypes),
+    [filteredRows, companies, projectTypes]
   );
 
   const totalPages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
@@ -433,7 +444,13 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   };
 
   const handleExportCsv = () => {
-    const csvContent = exportEconomyCsv(sortedRows, amountMode, projectStatuses, projectTypes);
+    const csvContent = exportEconomyCsv(
+      sortedRows,
+      amountMode,
+      projectStatuses,
+      projectTypes,
+      companies
+    );
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -2810,78 +2827,608 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
           </table>
         </div>
 
+      {/* Karty podsumowania dla bieżącego filtra */}
+      {(() => {
+        const kpiVal = amountMode === 'gross' ? totals.valueGross : totals.valueNet;
+        const kpiCost = amountMode === 'gross' ? totals.costsGross : totals.costsNet;
+        const kpiBal = amountMode === 'gross' ? totals.balanceGross : totals.balanceNet;
+        const kpiInflow =
+          amountMode === 'gross' ? totals.expectedInflowGross : totals.expectedInflowNet;
+        const kpiOutflow =
+          amountMode === 'gross' ? totals.expectedOutflowGross : totals.expectedOutflowNet;
+        const kpiExpBal =
+          amountMode === 'gross' ? totals.expectedBalanceGross : totals.expectedBalanceNet;
+        const projectWord =
+          totals.count === 1 ? 'projekt' : totals.count >= 2 && totals.count <= 4 ? 'projekty' : 'projektów';
+
+        return (
+          <section aria-label="Karty podsumowania ekonomicznego" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-xs">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Wartość projektów
+              </div>
+              <div className="text-base font-bold tabular-nums text-slate-900 dark:text-white mt-1">
+                {formatPln(kpiVal)}
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                {totals.count} {projectWord}
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-xs">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Koszty
+              </div>
+              <div className="text-base font-bold tabular-nums text-slate-900 dark:text-white mt-1">
+                {formatPln(kpiCost)}
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                {amountMode === 'gross' ? 'Brutto / ZW brutto' : 'Netto / ZW brutto'}
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-xs">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Bilans
+              </div>
+              <div
+                className={`text-base font-bold tabular-nums mt-1 ${
+                  kpiBal >= 0
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-rose-700 dark:text-rose-400'
+                }`}
+              >
+                {formatSignedPln(kpiBal)}
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                Wartość − koszty
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-xs">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Oczekiwane wpływy
+              </div>
+              <div className="text-base font-bold tabular-nums text-emerald-700 dark:text-emerald-400 mt-1">
+                {formatPln(kpiInflow)}
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                Zaplanowane należności
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-xs">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Oczekiwane wydatki
+              </div>
+              <div className="text-base font-bold tabular-nums text-rose-700 dark:text-rose-400 mt-1">
+                {formatPln(kpiOutflow)}
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                Nieopłacone zobowiązania
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-xs">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Przewidywane płatności
+              </div>
+              <div
+                className={`text-base font-bold tabular-nums mt-1 ${
+                  kpiExpBal >= 0
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-rose-700 dark:text-rose-400'
+                }`}
+              >
+                {formatSignedPln(kpiExpBal)}
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                {totalsByCompany.total.nextPaymentDate
+                  ? `Najbliższy termin: ${totalsByCompany.total.nextPaymentDate}`
+                  : 'Brak zaplanowanych terminów'}
+              </div>
+            </div>
+          </section>
+        );
+      })()}
+
+      {/* Podsumowanie wg firm (widoczne w zakładce Wszystkie) */}
+      {companyFilter === 'all' && (
+        <section
+          aria-labelledby={`${uidPrefix}-company-summary-heading`}
+          data-testid="economy-company-summary"
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3
+              id={`${uidPrefix}-company-summary-heading`}
+              className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+            >
+              <Building2 className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+              <span>Podsumowanie wg firm</span>
+            </h3>
+            <span className="text-[11px] text-slate-600 dark:text-slate-400">
+              Kliknij wiersz firmy, aby zawęzić widok ·{' '}
+              {amountMode === 'gross' ? 'kwoty brutto (ZW bez VAT)' : 'kwoty netto (ZW bez VAT)'}
+            </span>
+          </div>
+
+          {totalsByCompany.groups.length === 0 ? (
+            <p className="text-xs text-slate-600 dark:text-slate-400 py-2">
+              Brak projektów do podsumowania według firm dla bieżących filtrów.
+            </p>
+          ) : (
+            <ScrollRegion
+              label="Tabela podsumowania ekonomicznego według firm"
+              className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg"
+            >
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                  <tr>
+                    <th scope="col" className="px-3 py-2 font-semibold">Firma</th>
+                    <th scope="col" className="px-3 py-2 font-semibold text-right">Projekty</th>
+                    <th scope="col" className="px-3 py-2 font-semibold text-right">Wartość</th>
+                    <th scope="col" className="px-3 py-2 font-semibold text-right">Koszty</th>
+                    <th scope="col" className="px-3 py-2 font-semibold text-right">Bilans</th>
+                    <th scope="col" className="px-3 py-2 font-semibold text-right">Przewidywane płatności</th>
+                    <th scope="col" className="px-3 py-2 font-semibold">Podstawa liczenia</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {totalsByCompany.groups.map((group) => {
+                    const val = amountMode === 'gross' ? group.valueGross : group.valueNet;
+                    const cost = amountMode === 'gross' ? group.costsGross : group.costsNet;
+                    const bal = amountMode === 'gross' ? group.balanceGross : group.balanceNet;
+                    const inflow =
+                      amountMode === 'gross' ? group.expectedInflowGross : group.expectedInflowNet;
+                    const outflow =
+                      amountMode === 'gross' ? group.expectedOutflowGross : group.expectedOutflowNet;
+                    const expBal =
+                      amountMode === 'gross' ? group.expectedBalanceGross : group.expectedBalanceNet;
+                    const basisSummary = group.isVatExempt
+                      ? group.vatExemptionBasis
+                        ? `Przychód ZW, koszt brutto — ${group.vatExemptionBasis}`
+                        : 'Przychód ZW, koszt brutto (VAT nieodliczalny)'
+                      : amountMode === 'gross'
+                        ? 'Przychód i koszt brutto'
+                        : 'Przychód i koszt netto';
+
+                    return (
+                      <tr
+                        key={group.companyId || '__none'}
+                        data-testid={`economy-company-row-${group.filterValue}`}
+                        onClick={(e) => {
+                          const target = e.target as HTMLElement | null;
+                          if (target && target.closest('button, a, input, select')) return;
+                          setCompanyFilter(group.filterValue);
+                        }}
+                        className="hover:bg-sky-50/60 dark:hover:bg-slate-800/60 cursor-pointer transition-colors"
+                      >
+                        <td className="px-3 py-2.5 min-w-[200px]">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {group.company && (
+                              <span
+                                style={getCompanyBadgeColors(group.company, isDark ? 'dark' : 'light')}
+                                className="text-[11px] font-bold px-1.5 py-0.5 rounded border shrink-0"
+                              >
+                                {group.company.letter}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setCompanyFilter(group.filterValue)}
+                              className="font-semibold text-slate-900 dark:text-white hover:text-sky-700 dark:hover:text-sky-300 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 rounded-xs"
+                            >
+                              {group.companyName}
+                            </button>
+                            {group.isVatExempt && (
+                              <span
+                                title={group.vatExemptionBasis || 'Firma zwolniona z VAT'}
+                                className="text-[11px] px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-semibold"
+                              >
+                                Zwolniona z VAT
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-slate-700 dark:text-slate-300 font-medium whitespace-nowrap">
+                          {group.count}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                          {formatPln(val)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                          <div>{formatPln(cost)}</div>
+                          {group.isVatExempt && group.nominalCostsNet !== group.costsGross && (
+                            <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                              brutto (netto: {formatPln(group.nominalCostsNet)})
+                            </div>
+                          )}
+                        </td>
+                        <td
+                          className={`px-3 py-2.5 text-right tabular-nums font-bold whitespace-nowrap ${
+                            bal >= 0
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-rose-700 dark:text-rose-400'
+                          }`}
+                        >
+                          {formatSignedPln(bal)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                          <div
+                            className={`font-bold ${
+                              expBal >= 0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-700 dark:text-rose-400'
+                            }`}
+                          >
+                            {formatSignedPln(expBal)}
+                          </div>
+                          <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                            wpływy: {formatPln(inflow)} · wydatki: {formatPln(outflow)}
+                          </div>
+                          {group.nextPaymentDate && (
+                            <div className="text-[10px] font-mono text-slate-600 dark:text-slate-400 mt-0.5 inline-flex items-center justify-end gap-1">
+                              <span>Termin: {group.nextPaymentDate}</span>
+                              {group.isNextPaymentOverdue && (
+                                <span className="font-sans px-1 py-0.2 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 font-semibold">
+                                  Po terminie
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-[11px] text-slate-700 dark:text-slate-300 min-w-[180px]">
+                          {basisSummary}
+                        </td>
+                      </tr>
+                    );
+                  })}
+
+                  <tr
+                    data-testid="economy-company-summary-total"
+                    className="bg-slate-100 dark:bg-slate-800 border-t-2 border-slate-300 dark:border-slate-700 font-bold text-slate-900 dark:text-white"
+                  >
+                    <th scope="row" className="px-3 py-2.5 text-left">
+                      Razem
+                    </th>
+                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                      {totalsByCompany.total.count}
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                      {formatPln(
+                        amountMode === 'gross'
+                          ? totalsByCompany.total.valueGross
+                          : totalsByCompany.total.valueNet
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                      {formatPln(
+                        amountMode === 'gross'
+                          ? totalsByCompany.total.costsGross
+                          : totalsByCompany.total.costsNet
+                      )}
+                    </td>
+                    <td
+                      className={`px-3 py-2.5 text-right tabular-nums whitespace-nowrap ${
+                        (amountMode === 'gross'
+                          ? totalsByCompany.total.balanceGross
+                          : totalsByCompany.total.balanceNet) >= 0
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-rose-700 dark:text-rose-400'
+                      }`}
+                    >
+                      {formatSignedPln(
+                        amountMode === 'gross'
+                          ? totalsByCompany.total.balanceGross
+                          : totalsByCompany.total.balanceNet
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                      <div
+                        className={
+                          (amountMode === 'gross'
+                            ? totalsByCompany.total.expectedBalanceGross
+                            : totalsByCompany.total.expectedBalanceNet) >= 0
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-rose-700 dark:text-rose-400'
+                        }
+                      >
+                        {formatSignedPln(
+                          amountMode === 'gross'
+                            ? totalsByCompany.total.expectedBalanceGross
+                            : totalsByCompany.total.expectedBalanceNet
+                        )}
+                      </div>
+                      <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        wpływy:{' '}
+                        {formatPln(
+                          amountMode === 'gross'
+                            ? totalsByCompany.total.expectedInflowGross
+                            : totalsByCompany.total.expectedInflowNet
+                        )}{' '}
+                        · wydatki:{' '}
+                        {formatPln(
+                          amountMode === 'gross'
+                            ? totalsByCompany.total.expectedOutflowGross
+                            : totalsByCompany.total.expectedOutflowNet
+                        )}
+                      </div>
+                      {totalsByCompany.total.nextPaymentDate && (
+                        <div className="text-[10px] font-mono font-normal text-slate-600 dark:text-slate-300 mt-0.5">
+                          Najbliższy termin: {totalsByCompany.total.nextPaymentDate}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                      {totalsByCompany.total.calculationBasis}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </ScrollRegion>
+          )}
+
+          <p className="text-[11px] text-slate-600 dark:text-slate-400">
+            <strong>Podstawa liczenia:</strong> wiersz <strong>Razem</strong> sumuje wartości ekonomiczne poszczególnych firm bez podwójnego liczenia — dla płatników VAT w trybie{' '}
+            {amountMode === 'gross' ? 'brutto' : 'netto'}, a dla firm zwolnionych z VAT z przychodem ZW (bez VAT) i kosztem brutto (VAT nieodliczalny).
+          </p>
+        </section>
+      )}
+
       {/* Agregacja wg rodzaju dla bieżącego filtra */}
       {typeAggregations.length > 0 && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
               <Layers className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
               <span>Agregacja wg rodzaju (bieżący filtr)</span>
             </h3>
-            <span className="text-[11px] text-slate-600 dark:text-slate-400">
-              {amountMode === 'gross' ? 'kwoty brutto (ZW bez VAT)' : 'kwoty netto (ZW bez VAT)'}
-            </span>
+            <div className="flex items-center gap-2">
+              {companyFilter === 'all' && typeByCompanyMatrix.columns.length > 0 && (
+                <button
+                  type="button"
+                  aria-pressed={typeAggMode === 'by_company'}
+                  onClick={() =>
+                    setTypeAggMode((prev) => (prev === 'by_company' ? 'overall' : 'by_company'))
+                  }
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                    typeAggMode === 'by_company'
+                      ? 'bg-sky-700 text-white border-sky-700 shadow-2xs'
+                      : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  Wg firm
+                </button>
+              )}
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                {amountMode === 'gross' ? 'kwoty brutto (ZW bez VAT)' : 'kwoty netto (ZW bez VAT)'}
+              </span>
+            </div>
           </div>
-          <ScrollRegion
-            label="Tabela podsumowania finansowego według rodzajów"
-            className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg"
-          >
-            <table className="w-full text-left border-collapse text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
-                <tr>
-                  <th scope="col" className="px-3 py-2 font-semibold">Rodzaj</th>
-                  <th scope="col" className="px-3 py-2 font-semibold text-right">Projekty</th>
-                  <th scope="col" className="px-3 py-2 font-semibold text-right">Wartość</th>
-                  <th scope="col" className="px-3 py-2 font-semibold text-right">Koszty</th>
-                  <th scope="col" className="px-3 py-2 font-semibold text-right">Bilans</th>
-                  <th scope="col" className="px-3 py-2 font-semibold text-right">Przewidywane płatności</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {typeAggregations.map((agg) => {
-                  const v = amountMode === 'gross' ? agg.valueGross : agg.valueNet;
-                  const c = amountMode === 'gross' ? agg.costsGross : agg.costsNet;
-                  const b = amountMode === 'gross' ? agg.balanceGross : agg.balanceNet;
-                  const exp =
-                    amountMode === 'gross' ? agg.expectedBalanceGross : agg.expectedBalanceNet;
-                  return (
-                    <tr key={agg.typeKey} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="px-3 py-2 font-semibold text-slate-900 dark:text-white">
-                        {agg.typeLabel}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums text-slate-700 dark:text-slate-300">
-                        {agg.count}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums text-slate-900 dark:text-slate-100">
-                        {formatPln(v)}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums text-slate-900 dark:text-slate-100">
-                        {formatPln(c)}
-                      </td>
-                      <td
-                        className={`px-3 py-2 text-right tabular-nums font-bold ${
-                          b >= 0
+
+          {companyFilter === 'all' &&
+          typeAggMode === 'by_company' &&
+          typeByCompanyMatrix.columns.length > 0 ? (
+            <ScrollRegion
+              label="Macierz podsumowania finansowego według rodzajów i firm"
+              className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg"
+            >
+              <table className="w-full text-left border-collapse text-xs" data-testid="economy-type-company-matrix">
+                <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                  <tr>
+                    <th scope="col" className="px-3 py-2 font-semibold">Rodzaj</th>
+                    {typeByCompanyMatrix.columns.map((col) => (
+                      <th key={col.companyKey} scope="col" className="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                        <span className="inline-flex items-center justify-end gap-1">
+                          {col.company && (
+                            <span
+                              style={getCompanyBadgeColors(col.company, isDark ? 'dark' : 'light')}
+                              className="text-[10px] font-bold px-1 py-0.2 rounded border"
+                            >
+                              {col.company.letter}
+                            </span>
+                          )}
+                          <span>{col.name}</span>
+                          {col.isVatExempt && (
+                            <span className="text-[10px] px-1 py-0.2 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                              ZW
+                            </span>
+                          )}
+                        </span>
+                      </th>
+                    ))}
+                    <th scope="col" className="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                      Razem
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {typeByCompanyMatrix.rows.map((mRow) => {
+                    const rowTotVal =
+                      amountMode === 'gross' ? mRow.total.valueGross : mRow.total.valueNet;
+                    const rowTotCost =
+                      amountMode === 'gross' ? mRow.total.costsGross : mRow.total.costsNet;
+                    const rowTotBal =
+                      amountMode === 'gross' ? mRow.total.balanceGross : mRow.total.balanceNet;
+                    return (
+                      <tr key={mRow.typeKey} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="px-3 py-2 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                          {mRow.typeLabel}
+                        </td>
+                        {typeByCompanyMatrix.columns.map((col) => {
+                          const cell = mRow.cells[col.companyKey];
+                          if (!cell || cell.count === 0) {
+                            return (
+                              <td
+                                key={col.companyKey}
+                                className="px-3 py-2 text-right tabular-nums text-slate-500 dark:text-slate-400"
+                              >
+                                —
+                              </td>
+                            );
+                          }
+                          const val = amountMode === 'gross' ? cell.valueGross : cell.valueNet;
+                          const cost = amountMode === 'gross' ? cell.costsGross : cell.costsNet;
+                          const bal = amountMode === 'gross' ? cell.balanceGross : cell.balanceNet;
+                          return (
+                            <td
+                              key={col.companyKey}
+                              title={`Projekty: ${cell.count}, wartość: ${formatPln(val)}, koszty: ${formatPln(cost)}`}
+                              className="px-3 py-2 text-right tabular-nums whitespace-nowrap"
+                            >
+                              <div
+                                className={`font-bold ${
+                                  bal >= 0
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-rose-700 dark:text-rose-400'
+                                }`}
+                              >
+                                {formatSignedPln(bal)}
+                              </div>
+                              <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                                {cell.count} proj. · {formatPln(val)}
+                              </div>
+                            </td>
+                          );
+                        })}
+                        <td
+                          title={`Projekty: ${mRow.total.count}, wartość: ${formatPln(rowTotVal)}, koszty: ${formatPln(rowTotCost)}`}
+                          className="px-3 py-2 text-right tabular-nums whitespace-nowrap bg-slate-50/70 dark:bg-slate-800/30"
+                        >
+                          <div
+                            className={`font-bold ${
+                              rowTotBal >= 0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-700 dark:text-rose-400'
+                            }`}
+                          >
+                            {formatSignedPln(rowTotBal)}
+                          </div>
+                          <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                            {mRow.total.count} proj. · {formatPln(rowTotVal)}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+
+                  <tr className="bg-slate-100 dark:bg-slate-800 border-t-2 border-slate-300 dark:border-slate-700 font-bold text-slate-900 dark:text-white">
+                    <th scope="row" className="px-3 py-2 text-left">
+                      Razem
+                    </th>
+                    {typeByCompanyMatrix.columns.map((col) => {
+                      const colTot = typeByCompanyMatrix.columnTotals[col.companyKey];
+                      const val = amountMode === 'gross' ? colTot.valueGross : colTot.valueNet;
+                      const bal = amountMode === 'gross' ? colTot.balanceGross : colTot.balanceNet;
+                      return (
+                        <td key={col.companyKey} className="px-3 py-2 text-right tabular-nums whitespace-nowrap">
+                          <div
+                            className={
+                              bal >= 0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-700 dark:text-rose-400'
+                            }
+                          >
+                            {formatSignedPln(bal)}
+                          </div>
+                          <div className="text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                            {colTot.count} proj. · {formatPln(val)}
+                          </div>
+                        </td>
+                      );
+                    })}
+                    <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">
+                      <div
+                        className={
+                          (amountMode === 'gross'
+                            ? typeByCompanyMatrix.grandTotal.balanceGross
+                            : typeByCompanyMatrix.grandTotal.balanceNet) >= 0
                             ? 'text-emerald-700 dark:text-emerald-400'
                             : 'text-rose-700 dark:text-rose-400'
-                        }`}
+                        }
                       >
-                        {formatSignedPln(b)}
-                      </td>
-                      <td
-                        className={`px-3 py-2 text-right tabular-nums font-semibold ${
-                          exp >= 0
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-rose-700 dark:text-rose-400'
-                        }`}
-                      >
-                        {formatSignedPln(exp)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </ScrollRegion>
+                        {formatSignedPln(
+                          amountMode === 'gross'
+                            ? typeByCompanyMatrix.grandTotal.balanceGross
+                            : typeByCompanyMatrix.grandTotal.balanceNet
+                        )}
+                      </div>
+                      <div className="text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                        {typeByCompanyMatrix.grandTotal.count} proj. ·{' '}
+                        {formatPln(
+                          amountMode === 'gross'
+                            ? typeByCompanyMatrix.grandTotal.valueGross
+                            : typeByCompanyMatrix.grandTotal.valueNet
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </ScrollRegion>
+          ) : (
+            <ScrollRegion
+              label="Tabela podsumowania finansowego według rodzajów"
+              className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg"
+            >
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                  <tr>
+                    <th scope="col" className="px-3 py-2 font-semibold">Rodzaj</th>
+                    <th scope="col" className="px-3 py-2 font-semibold text-right">Projekty</th>
+                    <th scope="col" className="px-3 py-2 font-semibold text-right">Wartość</th>
+                    <th scope="col" className="px-3 py-2 font-semibold text-right">Koszty</th>
+                    <th scope="col" className="px-3 py-2 font-semibold text-right">Bilans</th>
+                    <th scope="col" className="px-3 py-2 font-semibold text-right">Przewidywane płatności</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {typeAggregations.map((agg) => {
+                    const v = amountMode === 'gross' ? agg.valueGross : agg.valueNet;
+                    const c = amountMode === 'gross' ? agg.costsGross : agg.costsNet;
+                    const b = amountMode === 'gross' ? agg.balanceGross : agg.balanceNet;
+                    const exp =
+                      amountMode === 'gross' ? agg.expectedBalanceGross : agg.expectedBalanceNet;
+                    return (
+                      <tr key={agg.typeKey} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="px-3 py-2 font-semibold text-slate-900 dark:text-white">
+                          {agg.typeLabel}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums text-slate-700 dark:text-slate-300">
+                          {agg.count}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums text-slate-900 dark:text-slate-100">
+                          {formatPln(v)}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums text-slate-900 dark:text-slate-100">
+                          {formatPln(c)}
+                        </td>
+                        <td
+                          className={`px-3 py-2 text-right tabular-nums font-bold ${
+                            b >= 0
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-rose-700 dark:text-rose-400'
+                          }`}
+                        >
+                          {formatSignedPln(b)}
+                        </td>
+                        <td
+                          className={`px-3 py-2 text-right tabular-nums font-semibold ${
+                            exp >= 0
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-rose-700 dark:text-rose-400'
+                          }`}
+                        >
+                          {formatSignedPln(exp)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </ScrollRegion>
+          )}
         </div>
       )}
 

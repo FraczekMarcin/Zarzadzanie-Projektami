@@ -12,7 +12,9 @@ import {
   buildEconomyRows,
   buildPaymentTaskPayload,
   computeEconomyTotals,
+  computeEconomyTotalsByCompany,
   computeEconomyTypeAggregations,
+  computeEconomyTypeByCompanyMatrix,
   exportEconomyCsv,
   extractProjectYear,
   filterEconomyRows,
@@ -1001,5 +1003,268 @@ describe('Ekonomia — testy integracyjne API i synchronizacji z harmonogramem',
     expect(schedRes.ok).toBe(true);
     expect(schedRes.task?.tags).toEqual(['odbiór']);
     expect(schedRes.project?.milestones?.[0]?.scheduledTaskId).toBe(schedRes.task?.id);
+  });
+
+  it('P95: computeEconomyTotalsByCompany agreguje firmy VAT, zwolnione z VAT oraz grupę Bez firmy bez podwójnego liczenia', () => {
+    const compVat: Company = {
+      id: 'cmp-a',
+      name: 'Alfa VAT',
+      letter: 'A',
+      isActive: true,
+      vatPayer: true,
+    };
+    const compZw: Company = {
+      id: 'cmp-b',
+      name: 'Beta Zwolniona',
+      letter: 'B',
+      isActive: true,
+      vatPayer: false,
+      vatExemptionBasis: 'art. 113 ust. 1 ustawy o VAT',
+    };
+
+    const projVat: Project = {
+      ...SAMPLE_PROJECTS[0],
+      id: 'p95-vat',
+      key: '2026-1_A',
+      name: 'Projekt VAT',
+      companyId: compVat.id,
+      projectValue: 10000.1,
+      projectVatRate: 23,
+      costs: [
+        {
+          id: 'c95-vat',
+          projectId: 'p95-vat',
+          title: 'Koszt VAT',
+          amountNet: 2000.2,
+          amountGross: 2460.25,
+          vatRate: 23,
+          category: 'geologia',
+          date: '2026-04-01',
+          dueDate: '2026-06-15',
+          status: 'planned',
+          isPaid: false,
+        },
+      ],
+      paymentTranches: [
+        {
+          id: 'tr95-vat',
+          title: 'Transza VAT',
+          amountNet: 4000,
+          amountGross: 4920,
+          dueDate: '2026-06-05',
+          isPaid: false,
+        },
+      ],
+      quotations: [],
+    };
+
+    const projZw: Project = {
+      ...SAMPLE_PROJECTS[0],
+      id: 'p95-zw',
+      key: '2026-2_B',
+      name: 'Projekt ZW',
+      companyId: compZw.id,
+      projectValue: 8000.2,
+      projectValueGross: 9840.25, // historyczna kwota zignorowana dla firmy ZW
+      projectVatRate: 23,
+      costs: [
+        {
+          id: 'c95-zw',
+          projectId: 'p95-zw',
+          title: 'Koszt ZW',
+          amountNet: 1000,
+          amountGross: 1230,
+          vatRate: 23,
+          category: 'mapa',
+          date: '2026-04-01',
+          dueDate: '2026-04-20', // zaległy przed 2026-05-01
+          status: 'planned',
+          isPaid: false,
+        },
+      ],
+      paymentTranches: [],
+      quotations: [],
+    };
+
+    const projNone: Project = {
+      ...SAMPLE_PROJECTS[2],
+      id: 'p95-none',
+      key: '2025-1',
+      name: 'Bez firmy test',
+      companyId: undefined,
+      projectValue: 5000,
+      projectVatRate: 23,
+      costs: [],
+      paymentTranches: [],
+      quotations: [],
+    };
+
+    const rows = buildEconomyRows(
+      [projNone, projZw, projVat],
+      [compZw, compVat],
+      ADMIN_USER,
+      '2026-05-01'
+    );
+
+    const byCompany = computeEconomyTotalsByCompany(rows, [compZw, compVat], '2026-05-01');
+    expect(byCompany.groups.map((g) => g.filterValue)).toEqual(['cmp-a', 'cmp-b', 'none']);
+
+    const grpVat = byCompany.groups[0];
+    expect(grpVat.count).toBe(1);
+    expect(grpVat.vatPayer).toBe(true);
+    expect(grpVat.isVatExempt).toBe(false);
+    expect(grpVat.vatStatusLabel).toBe('Płatnik VAT');
+    expect(grpVat.valueNet).toBe(10000.1);
+    expect(grpVat.costsNet).toBe(2000.2);
+    expect(grpVat.balanceNet).toBe(7999.9);
+    expect(grpVat.nextPaymentDate).toBe('2026-06-05');
+    expect(grpVat.isNextPaymentOverdue).toBe(false);
+
+    const grpZw = byCompany.groups[1];
+    expect(grpZw.count).toBe(1);
+    expect(grpZw.vatPayer).toBe(false);
+    expect(grpZw.isVatExempt).toBe(true);
+    expect(grpZw.vatStatusLabel).toBe('Zwolniona z VAT');
+    expect(grpZw.vatExemptionBasis).toBe('art. 113 ust. 1 ustawy o VAT');
+    expect(grpZw.calculationBasis).toContain('Przychód ZW');
+    // Przychód ZW (gross = net), koszt ekonomiczny = brutto (1230)
+    expect(grpZw.valueNet).toBe(8000.2);
+    expect(grpZw.valueGross).toBe(8000.2);
+    expect(grpZw.costsNet).toBe(1230);
+    expect(grpZw.costsGross).toBe(1230);
+    expect(grpZw.nominalCostsNet).toBe(1000);
+    expect(grpZw.balanceNet).toBe(6770.2);
+    expect(grpZw.nextPaymentDate).toBe('2026-04-20');
+    expect(grpZw.isNextPaymentOverdue).toBe(true);
+
+    const grpNone = byCompany.groups[2];
+    expect(grpNone.companyId).toBeNull();
+    expect(grpNone.companyName).toBe('Bez firmy');
+    expect(grpNone.valueNet).toBe(5000);
+
+    // Suma całkowita = suma grup (bez podwójnego liczenia i błędów float)
+    expect(byCompany.total.count).toBe(3);
+    expect(byCompany.total.valueNet).toBe(23000.3);
+    expect(byCompany.total.costsNet).toBe(3230.2);
+    expect(byCompany.total.balanceNet).toBe(19770.1);
+    expect(byCompany.total.nextPaymentDate).toBe('2026-06-05');
+    expect(byCompany.total.hasVatExemptCompanies).toBe(true);
+    expect(byCompany.total.hasVatPayerCompanies).toBe(true);
+
+    // Filtrowanie po roku usuwa niepasujące firmy z podsumowania
+    const rows2026 = filterEconomyRows(rows, {
+      companyFilter: 'all',
+      year: 2026,
+      status: 'all',
+      showArchived: false,
+      search: '',
+    });
+    const byCompany2026 = computeEconomyTotalsByCompany(rows2026, [compZw, compVat], '2026-05-01');
+    expect(byCompany2026.groups.map((g) => g.filterValue)).toEqual(['cmp-a', 'cmp-b']);
+    expect(byCompany2026.total.count).toBe(2);
+    expect(byCompany2026.total.valueNet).toBe(18000.3);
+  });
+
+  it('P95: computeEconomyTypeByCompanyMatrix i exportEconomyCsv obsługują macierz rodzaj x firma oraz sekcję Podsumowanie wg firm z ochroną CSV', () => {
+    const projectTypes = [
+      { id: 'pt-drogi', label: 'Drogi', color: 'sky' as const, order: 1, isActive: true, subtypes: [] },
+      { id: 'pt-kuba', label: 'Kubatura', color: 'emerald' as const, order: 2, isActive: true, subtypes: [] },
+    ];
+    const compFormula: Company = {
+      id: 'cmp-f',
+      name: 'Studio Normal',
+      letter: '=A',
+      isActive: true,
+      vatPayer: true,
+    };
+    const compZw: Company = {
+      id: 'cmp-zw2',
+      name: 'Gamma ZW',
+      letter: 'G',
+      isActive: true,
+      vatPayer: false,
+    };
+
+    const p1: Project = {
+      ...SAMPLE_PROJECTS[0],
+      id: 'pm-1',
+      key: '2026-1_A',
+      companyId: compFormula.id,
+      typeId: 'pt-drogi',
+      projectValue: 10000,
+      projectVatRate: 23,
+      costs: [],
+      paymentTranches: [],
+      quotations: [],
+    };
+    const p2: Project = {
+      ...SAMPLE_PROJECTS[0],
+      id: 'pm-2',
+      key: '2026-2_G',
+      companyId: compZw.id,
+      typeId: 'pt-drogi',
+      projectValue: 6000,
+      projectVatRate: 23,
+      costs: [
+        {
+          id: 'cm-2',
+          projectId: 'pm-2',
+          title: 'Koszt ZW',
+          amountNet: 1000,
+          amountGross: 1230,
+          vatRate: 23,
+          category: 'inne',
+          date: '2026-04-01',
+          status: 'planned',
+          isPaid: false,
+        },
+      ],
+      paymentTranches: [],
+      quotations: [],
+    };
+    const p3: Project = {
+      ...SAMPLE_PROJECTS[0],
+      id: 'pm-3',
+      key: '2026-3',
+      companyId: undefined,
+      typeId: undefined,
+      projectValue: 3000,
+      projectVatRate: 23,
+      costs: [],
+      paymentTranches: [],
+      quotations: [],
+    };
+
+    const rows = buildEconomyRows([p1, p2, p3], [compFormula, compZw], ADMIN_USER, '2026-05-01', null, projectTypes);
+    const matrix = computeEconomyTypeByCompanyMatrix(rows, [compFormula, compZw], projectTypes);
+
+    expect(matrix.columns.map((c) => c.companyKey)).toEqual(['cmp-f', 'cmp-zw2', '__none']);
+    expect(matrix.rows.map((r) => r.typeKey)).toEqual(['pt-drogi', '__unassigned']);
+
+    const drogiRow = matrix.rows[0];
+    expect(drogiRow.cells['cmp-f'].valueNet).toBe(10000);
+    expect(drogiRow.cells['cmp-zw2'].valueGross).toBe(6000); // ZW
+    expect(drogiRow.cells['cmp-zw2'].costsNet).toBe(1230); // koszt ekonomiczny brutto
+    expect(drogiRow.cells['cmp-zw2'].balanceNet).toBe(4770);
+    expect(drogiRow.total.count).toBe(2);
+    expect(drogiRow.total.valueNet).toBe(16000);
+    expect(drogiRow.total.balanceNet).toBe(14770);
+
+    expect(matrix.columnTotals['__none'].valueNet).toBe(3000);
+    expect(matrix.grandTotal.count).toBe(3);
+    expect(matrix.grandTotal.valueNet).toBe(19000);
+    expect(matrix.grandTotal.balanceNet).toBe(17770);
+
+    const csv = exportEconomyCsv(rows, 'net', null, projectTypes, [compFormula, compZw]);
+    const lines = csv.slice(1).split('\r\n');
+    const summaryHeadingIdx = lines.indexOf('Podsumowanie wg firm');
+    expect(summaryHeadingIdx).toBeGreaterThan(2);
+    expect(lines[summaryHeadingIdx + 1]).toContain('Firma;Liczba projektów;Wartość projektów (netto)');
+    // Ochrona formuły na nazwie firmy zaczynającej się od '='
+    const summaryLines = lines.slice(summaryHeadingIdx + 2);
+    expect(summaryLines.some((l) => l.startsWith("'=A - Studio Normal;1;10000,00;"))).toBe(true);
+    expect(summaryLines.some((l) => l.startsWith('G - Gamma ZW;1;6000,00;1230,00;4770,00;'))).toBe(true);
+    expect(summaryLines.some((l) => l.startsWith('Bez firmy;1;3000,00;'))).toBe(true);
+    expect(summaryLines[summaryLines.length - 1]).toMatch(/^Razem;3;19000,00;1230,00;17770,00;/);
   });
 });

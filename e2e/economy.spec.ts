@@ -480,4 +480,54 @@ test.describe.serial('Widok Ekonomia z podziałem na firmy i harmonogramem płat
     await expect(econMsRow).toBeVisible();
     await expect(econMsRow).toContainText('6 000,00 zł');
   });
+
+  test('P95: zakładka Wszystkie pokazuje Podsumowanie wg firm, macierz Rodzaj x Firma i filtrowanie po kliknięciu wiersza firmy', async ({ page }) => {
+    test.setTimeout(90_000);
+    await loginThroughUi(page, baseUrl, ADMIN_EMAIL, ADMIN_PASS);
+
+    const nav = page.getByRole('navigation', { name: 'Główna nawigacja' });
+    await nav.getByRole('button', { name: 'Ekonomia', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Ekonomia i finanse firm' })).toBeVisible();
+
+    // Zakładka Wszystkie pokazuje karty podsumowania oraz sekcję Podsumowanie wg firm
+    await expect(page.getByRole('region', { name: 'Karty podsumowania ekonomicznego' })).toBeVisible();
+    const companySummary = page.getByTestId('economy-company-summary');
+    await expect(companySummary).toBeVisible();
+    await expect(companySummary.getByRole('heading', { name: 'Podsumowanie wg firm' })).toBeVisible();
+
+    // Wiersze firm VAT, ZW, Bez firmy oraz wiersz Razem
+    await expect(companySummary).toContainText('Alfa Architekci');
+    await expect(companySummary).toContainText('Beta Konstrukcje');
+    await expect(companySummary).toContainText('Bez firmy');
+
+    const gammaRow = companySummary.locator('tbody tr', { hasText: 'Gamma Zwolniona' });
+    await expect(gammaRow).toBeVisible();
+    await expect(gammaRow).toContainText('Zwolniona z VAT');
+    await expect(gammaRow).toContainText('10 000,00 zł');
+    await expect(gammaRow).toContainText('2 460,00 zł');
+    await expect(gammaRow).toContainText('+7 540,00 zł');
+    await expect(gammaRow).toContainText('Przychód ZW, koszt brutto');
+
+    const totalRow = page.getByTestId('economy-company-summary-total');
+    await expect(totalRow).toBeVisible();
+    await expect(totalRow).toContainText('Razem');
+
+    // Przełącznik Wg firm w Agregacji wg rodzaju wyświetla macierz rodzaj × firma
+    const matrixToggle = page.getByRole('button', { name: 'Wg firm', exact: true });
+    await expect(matrixToggle).toBeVisible();
+    await expect(matrixToggle).toHaveAttribute('aria-pressed', 'false');
+    await matrixToggle.click();
+    await expect(matrixToggle).toHaveAttribute('aria-pressed', 'true');
+    const matrixTable = page.getByTestId('economy-type-company-matrix');
+    await expect(matrixTable).toBeVisible();
+    await expect(matrixTable).toContainText('Gamma Zwolniona');
+    await matrixToggle.click();
+    await expect(matrixToggle).toHaveAttribute('aria-pressed', 'false');
+
+    // Kliknięcie wiersza firmy Gamma Zwolniona ustawia filtr na tę firmę i ukrywa tabelę wg firm
+    await gammaRow.click();
+    await expect(page.getByRole('tab', { name: /G - Gamma Zwolniona/ })).toHaveAttribute('aria-selected', 'true');
+    await expect(companySummary).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Karty podsumowania ekonomicznego' })).toBeVisible();
+  });
 });

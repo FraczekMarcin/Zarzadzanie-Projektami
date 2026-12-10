@@ -158,6 +158,90 @@ export interface EconomyTypeAggregationRow {
   expectedBalanceGross: number;
 }
 
+export interface EconomyCompanySummaryRow {
+  companyId: string | null;
+  filterValue: EconomyCompanyFilter;
+  company: Company | null;
+  companyLetter: string | null;
+  companyName: string;
+  displayLabel: string;
+  vatPayer: boolean;
+  isVatExempt: boolean;
+  vatStatusLabel: string;
+  vatExemptionBasis?: string;
+  calculationBasis: string;
+  count: number;
+  valueNet: number;
+  valueGross: number;
+  costsNet: number;
+  costsGross: number;
+  nominalCostsNet: number;
+  nominalCostsGross: number;
+  balanceNet: number;
+  balanceGross: number;
+  expectedInflowNet: number;
+  expectedInflowGross: number;
+  expectedOutflowNet: number;
+  expectedOutflowGross: number;
+  expectedBalanceNet: number;
+  expectedBalanceGross: number;
+  nextPaymentDate: string | null;
+  isNextPaymentOverdue: boolean;
+}
+
+export interface EconomyCompanyGrandTotal extends EconomyTotals {
+  nominalCostsNet: number;
+  nominalCostsGross: number;
+  nextPaymentDate: string | null;
+  isNextPaymentOverdue: boolean;
+  hasVatExemptCompanies: boolean;
+  hasVatPayerCompanies: boolean;
+  calculationBasis: string;
+}
+
+export interface EconomyTotalsByCompanyResult {
+  groups: EconomyCompanySummaryRow[];
+  total: EconomyCompanyGrandTotal;
+}
+
+export interface EconomyTypeByCompanyCell {
+  count: number;
+  valueNet: number;
+  valueGross: number;
+  costsNet: number;
+  costsGross: number;
+  balanceNet: number;
+  balanceGross: number;
+  expectedBalanceNet: number;
+  expectedBalanceGross: number;
+}
+
+export interface EconomyTypeByCompanyColumn {
+  companyKey: string;
+  companyId: string | null;
+  filterValue: EconomyCompanyFilter;
+  company: Company | null;
+  letter: string | null;
+  name: string;
+  displayLabel: string;
+  isVatExempt: boolean;
+}
+
+export interface EconomyTypeByCompanyRow {
+  typeKey: string;
+  typeId?: string;
+  typeLabel: string;
+  cells: Record<string, EconomyTypeByCompanyCell>;
+  total: EconomyTypeByCompanyCell;
+}
+
+export interface EconomyTypeByCompanyMatrixResult {
+  columns: EconomyTypeByCompanyColumn[];
+  rows: EconomyTypeByCompanyRow[];
+  columnTotals: Record<string, EconomyTypeByCompanyCell>;
+  grandTotal: EconomyTypeByCompanyCell;
+}
+
 export function buildEconomyRows(
   projects: Project[],
   companies: Company[],
@@ -422,6 +506,374 @@ export function computeEconomyTypeAggregations(
     if (b.typeKey === '__unassigned' && a.typeKey !== '__unassigned') return -1;
     return a.typeLabel.localeCompare(b.typeLabel, 'pl');
   });
+}
+
+function pickNearestPaymentDate(dates: Array<string | null | undefined>, todayIso: string): {
+  nextPaymentDate: string | null;
+  isNextPaymentOverdue: boolean;
+} {
+  const validDates = dates.filter((d): d is string => typeof d === 'string' && d.trim().length > 0);
+  if (validDates.length === 0) {
+    return { nextPaymentDate: null, isNextPaymentOverdue: false };
+  }
+  const upcoming = validDates.filter((d) => d >= todayIso).sort();
+  const nextPaymentDate = upcoming.length > 0 ? upcoming[0] : [...validDates].sort()[0];
+  return {
+    nextPaymentDate,
+    isNextPaymentOverdue: isPaymentOverdue(nextPaymentDate, false, todayIso),
+  };
+}
+
+function resolveRowCompany(
+  row: EconomyProjectRow,
+  companyMap: Map<string, Company>
+): Company | null {
+  const cid = row.project.companyId?.trim();
+  if (cid && companyMap.has(cid)) {
+    return companyMap.get(cid) || null;
+  }
+  return row.company || null;
+}
+
+function buildCompanyCalculationBasis(
+  company: Company | null,
+  amountMode?: EconomyAmountMode
+): string {
+  const isVatExempt = company ? company.vatPayer === false : false;
+  if (isVatExempt) {
+    const basis = company?.vatExemptionBasis?.trim();
+    return basis
+      ? `Przychód ZW, koszt brutto (VAT nieodliczalny) — ${basis}`
+      : 'Przychód ZW, koszt brutto (VAT nieodliczalny)';
+  }
+  if (amountMode === 'gross') return 'Przychód i koszt brutto';
+  if (amountMode === 'net') return 'Przychód i koszt netto';
+  return 'Przychód i koszt netto/brutto (płatnik VAT)';
+}
+
+function compareCompanyGroupMeta(
+  a: { company: Company | null; companyLetter: string | null; companyName: string },
+  b: { company: Company | null; companyLetter: string | null; companyName: string }
+): number {
+  if (!a.company && b.company) return 1;
+  if (a.company && !b.company) return -1;
+  if (!a.company && !b.company) return 0;
+  const letterCmp = (a.companyLetter || '').localeCompare(b.companyLetter || '', 'pl');
+  if (letterCmp !== 0) return letterCmp;
+  return a.companyName.localeCompare(b.companyName, 'pl');
+}
+
+export function computeEconomyTotalsByCompany(
+  rows: EconomyProjectRow[],
+  companies: readonly Company[] = [],
+  todayIso: string = getTodayIso()
+): EconomyTotalsByCompanyResult {
+  const companyMap = new Map<string, Company>();
+  for (const comp of companies) {
+    if (comp && comp.id) companyMap.set(comp.id, comp);
+  }
+
+  const buckets = new Map<
+    string,
+    {
+      company: Company | null;
+      filterValue: EconomyCompanyFilter;
+      rows: EconomyProjectRow[];
+    }
+  >();
+
+  for (const row of rows) {
+    const company = resolveRowCompany(row, companyMap);
+    const key = company ? company.id : '__none';
+    const filterValue: EconomyCompanyFilter = company ? company.id : 'none';
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { company, filterValue, rows: [] };
+      buckets.set(key, bucket);
+    }
+    bucket.rows.push(row);
+  }
+
+  const groups: EconomyCompanySummaryRow[] = [];
+  for (const bucket of buckets.values()) {
+    const comp = bucket.company;
+    const isVatExempt = comp ? comp.vatPayer === false : false;
+    const vatPayer = !isVatExempt;
+    const vatExemptionBasis = comp?.vatExemptionBasis?.trim() || undefined;
+
+    const valueNet = addMoney(...bucket.rows.map((r) => r.valueNet));
+    const valueGross = addMoney(...bucket.rows.map((r) => r.valueGross));
+    const costsNet = addMoney(...bucket.rows.map((r) => r.costsNet));
+    const costsGross = addMoney(...bucket.rows.map((r) => r.costsGross));
+    const nominalCostsNet = addMoney(...bucket.rows.map((r) => r.nominalCostsNet));
+    const nominalCostsGross = addMoney(...bucket.rows.map((r) => r.nominalCostsGross));
+    const balanceNet = subtractMoney(valueNet, costsNet);
+    const balanceGross = subtractMoney(valueGross, costsGross);
+    const expectedInflowNet = addMoney(...bucket.rows.map((r) => r.expectedInflowNet));
+    const expectedInflowGross = addMoney(...bucket.rows.map((r) => r.expectedInflowGross));
+    const expectedOutflowNet = addMoney(...bucket.rows.map((r) => r.expectedOutflowNet));
+    const expectedOutflowGross = addMoney(...bucket.rows.map((r) => r.expectedOutflowGross));
+    const expectedBalanceNet = subtractMoney(expectedInflowNet, expectedOutflowNet);
+    const expectedBalanceGross = subtractMoney(expectedInflowGross, expectedOutflowGross);
+    const { nextPaymentDate, isNextPaymentOverdue } = pickNearestPaymentDate(
+      bucket.rows.map((r) => r.nextPaymentDate),
+      todayIso
+    );
+
+    groups.push({
+      companyId: comp ? comp.id : null,
+      filterValue: bucket.filterValue,
+      company: comp,
+      companyLetter: comp ? comp.letter : null,
+      companyName: comp ? comp.name : 'Bez firmy',
+      displayLabel: comp ? `${comp.letter} - ${comp.name}` : 'Bez firmy',
+      vatPayer,
+      isVatExempt,
+      vatStatusLabel: isVatExempt ? 'Zwolniona z VAT' : 'Płatnik VAT',
+      ...(vatExemptionBasis ? { vatExemptionBasis } : {}),
+      calculationBasis: buildCompanyCalculationBasis(comp),
+      count: bucket.rows.length,
+      valueNet,
+      valueGross,
+      costsNet,
+      costsGross,
+      nominalCostsNet,
+      nominalCostsGross,
+      balanceNet,
+      balanceGross,
+      expectedInflowNet,
+      expectedInflowGross,
+      expectedOutflowNet,
+      expectedOutflowGross,
+      expectedBalanceNet,
+      expectedBalanceGross,
+      nextPaymentDate,
+      isNextPaymentOverdue,
+    });
+  }
+
+  groups.sort(compareCompanyGroupMeta);
+
+  // Suma całkowita liczona wyłącznie z sum per firma (bez podwójnego liczenia)
+  const totalCount = groups.reduce((acc, g) => acc + g.count, 0);
+  const totalValueNet = addMoney(...groups.map((g) => g.valueNet));
+  const totalValueGross = addMoney(...groups.map((g) => g.valueGross));
+  const totalCostsNet = addMoney(...groups.map((g) => g.costsNet));
+  const totalCostsGross = addMoney(...groups.map((g) => g.costsGross));
+  const totalNominalCostsNet = addMoney(...groups.map((g) => g.nominalCostsNet));
+  const totalNominalCostsGross = addMoney(...groups.map((g) => g.nominalCostsGross));
+  const totalBalanceNet = subtractMoney(totalValueNet, totalCostsNet);
+  const totalBalanceGross = subtractMoney(totalValueGross, totalCostsGross);
+  const totalExpectedInflowNet = addMoney(...groups.map((g) => g.expectedInflowNet));
+  const totalExpectedInflowGross = addMoney(...groups.map((g) => g.expectedInflowGross));
+  const totalExpectedOutflowNet = addMoney(...groups.map((g) => g.expectedOutflowNet));
+  const totalExpectedOutflowGross = addMoney(...groups.map((g) => g.expectedOutflowGross));
+  const totalExpectedBalanceNet = subtractMoney(totalExpectedInflowNet, totalExpectedOutflowNet);
+  const totalExpectedBalanceGross = subtractMoney(totalExpectedInflowGross, totalExpectedOutflowGross);
+  const totalNearest = pickNearestPaymentDate(
+    groups.map((g) => g.nextPaymentDate),
+    todayIso
+  );
+  const hasVatExemptCompanies = groups.some((g) => g.isVatExempt);
+  const hasVatPayerCompanies = groups.some((g) => !g.isVatExempt);
+
+  const calculationBasis =
+    hasVatExemptCompanies && hasVatPayerCompanies
+      ? 'Suma ekonomiczna per firma (płatnicy VAT + firmy zwolnione z VAT)'
+      : hasVatExemptCompanies
+        ? 'Suma ekonomiczna per firma (przychód ZW, koszt brutto)'
+        : 'Suma ekonomiczna per firma (płatnicy VAT)';
+
+  return {
+    groups,
+    total: {
+      count: totalCount,
+      valueNet: totalValueNet,
+      valueGross: totalValueGross,
+      costsNet: totalCostsNet,
+      costsGross: totalCostsGross,
+      nominalCostsNet: totalNominalCostsNet,
+      nominalCostsGross: totalNominalCostsGross,
+      balanceNet: totalBalanceNet,
+      balanceGross: totalBalanceGross,
+      expectedInflowNet: totalExpectedInflowNet,
+      expectedInflowGross: totalExpectedInflowGross,
+      expectedOutflowNet: totalExpectedOutflowNet,
+      expectedOutflowGross: totalExpectedOutflowGross,
+      expectedBalanceNet: totalExpectedBalanceNet,
+      expectedBalanceGross: totalExpectedBalanceGross,
+      nextPaymentDate: totalNearest.nextPaymentDate,
+      isNextPaymentOverdue: totalNearest.isNextPaymentOverdue,
+      hasVatExemptCompanies,
+      hasVatPayerCompanies,
+      calculationBasis,
+    },
+  };
+}
+
+function emptyTypeByCompanyCell(): EconomyTypeByCompanyCell {
+  return {
+    count: 0,
+    valueNet: 0,
+    valueGross: 0,
+    costsNet: 0,
+    costsGross: 0,
+    balanceNet: 0,
+    balanceGross: 0,
+    expectedBalanceNet: 0,
+    expectedBalanceGross: 0,
+  };
+}
+
+function sumTypeByCompanyCells(cells: readonly EconomyTypeByCompanyCell[]): EconomyTypeByCompanyCell {
+  const count = cells.reduce((acc, c) => acc + c.count, 0);
+  const valueNet = addMoney(...cells.map((c) => c.valueNet));
+  const valueGross = addMoney(...cells.map((c) => c.valueGross));
+  const costsNet = addMoney(...cells.map((c) => c.costsNet));
+  const costsGross = addMoney(...cells.map((c) => c.costsGross));
+  const balanceNet = subtractMoney(valueNet, costsNet);
+  const balanceGross = subtractMoney(valueGross, costsGross);
+  const expectedBalanceNet = addMoney(...cells.map((c) => c.expectedBalanceNet));
+  const expectedBalanceGross = addMoney(...cells.map((c) => c.expectedBalanceGross));
+  return {
+    count,
+    valueNet,
+    valueGross,
+    costsNet,
+    costsGross,
+    balanceNet,
+    balanceGross,
+    expectedBalanceNet,
+    expectedBalanceGross,
+  };
+}
+
+export function computeEconomyTypeByCompanyMatrix(
+  rows: EconomyProjectRow[],
+  companies: readonly Company[] = [],
+  projectTypes?: readonly ProjectTypeOption[] | null
+): EconomyTypeByCompanyMatrixResult {
+  const companyMap = new Map<string, Company>();
+  for (const comp of companies) {
+    if (comp && comp.id) companyMap.set(comp.id, comp);
+  }
+  const typeMap = new Map<string, ProjectTypeOption>();
+  for (const t of projectTypes || []) {
+    if (t && t.id) typeMap.set(t.id, t);
+  }
+
+  const colMap = new Map<string, EconomyTypeByCompanyColumn>();
+  const rowMap = new Map<
+    string,
+    {
+      typeKey: string;
+      typeId?: string;
+      typeLabel: string;
+      buckets: Map<string, EconomyProjectRow[]>;
+    }
+  >();
+
+  for (const row of rows) {
+    const company = resolveRowCompany(row, companyMap);
+    const companyKey = company ? company.id : '__none';
+    if (!colMap.has(companyKey)) {
+      colMap.set(companyKey, {
+        companyKey,
+        companyId: company ? company.id : null,
+        filterValue: company ? company.id : 'none',
+        company,
+        letter: company ? company.letter : null,
+        name: company ? company.name : 'Bez firmy',
+        displayLabel: company ? `${company.letter} - ${company.name}` : 'Bez firmy',
+        isVatExempt: company ? company.vatPayer === false : false,
+      });
+    }
+
+    const rawTypeId = row.project.typeId?.trim() || undefined;
+    const typeKey = rawTypeId || '__unassigned';
+    const typeOpt = rawTypeId ? typeMap.get(rawTypeId) : undefined;
+    const typeLabel = typeOpt?.label || row.typeLabel || 'Bez rodzaju';
+
+    let typeEntry = rowMap.get(typeKey);
+    if (!typeEntry) {
+      typeEntry = {
+        typeKey,
+        ...(rawTypeId ? { typeId: rawTypeId } : {}),
+        typeLabel,
+        buckets: new Map(),
+      };
+      rowMap.set(typeKey, typeEntry);
+    }
+    const cellRows = typeEntry.buckets.get(companyKey) || [];
+    cellRows.push(row);
+    typeEntry.buckets.set(companyKey, cellRows);
+  }
+
+  const columns = Array.from(colMap.values()).sort((a, b) =>
+    compareCompanyGroupMeta(
+      { company: a.company, companyLetter: a.letter, companyName: a.name },
+      { company: b.company, companyLetter: b.letter, companyName: b.name }
+    )
+  );
+
+  const matrixRows: EconomyTypeByCompanyRow[] = Array.from(rowMap.values())
+    .sort((a, b) => {
+      if (a.typeKey === '__unassigned' && b.typeKey !== '__unassigned') return 1;
+      if (b.typeKey === '__unassigned' && a.typeKey !== '__unassigned') return -1;
+      return a.typeLabel.localeCompare(b.typeLabel, 'pl');
+    })
+    .map((entry) => {
+      const cells: Record<string, EconomyTypeByCompanyCell> = {};
+      const rowCells: EconomyTypeByCompanyCell[] = [];
+      for (const col of columns) {
+        const cellRows = entry.buckets.get(col.companyKey) || [];
+        if (cellRows.length === 0) {
+          const empty = emptyTypeByCompanyCell();
+          cells[col.companyKey] = empty;
+          continue;
+        }
+        const valueNet = addMoney(...cellRows.map((r) => r.valueNet));
+        const valueGross = addMoney(...cellRows.map((r) => r.valueGross));
+        const costsNet = addMoney(...cellRows.map((r) => r.costsNet));
+        const costsGross = addMoney(...cellRows.map((r) => r.costsGross));
+        const cell: EconomyTypeByCompanyCell = {
+          count: cellRows.length,
+          valueNet,
+          valueGross,
+          costsNet,
+          costsGross,
+          balanceNet: subtractMoney(valueNet, costsNet),
+          balanceGross: subtractMoney(valueGross, costsGross),
+          expectedBalanceNet: addMoney(...cellRows.map((r) => r.expectedBalanceNet)),
+          expectedBalanceGross: addMoney(...cellRows.map((r) => r.expectedBalanceGross)),
+        };
+        cells[col.companyKey] = cell;
+        rowCells.push(cell);
+      }
+      return {
+        typeKey: entry.typeKey,
+        ...(entry.typeId ? { typeId: entry.typeId } : {}),
+        typeLabel: entry.typeLabel,
+        cells,
+        total: sumTypeByCompanyCells(rowCells),
+      };
+    });
+
+  const columnTotals: Record<string, EconomyTypeByCompanyCell> = {};
+  for (const col of columns) {
+    columnTotals[col.companyKey] = sumTypeByCompanyCells(
+      matrixRows.map((r) => r.cells[col.companyKey]).filter(Boolean)
+    );
+  }
+
+  const grandTotal = sumTypeByCompanyCells(columns.map((col) => columnTotals[col.companyKey]));
+
+  return {
+    columns,
+    rows: matrixRows,
+    columnTotals,
+    grandTotal,
+  };
 }
 
 export type PaymentItemKind = 'cost' | 'tranche' | 'quotation' | 'milestone';
@@ -856,7 +1308,8 @@ export function exportEconomyCsv(
   rows: EconomyProjectRow[],
   amountMode: EconomyAmountMode,
   projectStatuses?: ProjectStatusOption[] | null,
-  projectTypes?: ProjectTypeOption[] | null
+  projectTypes?: ProjectTypeOption[] | null,
+  companies?: readonly Company[] | null
 ): string {
   const modeLabel = amountMode === 'gross' ? 'brutto' : 'netto';
   const headers = [
@@ -898,13 +1351,7 @@ export function exportEconomyCsv(
     const typeLabel = resolvedMeta?.type?.label || row.typeLabel || 'Bez rodzaju';
     const subtypeLabel = resolvedMeta?.subtype?.label || row.subtypeLabel || '';
     const vatStatusLabel = row.isVatExempt ? 'Zwolniona z VAT' : 'Płatnik VAT';
-    const calcBasis = row.isVatExempt
-      ? row.company?.vatExemptionBasis
-        ? `Przychód ZW, koszt brutto (VAT nieodliczalny) — ${row.company.vatExemptionBasis}`
-        : 'Przychód ZW, koszt brutto (VAT nieodliczalny)'
-      : amountMode === 'gross'
-        ? 'Przychód i koszt brutto'
-        : 'Przychód i koszt netto';
+    const calcBasis = buildCompanyCalculationBasis(row.company, amountMode);
 
     const cells = [
       row.project.key || '',
@@ -926,6 +1373,95 @@ export function exportEconomyCsv(
     ];
     lines.push(cells.map(formatCsvCell).join(';'));
   }
+
+  // Sekcja podsumowania wg firm
+  const resolvedCompanies =
+    companies && companies.length > 0
+      ? companies
+      : rows.map((r) => r.company).filter((c): c is Company => Boolean(c && c.id));
+  const companyTotals = computeEconomyTotalsByCompany(rows, resolvedCompanies);
+
+  lines.push('');
+  lines.push([formatCsvCell('Podsumowanie wg firm')].join(';'));
+  const summaryHeaders = [
+    'Firma',
+    'Liczba projektów',
+    `Wartość projektów (${modeLabel})`,
+    `Koszty (${modeLabel})`,
+    `Bilans (${modeLabel})`,
+    `Oczekiwane wpływy (${modeLabel})`,
+    `Oczekiwane wydatki (${modeLabel})`,
+    `Przewidywane płatności (${modeLabel})`,
+    'Najbliższy termin płatności',
+    'Status VAT firmy',
+    'Podstawa liczenia',
+  ];
+  lines.push(summaryHeaders.map(formatCsvCell).join(';'));
+
+  for (const group of companyTotals.groups) {
+    const val = amountMode === 'gross' ? group.valueGross : group.valueNet;
+    const cost = amountMode === 'gross' ? group.costsGross : group.costsNet;
+    const bal = amountMode === 'gross' ? group.balanceGross : group.balanceNet;
+    const inflow = amountMode === 'gross' ? group.expectedInflowGross : group.expectedInflowNet;
+    const outflow = amountMode === 'gross' ? group.expectedOutflowGross : group.expectedOutflowNet;
+    const expBal = amountMode === 'gross' ? group.expectedBalanceGross : group.expectedBalanceNet;
+    const calcBasis = buildCompanyCalculationBasis(group.company, amountMode);
+
+    const summaryCells = [
+      group.displayLabel,
+      String(group.count),
+      formatCsvNumber(val),
+      formatCsvNumber(cost),
+      formatCsvNumber(bal),
+      formatCsvNumber(inflow),
+      formatCsvNumber(outflow),
+      formatCsvNumber(expBal),
+      group.nextPaymentDate || '',
+      group.vatStatusLabel,
+      calcBasis,
+    ];
+    lines.push(summaryCells.map(formatCsvCell).join(';'));
+  }
+
+  const grandVal =
+    amountMode === 'gross' ? companyTotals.total.valueGross : companyTotals.total.valueNet;
+  const grandCost =
+    amountMode === 'gross' ? companyTotals.total.costsGross : companyTotals.total.costsNet;
+  const grandBal =
+    amountMode === 'gross' ? companyTotals.total.balanceGross : companyTotals.total.balanceNet;
+  const grandInflow =
+    amountMode === 'gross'
+      ? companyTotals.total.expectedInflowGross
+      : companyTotals.total.expectedInflowNet;
+  const grandOutflow =
+    amountMode === 'gross'
+      ? companyTotals.total.expectedOutflowGross
+      : companyTotals.total.expectedOutflowNet;
+  const grandExpBal =
+    amountMode === 'gross'
+      ? companyTotals.total.expectedBalanceGross
+      : companyTotals.total.expectedBalanceNet;
+  const grandVatStatus =
+    companyTotals.total.hasVatExemptCompanies && companyTotals.total.hasVatPayerCompanies
+      ? 'Mieszany (Płatnik VAT + Zwolniona z VAT)'
+      : companyTotals.total.hasVatExemptCompanies
+        ? 'Zwolniona z VAT'
+        : 'Płatnik VAT';
+
+  const totalCells = [
+    'Razem',
+    String(companyTotals.total.count),
+    formatCsvNumber(grandVal),
+    formatCsvNumber(grandCost),
+    formatCsvNumber(grandBal),
+    formatCsvNumber(grandInflow),
+    formatCsvNumber(grandOutflow),
+    formatCsvNumber(grandExpBal),
+    companyTotals.total.nextPaymentDate || '',
+    grandVatStatus,
+    companyTotals.total.calculationBasis,
+  ];
+  lines.push(totalCells.map(formatCsvCell).join(';'));
 
   return `\uFEFF${lines.join('\r\n')}`;
 }
