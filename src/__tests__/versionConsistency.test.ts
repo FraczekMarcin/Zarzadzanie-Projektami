@@ -5,7 +5,7 @@ import os from 'os';
 import http from 'http';
 import { getLocalInstalledVersion } from '../server/config.js';
 import { CURRENT_APP_VERSION } from '../data/dockerConfig.js';
-import { generateLinuxCronBackupScript } from '../utils/autoBackup.js';
+import { generateLinuxCronBackupScript } from '../utils/backupHelpers.js';
 import { createApp } from '../../server.js';
 
 const ROOT_DIR = path.resolve(__dirname, '..', '..');

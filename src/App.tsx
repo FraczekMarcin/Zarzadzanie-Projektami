@@ -54,7 +54,7 @@ const GoogleCalendarSyncModal = lazy(loadGoogleCalendarSyncModal);
 import { useFocusTrap } from './utils/useFocusTrap';
 import { getNextProjectCode } from './utils/projectCode';
 import { downloadIcsFile } from './utils/calendar';
-import { getAutoBackupConfig, createAutoBackupSnapshot } from './utils/autoBackup';
+import { cleanupLegacyMockBackupStorage } from './utils/backupHelpers';
 import { ThemeMode, getThemePreference, setThemePreference, initThemeListener } from './utils/theme';
 import { CURRENT_APP_VERSION, GITHUB_REPO_URL } from './data/dockerConfig';
 import { isDemoProject } from './utils/demoData';
@@ -285,12 +285,15 @@ export default function App() {
     return false;
   });
 
+  const [backupMigrationBannerVersion, setBackupMigrationBannerVersion] = useState(0);
+
   const closeEventSourceRef = useRef<() => void>(() => {});
   const logActivityRef = useRef<(action: string, taskId?: string, details?: string) => void>(() => {});
   const taskDeleteModalRef = useRef<HTMLDivElement>(null);
 
-  // Initialize theme listener on mount
+  // Initialize theme listener and clean legacy mock backup localStorage keys on mount
   useEffect(() => {
+    cleanupLegacyMockBackupStorage();
     const cleanup = initThemeListener((isDark) => {
       setThemeMode(getThemePreference());
     });
@@ -454,39 +457,54 @@ export default function App() {
     } catch {}
   }, [isAuthenticated]);
 
+  const isBackupMigrationBannerDismissed = useMemo(() => {
+    if (!currentUser || currentUser.role !== 'admin') return true;
+    try {
+      const storageKey = `zp_backup_mock_migration_notice_v1_${currentUser.id}`;
+      return localStorage.getItem(storageKey) === '1';
+    } catch {
+      return false;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser, backupMigrationBannerVersion]);
+
+  const dismissBackupMigrationBanner = useCallback(() => {
+    if (!currentUser) return;
+    try {
+      localStorage.setItem(`zp_backup_mock_migration_notice_v1_${currentUser.id}`, '1');
+    } catch {}
+    setBackupMigrationBannerVersion((v) => v + 1);
+  }, [currentUser]);
+
+  const fetchBackupStatus = useCallback(async () => {
+    if (!isAuthenticated) return;
+    try {
+      const res = await fetch('/api/backup/status', { credentials: 'same-origin' });
+      if (res.ok) {
+        const data = await res.json();
+        setServerBackupStatus(data);
+        setIsBackupActive(Boolean(data.active));
+      } else {
+        setIsBackupActive(false);
+      }
+    } catch {
+      setIsBackupActive(false);
+    }
+  }, [isAuthenticated]);
+
   // Odpytuj endpoint /api/backup/status - co 5 minut, pomijaj gdy document.hidden
   useEffect(() => {
     if (!isAuthenticated) return;
-    let isMounted = true;
-    const fetchBackupStatus = async () => {
+    const poll = () => {
       if (document.hidden) return;
-      try {
-        const res = await fetch('/api/backup/status', { credentials: 'same-origin' });
-        if (res.ok) {
-          const data = await res.json();
-          if (isMounted) {
-            setServerBackupStatus(data);
-            setIsBackupActive(Boolean(data.active));
-          }
-        } else {
-          if (isMounted) {
-            setIsBackupActive(false);
-          }
-        }
-      } catch {
-        if (isMounted) {
-          setIsBackupActive(false);
-        }
-      }
+      void fetchBackupStatus();
     };
-
-    fetchBackupStatus();
-    const interval = setInterval(fetchBackupStatus, 300000); // 5 minut (300 000 ms)
+    poll();
+    const interval = setInterval(poll, 300000); // 5 minut (300 000 ms)
     return () => {
-      isMounted = false;
       clearInterval(interval);
     };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, fetchBackupStatus]);
 
   const {
     hasLoadedState,
@@ -526,43 +544,6 @@ export default function App() {
     },
   });
 
-  // Periodic Auto-Backup Engine
-  useEffect(() => {
-    const checkAndRunAutoBackup = () => {
-      try {
-        const config = getAutoBackupConfig();
-        if (!config.enabled) return;
-
-        const now = Date.now();
-        const last = config.lastBackupTime ? new Date(config.lastBackupTime).getTime() : 0;
-        const intervalMs = (config.intervalMinutes || 60) * 60 * 1000;
-
-        if (!last || now - last >= intervalMs) {
-          const snapshot = createAutoBackupSnapshot({
-            projects,
-            tasks,
-            users,
-            comments,
-            activityLogs,
-          });
-          setNotificationToast({
-            message: `Automatyczna kopia zapasowa zapisana: ${snapshot.filename}`,
-            type: 'success',
-          });
-        }
-      } catch (err) {
-        console.warn('Auto backup engine error:', err);
-      }
-    };
-
-    const initialTimer = setTimeout(checkAndRunAutoBackup, 4000);
-    const intervalTimer = setInterval(checkAndRunAutoBackup, 60000);
-
-    return () => {
-      clearTimeout(initialTimer);
-      clearInterval(intervalTimer);
-    };
-  }, [projects, tasks, users, comments, activityLogs]);
 
   // Pobierz konfigurację retencji kosza po zalogowaniu i po zamknięciu ustawień
   useEffect(() => {
@@ -1362,8 +1343,12 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setSettingsTab('backup');
-                  setIsSettingsModalOpen(true);
+                  if (currentUser?.role === 'admin') {
+                    setSettingsTab('backup');
+                    setIsSettingsModalOpen(true);
+                  } else {
+                    setIsArchiveModalOpen(true);
+                  }
                 }}
                 aria-label={
                   isBackupActive
@@ -1823,6 +1808,42 @@ export default function App() {
 
       {/* 3. MAIN WORKSPACE VIEWPORT (ciemny motyw obejmuje cały obszar roboczy) */}
       <main id="main-content" tabIndex={-1} className="flex-1 min-h-0 flex flex-col overflow-hidden py-2.5 sm:py-3 px-2 sm:px-3 lg:px-4 w-full max-w-none bg-slate-50/50 dark:bg-slate-950 transition-colors focus:outline-none">
+        {currentUser?.role === 'admin' && !isBackupMigrationBannerDismissed && (
+          <div
+            role="region"
+            aria-label="Informacja o zmianach w systemie kopii zapasowych"
+            className="shrink-0 mb-3 px-4 py-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-100 text-xs flex flex-wrap items-center justify-between gap-3 shadow-2xs"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-800 dark:text-amber-300 shrink-0" aria-hidden="true" />
+              <span>
+                Dotychczasowe komunikaty o wysyłce na FTP lub NAS w aplikacji były symulacją. Skonfiguruj prawdziwe cele w Ustawienia &gt; Kopie zapasowe.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  dismissBackupMigrationBanner();
+                  setSettingsTab('backup');
+                  setIsSettingsModalOpen(true);
+                }}
+                className="px-3 py-1 rounded bg-amber-800 hover:bg-amber-900 text-white font-semibold transition-colors"
+              >
+                Przejdź do kopii zapasowych
+              </button>
+              <button
+                type="button"
+                onClick={dismissBackupMigrationBanner}
+                aria-label="Zamknij informację o migracji kopii zapasowych"
+                className="p-1 rounded text-amber-900 dark:text-amber-200 hover:bg-amber-200/60 dark:hover:bg-amber-900/60 transition-colors"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {currentUser?.role === 'admin' && smtpConfigured === false && !isSmtpBannerDismissed && (
           <div
             role="region"
@@ -2202,6 +2223,9 @@ export default function App() {
             onRefreshUsers={refreshUsersList}
             onUpdateUserPassword={handleUpdateUserPassword}
             initialTab={settingsTab}
+            isBackupActive={isBackupActive}
+            onRefreshBackupStatus={fetchBackupStatus}
+            appTimezone={appTimezone}
           />
         </Suspense>
       )}
@@ -2222,7 +2246,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Archiving & Backup Modal (Google Drive, FTP/SFTP, Zrzuty SQL) */}
+      {/* Eksport danych widocznych dla mnie (CSV/JSON) */}
       {isArchiveModalOpen && (
         <Suspense fallback={null}>
           <ArchiveBackupModal
@@ -2232,14 +2256,6 @@ export default function App() {
             tasks={tasksWithProgress}
             users={users}
             comments={comments}
-            activityLogs={activityLogs}
-            onRestoreData={({ projects: p, tasks: t, users: u, comments: c }) => {
-              if (p) setProjects(p);
-              if (t) setTasks(t);
-              if (u) setUsers(u);
-              if (c) setComments(c);
-            }}
-            onLogActivity={(action, entityId, details) => logActivity(action, entityId, details)}
           />
         </Suspense>
       )}

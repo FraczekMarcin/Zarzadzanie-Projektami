@@ -61,13 +61,6 @@ const SETTINGS_TABS: Array<{ key: string; name: string }> = [
   { key: 'settings-calendar', name: 'Kalendarz Google' },
 ];
 
-const ARCHIVE_TABS: Array<{ key: string; name: string }> = [
-  { key: 'archive-backup-auto', name: 'Automatyczne Kopie (Harmonogram)' },
-  { key: 'archive-backup-gdrive', name: 'Google Drive' },
-  { key: 'archive-backup-ftp', name: 'Serwer FTP / SFTP' },
-  { key: 'archive-backup-local', name: 'Zrzuty SQL & Pliki Lokalne' },
-  { key: 'archive-backup-history', name: 'Historia Zrzutów' },
-];
 
 async function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -797,7 +790,26 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
           await expect(settingsDialog.getByText('Ładowanie konfiguracji uprawnień...')).toHaveCount(0);
           await expect(settingsDialog.getByRole('button', { name: 'Zapisz uprawnienia ról' })).toBeVisible();
         }
+        if (tabSpec.key === 'settings-backup') {
+          await expect(settingsDialog.getByRole('heading', { name: 'Stan', exact: true })).toBeVisible();
+        }
         await scanView(page, scanResults, tabSpec.key, `Ustawienia: ${tabSpec.name}`, theme);
+
+        if (tabSpec.key === 'settings-backup') {
+          await settingsDialog.getByRole('button', { name: 'Dodaj cel', exact: true }).click();
+          const backupTargetDialog = page.getByRole('dialog', { name: /Dodaj cel kopii zapasowej/i });
+          await expect(backupTargetDialog).toBeVisible();
+          await scanView(page, scanResults, 'backup-target-modal', 'Kopie zapasowe: Dodaj cel', theme);
+          await backupTargetDialog.getByRole('button', { name: 'Anuluj', exact: true }).click();
+          await expect(backupTargetDialog).toHaveCount(0);
+
+          await settingsDialog.getByRole('button', { name: 'Wyślij teraz', exact: true }).click();
+          const backupConfirmDialog = page.getByRole('dialog', { name: /Wykonaj i wyślij kopię zapasową teraz/i });
+          await expect(backupConfirmDialog).toBeVisible();
+          await scanView(page, scanResults, 'backup-confirm-modal', 'Kopie zapasowe: Potwierdzenie wysyłki', theme);
+          await backupConfirmDialog.getByRole('button', { name: 'Anuluj', exact: true }).click();
+          await expect(backupConfirmDialog).toHaveCount(0);
+        }
 
         if (tabSpec.key === 'settings-templates') {
           await settingsDialog.getByRole('button', { name: 'Duplikuj', exact: true }).first().click();
@@ -826,25 +838,19 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
       await calendarDialog.getByRole('button', { name: 'Zamknij okno synchronizacji z Kalendarzem Google' }).click();
       await expect(calendarDialog).toHaveCount(0);
 
-      // 9b. Centrum Archiwizacji & Automatycznych Kopii Zapasowych (ArchiveBackupModal — wszystkie 5 zakładek)
+      // 9b. Eksport danych widocznych dla mnie (CSV/JSON)
       await page.getByRole('button', { name: 'Ustawienia systemu' }).click();
       const settingsDialogArchive = page.getByRole('dialog', { name: /Ustawienia Pracowni/i });
       await expect(settingsDialogArchive).toBeVisible();
-      await settingsDialogArchive.getByRole('tab', { name: /Kopie Zapasowe/i }).click();
-      await settingsDialogArchive.getByRole('button', { name: /Otwórz pełny moduł archiwizacji/i }).click();
+      await settingsDialogArchive.getByRole('button', { name: /Eksport danych widocznych dla mnie/i }).click();
       await expect(settingsDialogArchive).toHaveCount(0);
 
-      const archiveDialog = page.getByRole('dialog', { name: /Centrum Archiwizacji/i });
-      await expect(archiveDialog).toBeVisible();
-      for (const tabSpec of ARCHIVE_TABS) {
-        const escaped = tabSpec.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const tab = archiveDialog.getByRole('tab', { name: new RegExp(escaped, 'i') });
-        await tab.click();
-        await expect(tab).toHaveAttribute('aria-selected', 'true');
-        await scanView(page, scanResults, tabSpec.key, `Archiwizacja: ${tabSpec.name}`, theme);
-      }
-      await archiveDialog.getByRole('button', { name: 'Zamknij centrum archiwizacji' }).click();
-      await expect(archiveDialog).toHaveCount(0);
+      const exportDialog = page.getByRole('dialog', { name: /Eksport danych widocznych dla mnie/i });
+      await expect(exportDialog).toBeVisible();
+      await expect(exportDialog.getByText(/To NIE jest kopia zapasowa systemu/i)).toBeVisible();
+      await scanView(page, scanResults, 'archive-export-modal', 'Eksport danych widocznych dla użytkownika', theme);
+      await exportDialog.getByRole('button', { name: 'Zamknij okno eksportu danych' }).click();
+      await expect(exportDialog).toHaveCount(0);
 
       // 10. Okno konta użytkownika — zakładka Zaufane urządzenia
       await page.getByRole('button', { name: new RegExp(`Konto użytkownika: ${ADMIN_NAME}`, 'i') }).click();

@@ -22,7 +22,6 @@ import {
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { ThemeMode, getThemePreference, setThemePreference } from '../utils/theme';
 import { CURRENT_APP_VERSION } from '../data/dockerConfig';
-import { getAutoBackupConfig, saveAutoBackupConfig } from '../utils/autoBackup';
 import { User, Project, Task, Company, ProjectNumberingSettings, Client, Contractor } from '../types';
 import { can } from '../utils/permissions';
 import { canEditContractorsModule } from '../utils/contractors';
@@ -129,6 +128,9 @@ interface SettingsModalProps {
     currentPass?: string
   ) => Promise<import('../hooks/useFormSubmit').FormSubmitResult | boolean | void> | void;
   initialTab?: SettingsTab;
+  isBackupActive?: boolean;
+  onRefreshBackupStatus?: () => void;
+  appTimezone?: string;
 }
 
 const SettingsTabLoader: React.FC = () => (
@@ -163,6 +165,9 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
   onRefreshUsers,
   onUpdateUserPassword,
   initialTab = 'theme',
+  isBackupActive = false,
+  onRefreshBackupStatus,
+  appTimezone = 'Europe/Warsaw',
 }) => {
   const modalRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -186,30 +191,29 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
 
   useFocusTrap({ isOpen, onClose: requestClose, containerRef: modalRef });
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const resolvedInitialTab =
+    initialTab === 'backup' && currentUser?.role !== 'admin' ? 'theme' : initialTab;
+  const [activeTab, setActiveTab] = useState<SettingsTab>(resolvedInitialTab);
   const [permissionsSubtab, setPermissionsSubtab] = useState<PermissionsSubtab>('roles');
   const [permissionsTargetUserId, setPermissionsTargetUserId] = useState<string | null>(null);
   const [currentTheme, setCurrentTheme] = useState<ThemeMode>('system');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [backupEnabled, setBackupEnabled] = useState(false);
-  const [backupInterval, setBackupInterval] = useState(60);
   const { deadlineWarningDays: warningDays } = useVariables();
 
   useEffect(() => {
     if (initialTab) {
-      setActiveTab(initialTab);
+      setActiveTab(
+        initialTab === 'backup' && currentUser?.role !== 'admin' ? 'theme' : initialTab
+      );
     }
     if (!isOpen) {
       setPermissionsTargetUserId(null);
       setPermissionsSubtab('roles');
     }
-  }, [initialTab, isOpen]);
+  }, [initialTab, isOpen, currentUser?.role]);
 
   useEffect(() => {
     setCurrentTheme(getThemePreference());
-    const config = getAutoBackupConfig();
-    setBackupEnabled(config.enabled);
-    setBackupInterval(config.intervalMinutes || 60);
   }, [isOpen, hasUpdateAvailable]);
 
   if (!isOpen) return null;
@@ -228,24 +232,6 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(null), 2500);
     }
-  };
-
-  const handleToggleBackup = (enabled: boolean) => {
-    setBackupEnabled(enabled);
-    saveAutoBackupConfig({
-      enabled,
-      intervalMinutes: backupInterval,
-      retentionCount: 15,
-    });
-  };
-
-  const handleChangeBackupInterval = (intervalMinutes: number) => {
-    setBackupInterval(intervalMinutes);
-    saveAutoBackupConfig({
-      enabled: true,
-      intervalMinutes,
-      retentionCount: 15,
-    });
   };
 
   return (
@@ -639,25 +625,27 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
                 </div>
               </button>
 
-              {/* Backup Tab */}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'backup'}
-                onClick={() => setActiveTab('backup')}
-                className={`w-full px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-colors ${
-                  activeTab === 'backup'
-                    ? 'bg-sky-700 text-white shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <HardDrive className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Kopie Zapasowe</span>
-                </div>
-                <span className={`w-2 h-2 rounded-full ${backupEnabled ? 'bg-emerald-500' : 'bg-rose-500'}`} aria-hidden="true" />
-                <span className="sr-only">{backupEnabled ? '(Włączone)' : '(Wyłączone)'}</span>
-              </button>
+              {/* Backup Tab (Admin only) */}
+              {currentUser?.role === 'admin' && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'backup'}
+                  onClick={() => setActiveTab('backup')}
+                  className={`w-full px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-colors ${
+                    activeTab === 'backup'
+                      ? 'bg-sky-700 text-white shadow-xs'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <HardDrive className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Kopie Zapasowe</span>
+                  </div>
+                  <span className={`w-2 h-2 rounded-full ${isBackupActive ? 'bg-emerald-500' : 'bg-rose-500'}`} aria-hidden="true" />
+                  <span className="sr-only">{isBackupActive ? '(Aktywne)' : '(Brak świeżej kopii)'}</span>
+                </button>
+              )}
             </div>
 
             {/* Bottom info in sidebar */}
@@ -824,14 +812,14 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
                 />
               )}
 
-              {activeTab === 'backup' && (
+              {activeTab === 'backup' && currentUser?.role === 'admin' && (
                 <BackupTab
-                  backupEnabled={backupEnabled}
-                  backupInterval={backupInterval}
-                  onToggleBackup={handleToggleBackup}
-                  onChangeBackupInterval={handleChangeBackupInterval}
+                  isOpen={isOpen}
+                  currentUser={currentUser}
+                  appTimezone={appTimezone}
                   onClose={onClose}
                   onOpenArchiveModal={onOpenArchiveModal}
+                  onRefreshBackupStatus={onRefreshBackupStatus}
                 />
               )}
             </Suspense>
@@ -839,7 +827,21 @@ const SettingsModalContent: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Modal Bottom Footer */}
-        <div className="px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/80 flex items-center justify-end shrink-0">
+        <div className="px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/80 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div>
+            {onOpenArchiveModal && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenArchiveModal();
+                }}
+                className="px-3 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold transition-colors"
+              >
+                Eksport danych widocznych dla mnie (CSV/JSON)
+              </button>
+            )}
+          </div>
           <button
             ref={closeButtonRef}
             type="button"
