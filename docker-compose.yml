@@ -43,6 +43,7 @@ services:
     volumes:
       - zarzadzanie_app_data:/app/data
       - ./backups:/app/backups:ro
+      - ${BACKUP_REMOTE_DIR:-./backups-remote}:/app/backups-remote
     networks:
       - zarzadzanie_net
 

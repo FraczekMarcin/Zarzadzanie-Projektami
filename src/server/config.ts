@@ -41,6 +41,8 @@ export interface CreateAppOptions {
   backupMaxAgeHours?: number;
   backupAlertEmails?: string[];
   backupWatchDisableTimers?: boolean;
+  backupsDisableTimers?: boolean;
+  backupAdaptersOverride?: Record<string, any>;
   trashCleanupDisableTimers?: boolean;
   remindersDisableTimers?: boolean;
   weeklySummaryDisableTimers?: boolean;

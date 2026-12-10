@@ -45,6 +45,7 @@ export interface AppState {
   weeklySummaryState?: any;
   tenderReminderState?: any;
   contractorReminderState?: any;
+  backupState?: any;
   trustedDevices?: TrustedDeviceRecord[];
   variables?: ServerVariablesState;
   updatedAt?: string;

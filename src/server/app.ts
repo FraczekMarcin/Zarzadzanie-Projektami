@@ -38,6 +38,8 @@ import { createTenderReminderService } from './tenderReminders.js';
 import { registerTenderReminderRoutes } from './routes/tenderReminders.js';
 import { createContractorReminderService } from './contractorReminders.js';
 import { registerContractorReminderRoutes } from './routes/contractorReminders.js';
+import { createBackupService } from './backups/service.js';
+import { registerBackupRoutes } from './routes/backups.js';
 import {
   reconcileLeafTasksConsistency,
   recomputeAllProjectsProgress,
@@ -110,12 +112,22 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     clientOverride: options.googleSyncClient,
     disableTimers: options.googleSyncDisableTimers,
   });
+  let invalidateBackupStatusCache: (() => void) | null = null;
+  const backupService = createBackupService({
+    config,
+    stateStore,
+    settingsService,
+    adaptersOverride: options.backupAdaptersOverride,
+    disableTimers: options.backupsDisableTimers ?? options.remindersDisableTimers,
+    onBackupCompleted: () => invalidateBackupStatusCache?.(),
+  });
   const backupWatch = createBackupWatchService({
     config,
     stateStore,
     mailer,
     disableTimers: options.backupWatchDisableTimers,
     checkStatusOverride: options.backupStatusCheckOverride,
+    getTargetStatuses: () => backupService.getTargetHealthSummaries(),
     mailerOverride: options.backupAlertMailer,
   });
   const diskWatch = createDiskWatchService({
@@ -153,13 +165,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
   const runContractorRemindersOnTick = !(
     options.contractorRemindersDisableTimers ?? options.remindersDisableTimers
   );
+  const runBackupsOnTick = !(
+    options.backupsDisableTimers ?? options.remindersDisableTimers
+  );
   const reminderService = createReminderService({
     stateStore,
     settingsService,
     mailer,
     disableTimers: options.remindersDisableTimers,
     onTick:
-      runWeeklySummaryOnTick || runTenderRemindersOnTick || runContractorRemindersOnTick
+      runWeeklySummaryOnTick || runTenderRemindersOnTick || runContractorRemindersOnTick || runBackupsOnTick
         ? async () => {
             if (runWeeklySummaryOnTick) {
               await weeklySummaryService.tick();
@@ -169,6 +184,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
             }
             if (runContractorRemindersOnTick) {
               await contractorReminderService.tick();
+            }
+            if (runBackupsOnTick) {
+              await backupService.tick();
             }
           }
         : undefined,
@@ -182,6 +200,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     if (closed) return;
     closed = true;
 
+    backupService.stop();
     contractorReminderService.stop();
     tenderReminderService.stop();
     weeklySummaryService.stop();
@@ -219,13 +238,15 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     await trustedDevicesService.start();
     await reminderService.start();
 
-    registerSystemRoutes(app, {
+    const systemRoutesHandle = registerSystemRoutes(app, {
       config,
       stateStore,
       sessionStore,
       settingsService,
       diskStatusCheckOverride: options.diskStatusCheckOverride,
+      getBackupTargetStatuses: () => backupService.getTargetHealthSummaries(),
     });
+    invalidateBackupStatusCache = systemRoutesHandle.invalidateBackupStatusCache;
     registerAuthRoutes(app, {
       config,
       stateStore,
@@ -277,6 +298,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
       settingsService,
       mailer,
       contractorReminderService,
+    });
+    registerBackupRoutes(app, {
+      stateStore,
+      sessionStore,
+      security,
+      backupService,
     });
     eventsHandle = registerEventRoutes(app, { stateStore, sessionStore });
     registerPermissionRoutes(app, {

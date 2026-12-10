@@ -24,6 +24,11 @@ export type SecurityEventType =
   | 'google_sync_completed'
   | 'backup_stale'
   | 'backup_recovered'
+  | 'backup_target_changed'
+  | 'backup_created'
+  | 'backup_upload_succeeded'
+  | 'backup_upload_failed'
+  | 'backup_host_key_changed'
   | 'settings_changed'
   | 'smtp_test_sent'
   | 'smtp_test_failed'
@@ -198,6 +203,11 @@ export const SECURITY_EVENT_LABELS: Record<SecurityEventType, string> = {
   google_sync_completed: 'Zakończenie synchronizacji z Google Calendar',
   backup_stale: 'Brak świeżej kopii zapasowej',
   backup_recovered: 'Kopia zapasowa znów aktualna',
+  backup_target_changed: 'Zmiana konfiguracji celów kopii zapasowych',
+  backup_created: 'Utworzono migawkę kopii zapasowej',
+  backup_upload_succeeded: 'Wysłano kopię zapasową na cel zewnętrzny',
+  backup_upload_failed: 'Błąd wysyłki kopii zapasowej na cel zewnętrzny',
+  backup_host_key_changed: 'Wykryto zmianę klucza hosta SFTP',
   settings_changed: 'Zmiana ustawień administratora',
   smtp_test_sent: 'Wysłano wiadomość testową SMTP',
   smtp_test_failed: 'Błąd wysyłki testowej SMTP',

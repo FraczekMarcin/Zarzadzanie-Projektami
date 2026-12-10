@@ -270,7 +270,53 @@ BACKUP_PASSPHRASE_FILE=/opt/zarzadzanie-projektami/backup.key /opt/zarzadzanie-p
 
 ## 🌐 Kopia poza serwerem
 
-Aby zabezpieczyć dane przed awarią dysku lub całego serwera, `backup.sh` może automatycznie kopiować nową kopię (lokalnie zachowując jej oryginał i wykonując rotację) do dodatkowej lokalizacji:
+Aby zabezpieczyć dane przed awarią dysku lub całego serwera, system oferuje dwa uzupełniające się mechanizmy:
+
+### 1. Wbudowane kopie zapasowe z poziomu aplikacji (API / serwer)
+Serwer aplikacji wykonuje codzienne migawki stanu (domyślnie o `03:00` w strefie `REMINDER_TIMEZONE`, przechowywane w `<DATA_DIR>/backups/` z lokalną retencją **14 kopii / 30 dni**, minimum 7 kopii) oraz wysyła je do skonfigurowanych celów zdalnych (**do 5 celów**):
+- **FTP / FTPS** (jawny TLS z opcją zaufania samopodpisanemu certyfikatowi),
+- **SFTP** (uwierzytelnianie hasłem lub kluczem prywatnym SSH oraz weryfikacja odcisku klucza hosta **TOFU SHA-256** z jawnym potwierdzeniem zmiany klucza),
+- **SMB / Samba** (`SMB2` / `SMB3` przez `smbclient` w kontenerze Docker z tymczasowym plikiem poświadczeń `0600` w `/tmp`),
+- **Katalog sieciowy / zamontowany udział na hoście** (np. `/app/backups-remote`).
+
+Wszystkie archiwa można opcjonalnie szyfrować algorytmem **AES-256-CBC (PBKDF2, 600 000 iteracji, salt)** kompatybilnym z `backup.sh`. W razie błędu wysyłki harmonogram wykonuje automatycznie do **3 ponownych prób co 5 minut**, a po 3 kolejnych błędach, zmianie klucza SFTP lub braku udanej kopii dłużej niż `BACKUP_MAX_AGE_HOURS` rejestruje zdarzenie i wysyła alert e-mail (jeśli skonfigurowano SMTP).
+
+### 2. Montowanie udziału SMB/CIFS na hoście dla katalogu `/app/backups-remote` (alternatywa dla klienta SMB)
+Zamiast podawać dane logowania SMB wewnątrz aplikacji, udział NAS/Windows możesz zamontować bezpośrednio w systemie Linux hosta i wskazać go kontenerowi przez zmienną `BACKUP_REMOTE_DIR` (mapowaną do `/app/backups-remote`):
+
+1. Zainstaluj obsługę CIFS na hoście:
+   ```bash
+   sudo apt-get update && sudo apt-get install -y cifs-utils
+   ```
+2. Utwórz bezpieczny plik poświadczeń (`chmod 600`):
+   ```bash
+   sudo install -d -m 700 /etc/samba
+   sudo tee /etc/samba/zp-creds >/dev/null <<'EOF'
+   username=konto_backup
+   password=silne_haslo_udzialu
+   domain=WORKGROUP
+   EOF
+   sudo chmod 600 /etc/samba/zp-creds
+   ```
+3. Przygotuj katalog montowania dla użytkownika kontenera (`UID=1001`, `GID=1001`) i dodaj wpis w `/etc/fstab`:
+   ```bash
+   sudo mkdir -p /opt/zarzadzanie-projektami/backups-remote
+   sudo chown 1001:1001 /opt/zarzadzanie-projektami/backups-remote
+   ```
+   Przykładowy wpis w `/etc/fstab` (SMB 3.0, z dopasowaniem właściciela do `appuser`):
+   ```fstab
+   //nas.firma.local/zp-backups  /opt/zarzadzanie-projektami/backups-remote  cifs  credentials=/etc/samba/zp-creds,vers=3.0,uid=1001,gid=1001,file_mode=0600,dir_mode=0700,_netdev,nofail  0  0
+   ```
+4. Zamontuj udział i zrestartuj kontener:
+   ```bash
+   sudo mount -a
+   # W .env opcjonalnie ustaw inną ścieżkę: BACKUP_REMOTE_DIR=/mnt/nas/zp-backups
+   docker compose up -d
+   ```
+   W konfiguracji celu typu **Katalog lokalny / sieciowy** wskaż wówczas ścieżkę `/app/backups-remote`.
+
+### 3. Skrypt `backup.sh` na hoście
+Skrypt `backup.sh` uruchamiany przez Cron również potrafi kopiować archiwum poza serwer (z zachowaniem kopii lokalnej):
 
 - **Lokalny udział / zamontowany NAS (`BACKUP_COPY_DIR`):**
   ```bash
@@ -428,6 +474,7 @@ Wszystkie poniższe zmienne można skonfigurować w pliku `.env` (wzór wdrożen
 | `DATA_DIR` | `./data` (dev) / `/app/data` (prod) | Opcjonalna | Katalog trwałych plików danych (`app_state.json`, `sessions.json`, `security_log.jsonl`). |
 | `STORAGE` | `json` | Opcjonalna | Wybór warstwy utrwalania stanu (`json`). |
 | `BACKUP_DIR` | `./backups` / `/opt/zarzadzanie-projektami/backups` | Opcjonalna | Dodatkowy katalog przeszukiwany przez `GET /api/backup/status` w celu wyznaczania statusu kopii w interfejsie. |
+| `BACKUP_REMOTE_DIR` | `./backups-remote` | Opcjonalna (Docker) | Ścieżka katalogu na hoście (np. zamontowanego udziału NAS/CIFS) mapowana do `/app/backups-remote` w kontenerze. |
 | `BACKUP_MAX_AGE_HOURS` | `36` | Opcjonalna | Maksymalny dopuszczalny wiek najnowszej kopii zapasowej (w godzinach) przed oznaczeniem kopii jako nieaktualnej i wysłaniem alertu. |
 | `BACKUP_ALERT_EMAILS` | `""` | Opcjonalna | Lista adresów e-mail (rozdzielona przecinkami) do wysyłki alertów o braku świeżej kopii zapasowej i niskim wolnym miejscu na dysku; gdy pusta, używa adresów aktywnych administratorów (wymaga SMTP). |
 | `DISK_ALERT_PERCENT` | `10` | Opcjonalna | Próg procentowy wolnego miejsca na dysku (`DATA_DIR`), poniżej którego wysyłane jest powiadomienie e-mail do administratorów. |

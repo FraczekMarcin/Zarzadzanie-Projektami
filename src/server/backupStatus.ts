@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { parseBackupFilename } from '../utils/backupFiles.js';
+import type { BackupTargetHealthSummary } from './backups/service.js';
 import { logger } from './logger.js';
 
 export const DEFAULT_BACKUP_MAX_AGE_HOURS = 36;
@@ -19,6 +20,7 @@ export interface BackupStatusResult {
   totalBackups?: number;
   maxAgeHours: number;
   message: string;
+  targets?: BackupTargetHealthSummary[];
 }
 
 export interface ComputeBackupStatusOptions {
@@ -26,6 +28,7 @@ export interface ComputeBackupStatusOptions {
   backupDir?: string;
   maxAgeHours?: number;
   nowMs?: number;
+  targets?: BackupTargetHealthSummary[];
 }
 
 export async function computeBackupStatus(
@@ -84,12 +87,18 @@ export async function computeBackupStatus(
     }
   }
 
+  const targetsPayload =
+    Array.isArray(options.targets) && options.targets.length > 0
+      ? { targets: options.targets }
+      : {};
+
   if (foundBackups.length === 0) {
     return {
       active: false,
       lastBackup: null,
       maxAgeHours,
       message: 'Brak kopii zapasowej na serwerze',
+      ...targetsPayload,
     };
   }
 
@@ -114,5 +123,6 @@ export async function computeBackupStatus(
     message: isRecent
       ? `Ostatnia kopia wykonana pomyślnie w ciągu ostatnich ${maxAgeHours}h`
       : `Ostatnia kopia zapasowa jest starsza niż ${maxAgeHours}h (${Math.round(ageHours)}h temu)`,
+    ...targetsPayload,
   };
 }

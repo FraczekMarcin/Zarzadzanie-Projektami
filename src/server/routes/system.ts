@@ -1,6 +1,7 @@
 import express from 'express';
 import { filterStateForUser } from '../../utils/access.js';
 import { SecurityEventType } from '../../utils/securityLog.js';
+import type { BackupTargetHealthSummary } from '../backups/service.js';
 import { computeBackupStatus } from '../backupStatus.js';
 import { classifyDiskLevel, DiskStatus, getDiskStatus } from '../diskWatch.js';
 import {
@@ -35,6 +36,10 @@ interface UpdateCheckCache {
   cachedAt: number;
 }
 
+export interface SystemRoutesHandle {
+  invalidateBackupStatusCache: () => void;
+}
+
 export function registerSystemRoutes(
   app: express.Express,
   deps: {
@@ -43,9 +48,17 @@ export function registerSystemRoutes(
     sessionStore: SessionStore;
     settingsService?: SettingsService;
     diskStatusCheckOverride?: () => Promise<DiskStatus | null>;
+    getBackupTargetStatuses?: () => BackupTargetHealthSummary[];
   }
-): void {
-  const { config, stateStore, sessionStore, settingsService, diskStatusCheckOverride } = deps;
+): SystemRoutesHandle {
+  const {
+    config,
+    stateStore,
+    sessionStore,
+    settingsService,
+    diskStatusCheckOverride,
+    getBackupTargetStatuses,
+  } = deps;
   const { requireAuth, requireAdmin } = sessionStore;
 
   let backupStatusCache: { data: any; cachedAt: number } | null = null;
@@ -148,6 +161,7 @@ export function registerSystemRoutes(
         weeklySummaryState: _ignoredWeeklySummaryState,
         tenderReminderState: _ignoredTenderReminderState,
         contractorReminderState: _ignoredContractorReminderState,
+        backupState: _ignoredBackupState,
         trustedDevices: _ignoredTrustedDevices,
         variables: _ignoredVariables,
         progressWeighting: _ignoredProgressWeighting,
@@ -188,6 +202,7 @@ export function registerSystemRoutes(
         weeklySummaryState: appState.weeklySummaryState,
         tenderReminderState: appState.tenderReminderState,
         contractorReminderState: appState.contractorReminderState,
+        backupState: appState.backupState,
         trustedDevices: Array.isArray(appState.trustedDevices) ? appState.trustedDevices : [],
         variables: appState.variables,
         users: nextUsers,
@@ -249,6 +264,7 @@ export function registerSystemRoutes(
         dataDir: config.dataDir,
         maxAgeHours: config.backupMaxAgeHours,
         nowMs: now,
+        targets: getBackupTargetStatuses ? getBackupTargetStatuses() : undefined,
       });
 
       backupStatusCache = { data: result, cachedAt: now };
@@ -269,6 +285,7 @@ export function registerSystemRoutes(
           dataDir: config.dataDir,
           maxAgeHours: config.backupMaxAgeHours,
           nowMs: now,
+          targets: getBackupTargetStatuses ? getBackupTargetStatuses() : undefined,
         }),
       ]);
 
@@ -403,4 +420,10 @@ export function registerSystemRoutes(
       ],
     });
   });
+
+  return {
+    invalidateBackupStatusCache: () => {
+      backupStatusCache = null;
+    },
+  };
 }

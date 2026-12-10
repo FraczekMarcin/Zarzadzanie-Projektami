@@ -36,6 +36,7 @@ export interface SecurityContext {
   setupAdminIpLimiter: RateLimiter;
   adminSettingsLimiter: RateLimiter;
   smtpTestLimiter: RateLimiter;
+  backupActionLimiter: RateLimiter;
   remindersPreviewLimiter: RateLimiter;
   weeklySummaryPreviewLimiter: RateLimiter;
   deviceLoginIpLimiter: RateLimiter;
@@ -357,6 +358,7 @@ export function createSecurityContext(): SecurityContext {
   const setupAdminIpLimiter = createRateLimiter({ max: 10, windowMs: 60 * 60 * 1000 });
   const adminSettingsLimiter = createRateLimiter({ max: 20, windowMs: 60 * 60 * 1000 });
   const smtpTestLimiter = createRateLimiter({ max: 3, windowMs: 60 * 1000 });
+  const backupActionLimiter = createRateLimiter({ max: 20, windowMs: 60 * 60 * 1000 });
   const remindersPreviewLimiter = createRateLimiter({ max: 3, windowMs: 60 * 60 * 1000 });
   const weeklySummaryPreviewLimiter = createRateLimiter({ max: 3, windowMs: 60 * 60 * 1000 });
   const deviceLoginIpLimiter = createRateLimiter({ max: 20, windowMs: 15 * 60 * 1000 });
@@ -458,6 +460,7 @@ export function createSecurityContext(): SecurityContext {
     setupAdminIpLimiter.destroy();
     adminSettingsLimiter.destroy();
     smtpTestLimiter.destroy();
+    backupActionLimiter.destroy();
     remindersPreviewLimiter.destroy();
     weeklySummaryPreviewLimiter.destroy();
     deviceLoginIpLimiter.destroy();
@@ -472,6 +475,7 @@ export function createSecurityContext(): SecurityContext {
     setupAdminIpLimiter,
     adminSettingsLimiter,
     smtpTestLimiter,
+    backupActionLimiter,
     remindersPreviewLimiter,
     weeklySummaryPreviewLimiter,
     deviceLoginIpLimiter,
