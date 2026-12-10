@@ -25,13 +25,13 @@
     "compression": "^1.8.2",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
-    "nodemailer": "^10.3.1",
+    "nodemailer": "^10.6.4",
     "ssh2-sftp-client": "^13.0.1"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
-    "@fontsource/jetbrains-mono": "^5.3.0",
-    "@fontsource/plus-jakarta-sans": "^5.3.0",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@fontsource/plus-jakarta-sans": "^5.3.1",
     "@playwright/test": "^1.65.1",
     "@tailwindcss/vite": "^4.3.3",
     "@types/express": "^4.17.21",
