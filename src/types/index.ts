@@ -381,6 +381,26 @@ export interface TenderPriceComponent {
   notes?: string;
 }
 
+export interface TenderSubcontractorOffer {
+  id: string;
+  contractorId?: string;
+  contractorName?: string;
+  amount: number;
+  basis?: TenderPriceBasis;
+  validUntil?: string;
+  notes?: string;
+}
+
+export interface TenderScopeQuote {
+  id: string;
+  name: string;
+  subtypeId?: string;
+  proposedPrice: number;
+  notes?: string;
+  offers: TenderSubcontractorOffer[];
+  selectedOfferId?: string;
+}
+
 export interface Bidder {
   id: string;
   name: string;
@@ -411,6 +431,7 @@ export interface Tender {
   notes?: string;
   bidders: Bidder[];
   winnerBidderId?: string;
+  scopeQuotes?: TenderScopeQuote[];
   linkedProjectId?: string;
   createdAt: string;
   createdBy: string;

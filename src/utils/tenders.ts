@@ -16,7 +16,9 @@ import type {
   TenderPriceBasis,
   TenderPriceComponent,
   TenderPriceComponentKind,
+  TenderScopeQuote,
   TenderStatus,
+  TenderSubcontractorOffer,
   TrashEntry,
 } from '../types/index.js';
 import { hasForbiddenKeys } from './access.js';
@@ -27,12 +29,14 @@ import {
 import {
   calcGrossFromNet,
   calcNetFromGross,
+  fromGrosze,
   MONEY_PRECISION_ERROR,
   parseMoney,
   parseQuantity,
   QUANTITY_PRECISION_ERROR,
   roundMoney,
   subtractMoney,
+  toGrosze,
 } from './money.js';
 import { getNextProjectCode } from './projectCode.js';
 import {
@@ -49,6 +53,8 @@ import type { VatRateOption } from './variablesSchema.js';
 export const MAX_TENDERS = 5000;
 export const MAX_BIDDERS_PER_TENDER = 50;
 export const MAX_TENDER_COMPONENTS = 30;
+export const MAX_SCOPE_QUOTES = 30;
+export const MAX_OFFERS_PER_SCOPE_QUOTE = 20;
 export const COMPONENT_SUM_TOLERANCE_GROSZE = 5;
 export const TENDER_MONEY_MAX = 999_999_999.99;
 
@@ -68,6 +74,14 @@ export const TENDER_STRING_LIMITS = {
   componentSubtypeId: 50,
   componentContractorId: 100,
   componentNotes: 500,
+  scopeQuoteId: 100,
+  scopeQuoteName: 100,
+  scopeQuoteSubtypeId: 50,
+  scopeQuoteNotes: 500,
+  scopeOfferId: 100,
+  scopeOfferContractorId: 100,
+  scopeOfferContractorName: 200,
+  scopeOfferNotes: 500,
 } as const;
 
 export const COMMON_SCOPE_UNITS = ['km', 'm', 'm2', 'm3', 'ha', 'szt.', 'kpl.'] as const;
@@ -111,6 +125,7 @@ export const TENDER_WRITABLE_KEYS = new Set<string>([
   'notes',
   'bidders',
   'winnerBidderId',
+  'scopeQuotes',
 ]);
 
 export const TENDER_PATCH_ALLOWED_KEYS = new Set<string>([
@@ -139,6 +154,26 @@ export const TENDER_COMPONENT_ALLOWED_KEYS = new Set<string>([
   'notes',
 ]);
 
+export const SCOPE_QUOTE_ALLOWED_KEYS = new Set<string>([
+  'id',
+  'name',
+  'subtypeId',
+  'proposedPrice',
+  'notes',
+  'offers',
+  'selectedOfferId',
+]);
+
+export const SCOPE_OFFER_ALLOWED_KEYS = new Set<string>([
+  'id',
+  'contractorId',
+  'contractorName',
+  'amount',
+  'basis',
+  'validUntil',
+  'notes',
+]);
+
 export const TENDER_PRICE_COMPONENT_KINDS: readonly TenderPriceComponentKind[] = ['own', 'subcontract'];
 
 export const CREATE_PROJECT_ALLOWED_KEYS = new Set<string>([
@@ -160,6 +195,61 @@ export interface ComputedBidder extends Bidder {
   pctOfBudget: number | null;
 }
 
+export interface ScopeQuoteBalanceOptions {
+  vatRate?: number;
+}
+
+export interface ComputedScopeSubcontractorOffer {
+  id: string;
+  contractorId?: string;
+  contractorName?: string;
+  amount: number;
+  basis: TenderPriceBasis;
+  normalizedAmount: number | null;
+  vatMismatchWarning?: string;
+  validUntil?: string;
+  notes?: string;
+}
+
+export interface ComputedScopeQuote {
+  id: string;
+  name: string;
+  subtypeId?: string;
+  proposedPrice: number;
+  notes?: string;
+  offers: ComputedScopeSubcontractorOffer[];
+  selectedOfferId?: string;
+  isSelected: boolean;
+  selectedCost: number | null;
+  cheapestOfferId: string | null;
+  cheapestCost: number | null;
+  margin: number | null;
+  marginPercent: number | null;
+  differenceSelectedVsCheapest: number | null;
+  warnings: string[];
+}
+
+export interface TenderScopeQuotesBalance {
+  priceBasis: TenderPriceBasis;
+  quotesCount: number;
+  selectedCount: number;
+  unselectedCount: number;
+  hasUnselected: boolean;
+  totalProposedPrice: number;
+  totalSelectedCost: number | null;
+  totalCheapestCost: number | null;
+  ownComponentsCost: number;
+  ourOfferPrice: number | null;
+  ourOfferEligible: boolean;
+  totalMargin: number | null;
+  totalMarginPercent: number | null;
+  tenderBalance: number | null;
+  tenderBalanceAtCheapest: number | null;
+  differenceSelectedVsCheapest: number | null;
+  quotes: ComputedScopeQuote[];
+  warnings: string[];
+}
+
 export interface TenderComputedMetrics {
   biddersCount: number;
   lowestPrice: number | null;
@@ -173,12 +263,25 @@ export interface TenderComputedMetrics {
   ourToBudgetPct: number | null;
   differenceOurVsWinner: number | null;
   wonByUs: boolean;
+  scopeQuotesCount?: number;
+  scopeQuotesSelectedCount?: number;
+  scopeQuotesUnselectedCount?: number;
+  scopeQuotesProposedTotal?: number;
+  scopeQuotesSelectedCostTotal?: number | null;
+  scopeQuotesCheapestCostTotal?: number | null;
+  scopeQuotesOwnCostTotal?: number;
+  scopeQuotesMargin?: number | null;
+  scopeQuotesMarginPercent?: number | null;
+  tenderBalance?: number | null;
+  tenderBalanceAtCheapest?: number | null;
+  scopeQuotesHasWarnings?: boolean;
 }
 
-export interface TenderListItem extends Tender, TenderComputedMetrics {}
+export interface TenderListItem extends Omit<Tender, 'scopeQuotes'>, TenderComputedMetrics {}
 
 export interface TenderDetail extends Omit<Tender, 'bidders'>, TenderComputedMetrics {
   bidders: ComputedBidder[];
+  scopeQuotesBalance: TenderScopeQuotesBalance;
 }
 
 export interface UnitPriceStats {
@@ -765,6 +868,367 @@ function validateBiddersArray(
   return { ok: true, bidders: normalized };
 }
 
+function validateScopeQuotesArray(
+  rawScopeQuotes: unknown,
+  idFactory: () => string,
+  validSubtypeIds: Set<string> | null,
+  validContractorIds: Set<string> | null,
+  contractorsById: Map<string, Contractor>
+):
+  | { ok: true; scopeQuotes: TenderScopeQuote[] | undefined }
+  | { ok: false; error: string; field: string } {
+  if (rawScopeQuotes === undefined || rawScopeQuotes === null) {
+    return { ok: true, scopeQuotes: undefined };
+  }
+  if (!Array.isArray(rawScopeQuotes)) {
+    return {
+      ok: false,
+      error: 'Lista wycen branżowych (scopeQuotes) musi być tablicą.',
+      field: 'scopeQuotes',
+    };
+  }
+  if (rawScopeQuotes.length === 0) {
+    return { ok: true, scopeQuotes: undefined };
+  }
+  if (rawScopeQuotes.length > MAX_SCOPE_QUOTES) {
+    return {
+      ok: false,
+      error: `Przetarg może zawierać maksymalnie ${MAX_SCOPE_QUOTES} wycen branżowych.`,
+      field: 'scopeQuotes',
+    };
+  }
+
+  const seenQuoteIds = new Set<string>();
+  const normalizedQuotes: TenderScopeQuote[] = [];
+
+  for (let i = 0; i < rawScopeQuotes.length; i++) {
+    const rawQuote = rawScopeQuotes[i];
+    const quoteField = `scopeQuotes[${i}]`;
+    if (!isPlainObject(rawQuote) || hasForbiddenKeys(rawQuote)) {
+      return {
+        ok: false,
+        error: `Nieprawidłowa struktura wyceny branżowej na pozycji ${i + 1}.`,
+        field: quoteField,
+      };
+    }
+
+    for (const key of Object.keys(rawQuote)) {
+      if (!SCOPE_QUOTE_ALLOWED_KEYS.has(key)) {
+        return {
+          ok: false,
+          error: `Nieznane pole "${key}" w wycenie branżowej.`,
+          field: `${quoteField}.${key}`,
+        };
+      }
+    }
+
+    let quoteId: string;
+    if (rawQuote.id === undefined || rawQuote.id === null) {
+      quoteId = idFactory();
+    } else if (typeof rawQuote.id !== 'string' || !rawQuote.id.trim()) {
+      return {
+        ok: false,
+        error: `Nieprawidłowy identyfikator wyceny branżowej na pozycji ${i + 1}.`,
+        field: `${quoteField}.id`,
+      };
+    } else {
+      quoteId = rawQuote.id.trim();
+      if (quoteId.length > TENDER_STRING_LIMITS.scopeQuoteId) {
+        return {
+          ok: false,
+          error: `Identyfikator wyceny branżowej przekracza limit ${TENDER_STRING_LIMITS.scopeQuoteId} znaków.`,
+          field: `${quoteField}.id`,
+        };
+      }
+    }
+    if (seenQuoteIds.has(quoteId)) {
+      return {
+        ok: false,
+        error: `Duplikat identyfikatora wyceny branżowej "${quoteId}".`,
+        field: `${quoteField}.id`,
+      };
+    }
+    seenQuoteIds.add(quoteId);
+
+    if (typeof rawQuote.name !== 'string' || !rawQuote.name.trim()) {
+      return {
+        ok: false,
+        error: `Wycena branżowa na pozycji ${i + 1} musi posiadać nazwę.`,
+        field: `${quoteField}.name`,
+      };
+    }
+    const quoteName = rawQuote.name.trim();
+    if (quoteName.length > TENDER_STRING_LIMITS.scopeQuoteName) {
+      return {
+        ok: false,
+        error: `Nazwa wyceny branżowej może mieć maksymalnie ${TENDER_STRING_LIMITS.scopeQuoteName} znaków.`,
+        field: `${quoteField}.name`,
+      };
+    }
+
+    let subtypeId: string | undefined;
+    if (rawQuote.subtypeId !== undefined && rawQuote.subtypeId !== null && rawQuote.subtypeId !== '') {
+      if (typeof rawQuote.subtypeId !== 'string') {
+        return {
+          ok: false,
+          error: 'Pole "subtypeId" wyceny branżowej musi być tekstem.',
+          field: `${quoteField}.subtypeId`,
+        };
+      }
+      const trimmedSub = rawQuote.subtypeId.trim();
+      if (trimmedSub.length > TENDER_STRING_LIMITS.scopeQuoteSubtypeId) {
+        return {
+          ok: false,
+          error: `Identyfikator podrodzaju przekracza limit ${TENDER_STRING_LIMITS.scopeQuoteSubtypeId} znaków.`,
+          field: `${quoteField}.subtypeId`,
+        };
+      }
+      if (trimmedSub) {
+        if (validSubtypeIds && !validSubtypeIds.has(trimmedSub)) {
+          return {
+            ok: false,
+            error: `Wybrany podrodzaj projektu "${trimmedSub}" nie istnieje w ustawieniach.`,
+            field: `${quoteField}.subtypeId`,
+          };
+        }
+        subtypeId = trimmedSub;
+      }
+    }
+
+    if (!isValidTenderMoney(rawQuote.proposedPrice)) {
+      return {
+        ok: false,
+        error: `${MONEY_PRECISION_ERROR} (maks. ${TENDER_MONEY_MAX}).`,
+        field: `${quoteField}.proposedPrice`,
+      };
+    }
+    const proposedPrice = roundMoney(rawQuote.proposedPrice);
+
+    const quoteNotesRes = validateOptionalString(
+      rawQuote.notes,
+      `${quoteField}.notes`,
+      TENDER_STRING_LIMITS.scopeQuoteNotes
+    );
+    if (!quoteNotesRes.ok) {
+      return quoteNotesRes;
+    }
+
+    const rawOffers = rawQuote.offers ?? [];
+    if (!Array.isArray(rawOffers)) {
+      return {
+        ok: false,
+        error: 'Lista ofert podwykonawców (offers) musi być tablicą.',
+        field: `${quoteField}.offers`,
+      };
+    }
+    if (rawOffers.length > MAX_OFFERS_PER_SCOPE_QUOTE) {
+      return {
+        ok: false,
+        error: `Wycena branżowa może zawierać maksymalnie ${MAX_OFFERS_PER_SCOPE_QUOTE} ofert podwykonawców.`,
+        field: `${quoteField}.offers`,
+      };
+    }
+
+    const seenOfferIds = new Set<string>();
+    const normalizedOffers: TenderSubcontractorOffer[] = [];
+
+    for (let j = 0; j < rawOffers.length; j++) {
+      const rawOffer = rawOffers[j];
+      const offerField = `${quoteField}.offers[${j}]`;
+      if (!isPlainObject(rawOffer) || hasForbiddenKeys(rawOffer)) {
+        return {
+          ok: false,
+          error: `Nieprawidłowa struktura oferty podwykonawcy na pozycji ${j + 1}.`,
+          field: offerField,
+        };
+      }
+
+      for (const key of Object.keys(rawOffer)) {
+        if (!SCOPE_OFFER_ALLOWED_KEYS.has(key)) {
+          return {
+            ok: false,
+            error: `Nieznane pole "${key}" w ofercie podwykonawcy.`,
+            field: `${offerField}.${key}`,
+          };
+        }
+      }
+
+      let offerId: string;
+      if (rawOffer.id === undefined || rawOffer.id === null) {
+        offerId = idFactory();
+      } else if (typeof rawOffer.id !== 'string' || !rawOffer.id.trim()) {
+        return {
+          ok: false,
+          error: `Nieprawidłowy identyfikator oferty podwykonawcy na pozycji ${j + 1}.`,
+          field: `${offerField}.id`,
+        };
+      } else {
+        offerId = rawOffer.id.trim();
+        if (offerId.length > TENDER_STRING_LIMITS.scopeOfferId) {
+          return {
+            ok: false,
+            error: `Identyfikator oferty podwykonawcy przekracza limit ${TENDER_STRING_LIMITS.scopeOfferId} znaków.`,
+            field: `${offerField}.id`,
+          };
+        }
+      }
+      if (seenOfferIds.has(offerId)) {
+        return {
+          ok: false,
+          error: `Duplikat identyfikatora oferty podwykonawcy "${offerId}".`,
+          field: `${offerField}.id`,
+        };
+      }
+      seenOfferIds.add(offerId);
+
+      let contractorId: string | undefined;
+      if (rawOffer.contractorId !== undefined && rawOffer.contractorId !== null && rawOffer.contractorId !== '') {
+        if (typeof rawOffer.contractorId !== 'string') {
+          return {
+            ok: false,
+            error: 'Pole "contractorId" oferty musi być tekstem.',
+            field: `${offerField}.contractorId`,
+          };
+        }
+        const trimmedContractorId = rawOffer.contractorId.trim();
+        if (trimmedContractorId.length > TENDER_STRING_LIMITS.scopeOfferContractorId) {
+          return {
+            ok: false,
+            error: `Identyfikator kontrahenta przekracza limit ${TENDER_STRING_LIMITS.scopeOfferContractorId} znaków.`,
+            field: `${offerField}.contractorId`,
+          };
+        }
+        if (trimmedContractorId) {
+          if (validContractorIds && !validContractorIds.has(trimmedContractorId)) {
+            return {
+              ok: false,
+              error: `Wybrany kontrahent "${trimmedContractorId}" nie istnieje w bazie.`,
+              field: `${offerField}.contractorId`,
+            };
+          }
+          contractorId = trimmedContractorId;
+        }
+      }
+
+      const contractorNameRes = validateOptionalString(
+        rawOffer.contractorName,
+        `${offerField}.contractorName`,
+        TENDER_STRING_LIMITS.scopeOfferContractorName
+      );
+      if (!contractorNameRes.ok) {
+        return contractorNameRes;
+      }
+      let contractorName = contractorNameRes.value;
+      if (!contractorName && contractorId) {
+        const dbContractorName = contractorsById.get(contractorId)?.name?.trim();
+        if (dbContractorName) {
+          contractorName = dbContractorName.slice(0, TENDER_STRING_LIMITS.scopeOfferContractorName);
+        }
+      }
+      if (!contractorId && !contractorName) {
+        return {
+          ok: false,
+          error: 'Oferta podwykonawcy wymaga wskazania kontrahenta (contractorId) lub jego nazwy (contractorName).',
+          field: `${offerField}.contractorName`,
+        };
+      }
+
+      if (!isValidTenderMoney(rawOffer.amount)) {
+        return {
+          ok: false,
+          error: `${MONEY_PRECISION_ERROR} (maks. ${TENDER_MONEY_MAX}).`,
+          field: `${offerField}.amount`,
+        };
+      }
+      const amount = roundMoney(rawOffer.amount);
+
+      let basis: TenderPriceBasis | undefined;
+      if (rawOffer.basis !== undefined && rawOffer.basis !== null && rawOffer.basis !== '') {
+        if (
+          typeof rawOffer.basis !== 'string' ||
+          !TENDER_PRICE_BASES.includes(rawOffer.basis as TenderPriceBasis)
+        ) {
+          return {
+            ok: false,
+            error: 'Nieprawidłowa podstawa ceny oferty podwykonawcy (basis: net lub gross).',
+            field: `${offerField}.basis`,
+          };
+        }
+        basis = rawOffer.basis as TenderPriceBasis;
+      }
+
+      let validUntil: string | undefined;
+      if (rawOffer.validUntil !== undefined && rawOffer.validUntil !== null && rawOffer.validUntil !== '') {
+        if (!isValidIsoDate(rawOffer.validUntil)) {
+          return {
+            ok: false,
+            error: 'Nieprawidłowy format daty ważności oferty (oczekiwano RRRR-MM-DD).',
+            field: `${offerField}.validUntil`,
+          };
+        }
+        validUntil = rawOffer.validUntil.trim();
+      }
+
+      const offerNotesRes = validateOptionalString(
+        rawOffer.notes,
+        `${offerField}.notes`,
+        TENDER_STRING_LIMITS.scopeOfferNotes
+      );
+      if (!offerNotesRes.ok) {
+        return offerNotesRes;
+      }
+
+      normalizedOffers.push({
+        id: offerId,
+        ...(contractorId ? { contractorId } : {}),
+        ...(contractorName ? { contractorName } : {}),
+        amount,
+        ...(basis ? { basis } : {}),
+        ...(validUntil ? { validUntil } : {}),
+        ...(offerNotesRes.value ? { notes: offerNotesRes.value } : {}),
+      });
+    }
+
+    let selectedOfferId: string | undefined;
+    if (
+      rawQuote.selectedOfferId !== undefined &&
+      rawQuote.selectedOfferId !== null &&
+      rawQuote.selectedOfferId !== ''
+    ) {
+      if (typeof rawQuote.selectedOfferId !== 'string') {
+        return {
+          ok: false,
+          error: 'Pole "selectedOfferId" musi być identyfikatorem tekstowym.',
+          field: `${quoteField}.selectedOfferId`,
+        };
+      }
+      const trimmedSelected = rawQuote.selectedOfferId.trim();
+      if (trimmedSelected) {
+        if (!seenOfferIds.has(trimmedSelected)) {
+          return {
+            ok: false,
+            error: `Wybrana oferta "${trimmedSelected}" nie należy do wyceny branżowej "${quoteName}".`,
+            field: `${quoteField}.selectedOfferId`,
+          };
+        }
+        selectedOfferId = trimmedSelected;
+      }
+    }
+
+    normalizedQuotes.push({
+      id: quoteId,
+      name: quoteName,
+      ...(subtypeId ? { subtypeId } : {}),
+      proposedPrice,
+      ...(quoteNotesRes.value ? { notes: quoteNotesRes.value } : {}),
+      offers: normalizedOffers,
+      ...(selectedOfferId ? { selectedOfferId } : {}),
+    });
+  }
+
+  return { ok: true, scopeQuotes: normalizedQuotes };
+}
+
 export interface ValidateTenderWriteOptions {
   mode: 'create' | 'update';
   existingTender?: Tender;
@@ -1069,12 +1533,14 @@ export function validateTenderWritePayload(
     }
   }
 
+  const contractorsById = new Map<string, Contractor>();
+  for (const ctr of Array.isArray(options.contractors) ? options.contractors : []) {
+    if (ctr && typeof ctr.id === 'string' && ctr.id.trim()) {
+      contractorsById.set(ctr.id.trim(), ctr);
+    }
+  }
   const validContractorIds = Array.isArray(options.contractors)
-    ? new Set(
-        options.contractors
-          .filter((c) => c && typeof c.id === 'string' && c.id.trim())
-          .map((c) => c.id.trim())
-      )
+    ? new Set(contractorsById.keys())
     : null;
 
   let bidders: Bidder[];
@@ -1100,6 +1566,26 @@ export function validateTenderWritePayload(
               ? { components: b.components.map((c) => ({ ...c })) }
               : {}),
           }));
+  }
+
+  let scopeQuotes: TenderScopeQuote[] | undefined;
+  if (rawInput.scopeQuotes !== undefined) {
+    const scopeQuotesRes = validateScopeQuotesArray(
+      rawInput.scopeQuotes,
+      idFactory,
+      validSubtypeIds,
+      validContractorIds,
+      contractorsById
+    );
+    if (!scopeQuotesRes.ok) {
+      return scopeQuotesRes;
+    }
+    scopeQuotes = scopeQuotesRes.scopeQuotes;
+  } else if (options.mode === 'update' && Array.isArray(existing?.scopeQuotes)) {
+    scopeQuotes = existing!.scopeQuotes.map((sq) => ({
+      ...sq,
+      offers: Array.isArray(sq.offers) ? sq.offers.map((o) => ({ ...o })) : [],
+    }));
   }
 
   // winnerBidderId
@@ -1166,6 +1652,7 @@ export function validateTenderWritePayload(
     ...(notes !== undefined ? { notes } : {}),
     bidders,
     ...(winnerBidderId !== undefined ? { winnerBidderId } : {}),
+    ...(scopeQuotes !== undefined ? { scopeQuotes } : {}),
     ...(existing?.linkedProjectId ? { linkedProjectId: existing.linkedProjectId } : {}),
     createdAt: options.mode === 'create' ? nowIso : existing!.createdAt,
     createdBy: options.mode === 'create' ? options.callerId : existing!.createdBy,
@@ -1194,6 +1681,7 @@ export function validateTenderWritePayload(
       'notes',
       'bidders',
       'winnerBidderId',
+      'scopeQuotes',
     ];
     for (const f of checkFields) {
       if (JSON.stringify(existing[f] ?? null) !== JSON.stringify(tender[f] ?? null)) {
@@ -1248,7 +1736,232 @@ export function computeBidderDetails(tender: Tender): ComputedBidder[] {
   });
 }
 
-export function computeTenderMetrics(tender: Tender): TenderComputedMetrics {
+export function computeScopeQuotesBalance(
+  tender: Tender,
+  options?: ScopeQuoteBalanceOptions
+): TenderScopeQuotesBalance {
+  const priceBasis: TenderPriceBasis = tender.priceBasis === 'net' ? 'net' : 'gross';
+  const rawVatRate = options?.vatRate;
+  const hasExplicitVatRate =
+    typeof rawVatRate === 'number' && Number.isFinite(rawVatRate) && rawVatRate >= 0;
+
+  const bidders = Array.isArray(tender.bidders) ? tender.bidders : [];
+  const ourBidder = bidders.find((b) => b && b.isOurs === true);
+  const ourOfferEligible = Boolean(
+    ourBidder &&
+      !ourBidder.isDisqualified &&
+      typeof ourBidder.price === 'number' &&
+      Number.isFinite(ourBidder.price)
+  );
+  const ourOfferPrice = ourOfferEligible ? roundMoney(ourBidder!.price as number) : null;
+
+  let ownComponentsCostGrosze = 0;
+  if (ourBidder && !ourBidder.isDisqualified && Array.isArray(ourBidder.components)) {
+    for (const comp of ourBidder.components) {
+      if (comp && comp.kind === 'own' && typeof comp.amount === 'number' && Number.isFinite(comp.amount)) {
+        ownComponentsCostGrosze += toGrosze(comp.amount);
+      }
+    }
+  }
+  const ownComponentsCost = fromGrosze(ownComponentsCostGrosze);
+
+  const rawQuotes = Array.isArray(tender.scopeQuotes) ? tender.scopeQuotes : [];
+  const warnings: string[] = [];
+
+  let totalProposedGrosze = 0;
+  let totalSelectedCostGrosze: number | null = 0;
+  let totalCheapestCostGrosze: number | null = 0;
+  let selectedCount = 0;
+  let unselectedCount = 0;
+
+  const computedQuotes: ComputedScopeQuote[] = rawQuotes.map((quote) => {
+    const proposedGrosze = toGrosze(
+      typeof quote.proposedPrice === 'number' && Number.isFinite(quote.proposedPrice)
+        ? quote.proposedPrice
+        : 0
+    );
+    const proposedPrice = fromGrosze(proposedGrosze);
+    totalProposedGrosze += proposedGrosze;
+
+    const quoteWarnings: string[] = [];
+    const rawOffers = Array.isArray(quote.offers) ? quote.offers : [];
+
+    const computedOffers: ComputedScopeSubcontractorOffer[] = rawOffers.map((offer) => {
+      const offerBasis: TenderPriceBasis =
+        offer.basis === 'net' || offer.basis === 'gross' ? offer.basis : priceBasis;
+      const baseAmount =
+        typeof offer.amount === 'number' && Number.isFinite(offer.amount) ? roundMoney(offer.amount) : 0;
+
+      let normalizedAmount: number | null;
+      let vatMismatchWarning: string | undefined;
+
+      if (offerBasis === priceBasis) {
+        normalizedAmount = baseAmount;
+      } else if (hasExplicitVatRate) {
+        normalizedAmount =
+          priceBasis === 'net'
+            ? calcNetFromGross(baseAmount, rawVatRate!)
+            : calcGrossFromNet(baseAmount, rawVatRate!);
+      } else {
+        normalizedAmount = null;
+        const contractorLabel = offer.contractorName || offer.contractorId || offer.id;
+        vatMismatchWarning = `Oferta "${contractorLabel}" w branży "${quote.name}" ma podstawę "${offerBasis}", inną niż podstawa przetargu "${priceBasis}" — brak jawnej stawki VAT do przeliczenia.`;
+        quoteWarnings.push(vatMismatchWarning);
+        warnings.push(vatMismatchWarning);
+      }
+
+      return {
+        id: offer.id,
+        ...(offer.contractorId ? { contractorId: offer.contractorId } : {}),
+        ...(offer.contractorName ? { contractorName: offer.contractorName } : {}),
+        amount: baseAmount,
+        basis: offerBasis,
+        normalizedAmount,
+        ...(vatMismatchWarning ? { vatMismatchWarning } : {}),
+        ...(offer.validUntil ? { validUntil: offer.validUntil } : {}),
+        ...(offer.notes ? { notes: offer.notes } : {}),
+      };
+    });
+
+    const selectedOffer = quote.selectedOfferId
+      ? computedOffers.find((o) => o.id === quote.selectedOfferId)
+      : undefined;
+    const isSelected = Boolean(selectedOffer);
+
+    if (isSelected) {
+      selectedCount += 1;
+    } else {
+      unselectedCount += 1;
+    }
+
+    let selectedCostGrosze: number | null = 0;
+    if (selectedOffer) {
+      if (selectedOffer.normalizedAmount === null) {
+        selectedCostGrosze = null;
+      } else {
+        selectedCostGrosze = toGrosze(selectedOffer.normalizedAmount);
+      }
+    }
+    const selectedCost = selectedCostGrosze !== null ? fromGrosze(selectedCostGrosze) : null;
+
+    if (selectedCostGrosze === null) {
+      totalSelectedCostGrosze = null;
+    } else if (totalSelectedCostGrosze !== null) {
+      totalSelectedCostGrosze += selectedCostGrosze;
+    }
+
+    let cheapestOfferId: string | null = null;
+    let cheapestCostGrosze: number | null = null;
+    if (computedOffers.length === 0) {
+      cheapestCostGrosze = 0;
+    } else if (computedOffers.some((o) => o.normalizedAmount === null)) {
+      cheapestCostGrosze = null;
+    } else {
+      for (const o of computedOffers) {
+        const g = toGrosze(o.normalizedAmount as number);
+        if (cheapestCostGrosze === null || g < cheapestCostGrosze) {
+          cheapestCostGrosze = g;
+          cheapestOfferId = o.id;
+        }
+      }
+    }
+    const cheapestCost = cheapestCostGrosze !== null ? fromGrosze(cheapestCostGrosze) : null;
+
+    if (cheapestCostGrosze === null) {
+      totalCheapestCostGrosze = null;
+    } else if (totalCheapestCostGrosze !== null) {
+      totalCheapestCostGrosze += cheapestCostGrosze;
+    }
+
+    const marginGrosze =
+      selectedCostGrosze !== null ? proposedGrosze - selectedCostGrosze : null;
+    const margin = marginGrosze !== null ? fromGrosze(marginGrosze) : null;
+    const marginPercent =
+      marginGrosze !== null && proposedGrosze > 0
+        ? roundMoney((marginGrosze / proposedGrosze) * 100)
+        : null;
+
+    const differenceSelectedVsCheapest =
+      isSelected && selectedCostGrosze !== null && cheapestCostGrosze !== null
+        ? fromGrosze(selectedCostGrosze - cheapestCostGrosze)
+        : null;
+
+    return {
+      id: quote.id,
+      name: quote.name,
+      ...(quote.subtypeId ? { subtypeId: quote.subtypeId } : {}),
+      proposedPrice,
+      ...(quote.notes ? { notes: quote.notes } : {}),
+      offers: computedOffers,
+      ...(quote.selectedOfferId ? { selectedOfferId: quote.selectedOfferId } : {}),
+      isSelected,
+      selectedCost,
+      cheapestOfferId,
+      cheapestCost,
+      margin,
+      marginPercent,
+      differenceSelectedVsCheapest,
+      warnings: quoteWarnings,
+    };
+  });
+
+  const totalProposedPrice = fromGrosze(totalProposedGrosze);
+  const totalSelectedCost =
+    totalSelectedCostGrosze !== null ? fromGrosze(totalSelectedCostGrosze) : null;
+  const totalCheapestCost =
+    totalCheapestCostGrosze !== null ? fromGrosze(totalCheapestCostGrosze) : null;
+
+  const totalMarginGrosze =
+    totalSelectedCostGrosze !== null ? totalProposedGrosze - totalSelectedCostGrosze : null;
+  const totalMargin = totalMarginGrosze !== null ? fromGrosze(totalMarginGrosze) : null;
+  const totalMarginPercent =
+    totalMarginGrosze !== null && totalProposedGrosze > 0
+      ? roundMoney((totalMarginGrosze / totalProposedGrosze) * 100)
+      : null;
+
+  const ourOfferGrosze = ourOfferPrice !== null ? toGrosze(ourOfferPrice) : null;
+
+  const tenderBalance =
+    ourOfferGrosze !== null && totalSelectedCostGrosze !== null
+      ? fromGrosze(ourOfferGrosze - totalSelectedCostGrosze - ownComponentsCostGrosze)
+      : null;
+
+  const tenderBalanceAtCheapest =
+    ourOfferGrosze !== null && totalCheapestCostGrosze !== null
+      ? fromGrosze(ourOfferGrosze - totalCheapestCostGrosze - ownComponentsCostGrosze)
+      : null;
+
+  const differenceSelectedVsCheapest =
+    totalSelectedCostGrosze !== null && totalCheapestCostGrosze !== null
+      ? fromGrosze(totalSelectedCostGrosze - totalCheapestCostGrosze)
+      : null;
+
+  return {
+    priceBasis,
+    quotesCount: computedQuotes.length,
+    selectedCount,
+    unselectedCount,
+    hasUnselected: unselectedCount > 0,
+    totalProposedPrice,
+    totalSelectedCost,
+    totalCheapestCost,
+    ownComponentsCost,
+    ourOfferPrice,
+    ourOfferEligible,
+    totalMargin,
+    totalMarginPercent,
+    tenderBalance,
+    tenderBalanceAtCheapest,
+    differenceSelectedVsCheapest,
+    quotes: computedQuotes,
+    warnings,
+  };
+}
+
+export function computeTenderMetrics(
+  tender: Tender,
+  precomputedBalance?: TenderScopeQuotesBalance
+): TenderComputedMetrics {
   const bidders = Array.isArray(tender.bidders) ? tender.bidders : [];
   const scopeQuantity =
     typeof tender.scopeQuantity === 'number' && tender.scopeQuantity > 0
@@ -1309,6 +2022,8 @@ export function computeTenderMetrics(tender: Tender): TenderComputedMetrics {
       !winnerBidder.isDisqualified
   );
 
+  const balance = precomputedBalance ?? computeScopeQuotesBalance(tender);
+
   return {
     biddersCount: bidders.length,
     lowestPrice,
@@ -1322,21 +2037,36 @@ export function computeTenderMetrics(tender: Tender): TenderComputedMetrics {
     ourToBudgetPct,
     differenceOurVsWinner,
     wonByUs,
+    scopeQuotesCount: balance.quotesCount,
+    scopeQuotesSelectedCount: balance.selectedCount,
+    scopeQuotesUnselectedCount: balance.unselectedCount,
+    scopeQuotesProposedTotal: balance.totalProposedPrice,
+    scopeQuotesSelectedCostTotal: balance.totalSelectedCost,
+    scopeQuotesCheapestCostTotal: balance.totalCheapestCost,
+    scopeQuotesOwnCostTotal: balance.ownComponentsCost,
+    scopeQuotesMargin: balance.totalMargin,
+    scopeQuotesMarginPercent: balance.totalMarginPercent,
+    tenderBalance: balance.tenderBalance,
+    tenderBalanceAtCheapest: balance.tenderBalanceAtCheapest,
+    scopeQuotesHasWarnings: balance.warnings.length > 0,
   };
 }
 
 export function toTenderListItem(tender: Tender): TenderListItem {
+  const { scopeQuotes: _omittedScopeQuotes, ...rest } = tender;
   return {
-    ...tender,
+    ...rest,
     ...computeTenderMetrics(tender),
   };
 }
 
 export function toTenderDetail(tender: Tender): TenderDetail {
+  const balance = computeScopeQuotesBalance(tender);
   return {
     ...tender,
     bidders: computeBidderDetails(tender),
-    ...computeTenderMetrics(tender),
+    ...computeTenderMetrics(tender, balance),
+    scopeQuotesBalance: balance,
   };
 }
 
@@ -1363,6 +2093,14 @@ export function filterTenders(tenders: Tender[], query: TenderListQuery): Tender
               b.name,
               ...(b.isOurs && Array.isArray(b.components)
                 ? b.components.flatMap((c) => [c.name, c.notes || ''])
+                : []),
+            ])
+          : []),
+        ...(Array.isArray(tender.scopeQuotes)
+          ? tender.scopeQuotes.flatMap((sq) => [
+              sq?.name || '',
+              ...(Array.isArray(sq?.offers)
+                ? sq.offers.map((o) => o?.contractorName || '')
                 : []),
             ])
           : []),
@@ -1956,10 +2694,88 @@ export function buildProjectFromTender(
     if (ctr && ctr.id) contractorsById.set(ctr.id, ctr);
   }
 
-  const subcontractCosts: CostItem[] =
+  const selectedQuoteEntries: Array<{
+    quote: TenderScopeQuote;
+    offer: TenderSubcontractorOffer;
+  }> = [];
+  if (Array.isArray(tender.scopeQuotes)) {
+    for (const quote of tender.scopeQuotes) {
+      if (!quote || !quote.selectedOfferId || !Array.isArray(quote.offers)) continue;
+      const selectedOffer = quote.offers.find((o) => o && o.id === quote.selectedOfferId);
+      if (selectedOffer) {
+        selectedQuoteEntries.push({ quote, offer: selectedOffer });
+      }
+    }
+  }
+
+  const scopeQuoteCosts: CostItem[] = selectedQuoteEntries.map(({ quote, offer }) => {
+    const { typeId, subtypeId } = resolveTypeAndSubtypeBySubtypeId(quote.subtypeId, configuredTypes);
+    const matchedContractor = offer.contractorId
+      ? contractorsById.get(offer.contractorId)
+      : undefined;
+    const contractorId = matchedContractor?.id ?? offer.contractorId;
+    const contractorName = matchedContractor?.name ?? offer.contractorName;
+    const rawAmount = roundMoney(offer.amount);
+    const offerBasis: TenderPriceBasis =
+      offer.basis === 'net' || offer.basis === 'gross' ? offer.basis : tender.priceBasis;
+    const amountNet = isVatExempt
+      ? rawAmount
+      : offerBasis === 'net'
+        ? rawAmount
+        : calcNetFromGross(rawAmount, effectiveVatRate);
+    const amountGross = isVatExempt
+      ? rawAmount
+      : offerBasis === 'net'
+        ? calcGrossFromNet(rawAmount, effectiveVatRate)
+        : rawAmount;
+    const combinedNotes = [quote.notes, offer.notes].filter(Boolean).join(' — ');
+    const costId = `cost-${idFactory().slice(0, 12)}`;
+    return {
+      id: costId,
+      projectId: '',
+      title: quote.name,
+      category: 'podwykonawca',
+      amountNet,
+      amountGross,
+      vatRate: effectiveVatRate,
+      ...(contractorId ? { contractorId } : {}),
+      ...(contractorName ? { contractorName } : {}),
+      orderStatus: 'planned',
+      date: startDate,
+      status: 'planned',
+      ...(typeId ? { typeId } : {}),
+      ...(subtypeId ? { subtypeId } : {}),
+      ...(combinedNotes ? { notes: combinedNotes } : {}),
+    } satisfies CostItem;
+  });
+
+  // Deduplikacja składowych kind='subcontract' względem wybranych wycen branżowych (1:1):
+  // dopasowanie po znormalizowanej nazwie lub wspólnym subtypeId, o ile wykonawcy nie są sprzeczni.
+  const consumedQuoteIndices = new Set<number>();
+  const doesComponentMatchSelectedQuote = (comp: TenderPriceComponent): boolean => {
+    const compNameKey = normalizeTenderSearchText(comp.name).replace(/\s+/g, ' ');
+    for (let idx = 0; idx < selectedQuoteEntries.length; idx++) {
+      if (consumedQuoteIndices.has(idx)) continue;
+      const { quote, offer } = selectedQuoteEntries[idx];
+      const contractorsCompatible =
+        !comp.contractorId || !offer.contractorId || comp.contractorId === offer.contractorId;
+      if (!contractorsCompatible) continue;
+
+      const quoteNameKey = normalizeTenderSearchText(quote.name).replace(/\s+/g, ' ');
+      const sameName = Boolean(compNameKey && compNameKey === quoteNameKey);
+      const sameSubtype = Boolean(comp.subtypeId && quote.subtypeId && comp.subtypeId === quote.subtypeId);
+      if (sameName || sameSubtype) {
+        consumedQuoteIndices.add(idx);
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const componentSubcontractCosts: CostItem[] =
     Array.isArray(winner.components) && winner.components.length > 0
       ? winner.components
-          .filter((c) => c && c.kind === 'subcontract')
+          .filter((c) => c && c.kind === 'subcontract' && !doesComponentMatchSelectedQuote(c))
           .map((c) => {
             const { typeId, subtypeId } = resolveTypeAndSubtypeBySubtypeId(
               c.subtypeId,
@@ -1991,6 +2807,8 @@ export function buildProjectFromTender(
             } satisfies CostItem;
           })
       : [];
+
+  const subcontractCosts: CostItem[] = [...scopeQuoteCosts, ...componentSubcontractCosts];
 
   const projectId = idFactory();
   for (const sc of subcontractCosts) {
