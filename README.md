@@ -150,24 +150,22 @@ openssl s_client -connect <APP_HOST>:443 -servername <APP_HOST>
    - Wymóg podania hasła przy logowaniu, weryfikacja dwuskładnikowa 2FA (TOTP + kody zapasowe) oraz opcjonalne **Zaufane urządzenia („Ufaj temu urządzeniu”)** z rotowanym tokenem `HttpOnly` i wykrywaniem kradzieży tokena.
    - Pełna możliwość zarządzania zespołem, sesjami oraz usuwania niepotrzebnych lub pokazowych użytkowników i tematów demo.
 
-9. **Centrum Ustawień (Symbol zębatki ⚙️), Monitoring Dysku & Archiwizacja:**
+9. **Centrum Ustawień (Symbol zębatki ⚙️), Monitoring Dysku & Kopie Zapasowe:**
    - Zintegrowane menu ustawień z podglądem wdrożenia Docker, konfiguracją SMTP, zmianą hasła, sprawdzaniem aktualizacji i zalecanym sprzątaniem po aktualizacji (`docker image prune` / `docker builder prune`).
    - **Monitorowanie miejsca na dysku:** podgląd zajętości katalogu danych w *Ustawienia → Dostęp i sesje*, alerty e-mail administratora, banner ostrzegawczy przy niskim poziomie miejsca i obsługa błędu `ENOSPC` kodem `507`.
-   - **Inteligentny symbol archiwizacji:**
-     - 🟢 **Zielony** – gdy automatyczne kopie zapasowe są aktywne i prawidłowo skonfigurowane.
-     - 🔴 **Czerwony mrugający** – natychmiastowe ostrzeżenie, gdy archiwizacja nie jest skonfigurowana.
+   - **Inteligentny symbol statusu kopii:**
+     - 🟢 **Zielony** – gdy serwer posiada aktualną kopię zapasową (nie starszą niż `BACKUP_MAX_AGE_HOURS`) i cele działają poprawnie.
+     - 🔴 **Czerwony mrugający** – natychmiastowe ostrzeżenie o braku świeżej kopii lub błędzie wysyłki.
 
 10. **Powiadomienia E-mail, Podsumowanie Tygodniowe & Ikona Aplikacji (PWA):**
    - Dzienne przypomnienia e-mail o zbliżających się i zaległych terminach oraz **Cotygodniowe podsumowanie dla kierowników projektów** konfigurowane w *Ustawienia → Powiadomienia*.
    - Dedykowana ikona SVG/PNG pracowni projektowej (`favicon.svg`) z obsługą motywu jasnego i ciemnego oraz manifest aplikacji (`manifest.webmanifest`).
 
-11. **Centrum Archiwizacji & Automatyczne Kopie Zapasowe (Auto-Backup):**
-   - **Harmonogram automatyczny:** wbudowany automat wykonujący cykliczne migawki stanu (co 15 min, 1 godz., 6 godz. lub codziennie).
-   - **Rotacja i retencja:** bezpieczne przechowywanie określonej liczby ostatnich kopii (np. 10 ostatnich) i usuwanie najstarszych.
-   - **Jedno-klikowe przywracanie:** natychmiastowe odtworzenie całego stanu projektów z wybranej migawki.
-   - **Zadanie Linux Cron na serwerze:** automatyczna kopia stanu aplikacji do `/opt/zarzadzanie-projektami/backups/app_state_*.json.gz` codziennie o 02:00.
-   - **Wskaźnik stanu kopii w aplikacji:** wskaźnik "Kopia: Aktywna" w prawym górnym rogu jest zielony, gdy serwer posiada kopię zapasową nie starszą niż 36 godzin.
-   - **Eksport do Google Drive & SFTP:** bezpieczna archiwizacja w chmurze lub na zewnętrznym serwerze backupowym.
+11. **Kopie zapasowe w aplikacji & Eksport danych widocznych:**
+   - **Harmonogram na serwerze:** codzienne migawki bazy `app_state.json` z kompresją gzip, opcjonalnym szyfrowaniem OpenSSL **AES-256-CBC** i lokalną retencją w **Ustawienia → Kopie zapasowe**.
+   - **Wysyłka poza serwer:** bezpośrednie cele kopii do katalogu lokalnego/sieciowego (`/app/backups-remote`), **FTP / FTPS**, **SFTP** (z weryfikacją klucza hosta **TOFU SHA-256**) oraz **SMB2 / SMB3**.
+   - **Zadanie Linux Cron na hoście:** automatyczna kopia stanu aplikacji do `/opt/zarzadzanie-projektami/backups/app_state_*.json.gz` (lub `.enc`) codziennie o 02:00 przez `backup.sh`.
+   - **Eksport danych użytkownika:** opcja **Eksport danych widocznych dla mnie (CSV/JSON)** do doraźnego pobrania widocznych projektów i zadań (wyraźnie oznaczona jako niebędąca kopią zapasową systemu).
 
 ---
 
@@ -208,19 +206,27 @@ docker builder prune -f --filter until=72h
 
 ---
 
-## 🔄 Przywracanie stanu z kopii zapasowej krok po kroku
+## 🔄 Odtwarzanie kopii
 
-W razie potrzeby odtworzenia stanu pracowni z archiwalnej kopii:
+W razie potrzeby odtworzenia stanu pracowni z archiwalnej kopii zapasowej (utworzonej przez **Ustawienia → Kopie zapasowe** albo skrypt `backup.sh`):
 
 1. **Sprawdź dostępne kopie zapasowe:**
+   - W zakładce **Ustawienia → Kopie zapasowe → Historia** pobierz wybraną kopię lokalną z `<DATA_DIR>/backups/` albo wskaż plik z katalogu kopii na hoście (`/opt/zarzadzanie-projektami/backups/` lub udział zdalny):
    ```bash
    ls -lh /opt/zarzadzanie-projektami/backups/
    ```
-   Kopie zapisywane są w formacie `app_state_YYYY-MM-DD_HHMMSS.json.gz`.
+   Kopie zapisywane są w formacie `app_state_<data>.json.gz` (lub `app_state_<data>.json.gz.enc`, jeśli włączono szyfrowanie).
 
-2. **Rozpakuj wybraną kopię do pliku tymczasowego:**
+2. **Rozpakuj (i ewentualnie odszyfruj) wybraną kopię do pliku tymczasowego:**
+   - Dla kopii niezaszyfrowanej (`.json.gz`):
    ```bash
    gzip -dc /opt/zarzadzanie-projektami/backups/app_state_2026-11-02_020000.json.gz > /tmp/restore_state.json
+   ```
+   - Dla kopii zaszyfrowanej (`.json.gz.enc`) — z użyciem tej samej frazy szyfrowania co przy tworzeniu kopii:
+   ```bash
+   openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass file:/opt/zarzadzanie-projektami/backup.key \
+     -in /opt/zarzadzanie-projektami/backups/app_state_2026-11-13_020000.json.gz.enc \
+     | gunzip > /tmp/restore_state.json
    ```
 
 3. **Zweryfikuj integralność pliku JSON (upewnij się, że plik nie jest uszkodzony):**
@@ -230,6 +236,7 @@ W razie potrzeby odtworzenia stanu pracowni z archiwalnej kopii:
    *(Brak błędów oznacza, że plik JSON jest w 100% poprawny)*.
 
 4. **Wgraj plik stanu do działającego kontenera aplikacji:**
+   *(Upewnij się wcześniej, że w `.env` ustawiony jest ten sam klucz `APP_SECRET`, który był używany przy tworzeniu kopii — inaczej sekrety 2FA i zaszyfrowane poświadczenia nie zostaną odszyfrowane).*
    ```bash
    docker cp /tmp/restore_state.json zarzadzanie_app:/app/data/app_state.json
    ```
@@ -249,7 +256,7 @@ W razie potrzeby odtworzenia stanu pracowni z archiwalnej kopii:
 
 ## 🔒 Szyfrowanie kopii
 
-Skrypt `backup.sh` obsługuje opcjonalne szyfrowanie archiwów kopii zapasowych algorytmem **AES-256-CBC (PBKDF2, 600 000 iteracji, salt)** za pomocą zmiennej środowiskowej `BACKUP_PASSPHRASE_FILE` wskazującej plik z hasłem (uprawnienia `600`, np. `/opt/zarzadzanie-projektami/backup.key`):
+Zarówno wbudowany serwis kopii w aplikacji, jak i skrypt `backup.sh` obsługują opcjonalne szyfrowanie archiwów algorytmem **AES-256-CBC (PBKDF2 SHA-256, 600 000 iteracji, salt)**. W przypadku skryptu `backup.sh` służy do tego zmienna środowiskowa `BACKUP_PASSPHRASE_FILE` wskazująca plik z hasłem (uprawnienia `600`, np. `/opt/zarzadzanie-projektami/backup.key`):
 
 ```bash
 BACKUP_PASSPHRASE_FILE=/opt/zarzadzanie-projektami/backup.key /opt/zarzadzanie-projektami/backup.sh
@@ -257,32 +264,45 @@ BACKUP_PASSPHRASE_FILE=/opt/zarzadzanie-projektami/backup.key /opt/zarzadzanie-p
 
 - Po poprawnym spakowaniu i weryfikacji `gzip` tworzony jest zaszyfrowany plik `app_state_<data>.json.gz.enc` (uprawnienia `600`), a niezaszyfrowane archiwum `.json.gz` jest automatycznie usuwane.
 - Rotacja kopii (`MIN_KEEP`, `RETENTION_DAYS`) obsługuje równolegle oba formaty (`.json.gz` oraz `.json.gz.enc`).
-- Ręczne odszyfrowanie kopii przed przywracaniem:
-  ```bash
-  openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass file:/opt/zarzadzanie-projektami/backup.key \
-    -in /opt/zarzadzanie-projektami/backups/app_state_2026-11-13_020000.json.gz.enc \
-    | gunzip > /tmp/restore_state.json
-  ```
+- W aplikacji frazę szyfrowania ustawia administrator w **Ustawienia → Kopie zapasowe → Harmonogram** (jest ona szyfrowana kluczem `APP_SECRET` i w UI prezentowana wyłącznie jako status `zapisana`).
 
-> ⚠️ **ZASADA BEZPIECZEŃSTWA:** **Hasło do kopii (`backup.key`) oraz `APP_SECRET` z pliku `.env` zapisz poza serwerem** (w bezpiecznym menedżerze haseł, np. Bitwarden, 1Password, KeePass). Ani `.env`, ani `backup.key` nigdy nie są dołączane do kopii zapasowych ani repozytorium. Bez hasła do kopii nie odszyfrujesz pliku `.enc`, a bez `APP_SECRET` nie odtworzysz sekretów 2FA użytkowników.
+> ⚠️ **ZASADA BEZPIECZEŃSTWA:** **Hasło / frazę szyfrowania kopii (`backup.key`) oraz `APP_SECRET` z pliku `.env` zapisz poza serwerem** (w bezpiecznym menedżerze haseł, np. Bitwarden, 1Password, KeePass). Ani `.env`, ani `backup.key` nigdy nie są dołączane do kopii zapasowych ani repozytorium. Bez frazy szyfrowania nie odtworzysz pliku `.enc`, a bez `APP_SECRET` nie odtworzysz sekretów 2FA użytkowników ani zapisanych haseł celów/SMTP.
 
 ---
 
-## 🌐 Kopia poza serwerem
+## 💾 Kopie zapasowe w aplikacji
 
-Aby zabezpieczyć dane przed awarią dysku lub całego serwera, system oferuje dwa uzupełniające się mechanizmy:
+Administrator zarządza automatycznymi i ręcznymi kopiami zapasowymi systemu po stronie serwera w zakładce **Ustawienia → Kopie zapasowe** (ładowanej leniwie, wszystkie zmiany konfiguracji, testy celów i ręczne uruchomienia wymagają potwierdzenia aktualnym hasłem administratora przez endpointy `/api/admin/backups/*`):
 
-### 1. Wbudowane kopie zapasowe z poziomu aplikacji (API / serwer)
-Serwer aplikacji wykonuje codzienne migawki stanu (domyślnie o `03:00` w strefie `REMINDER_TIMEZONE`, przechowywane w `<DATA_DIR>/backups/` z lokalną retencją **14 kopii / 30 dni**, minimum 7 kopii) oraz wysyła je do skonfigurowanych celów zdalnych (**do 5 celów**):
-- **FTP / FTPS** (jawny TLS z opcją zaufania samopodpisanemu certyfikatowi),
-- **SFTP** (uwierzytelnianie hasłem lub kluczem prywatnym SSH oraz weryfikacja odcisku klucza hosta **TOFU SHA-256** z jawnym potwierdzeniem zmiany klucza),
-- **SMB / Samba** (`SMB2` / `SMB3` przez `smbclient` w kontenerze Docker z tymczasowym plikiem poświadczeń `0600` w `/tmp`),
-- **Katalog sieciowy / zamontowany udział na hoście** (np. `/app/backups-remote`).
+- **Sekcja „Stan”:** prezentuje datę i status ostatniej kopii lokalnej, termin następnego zaplanowanego wykonania (w strefie `REMINDER_TIMEZONE`) oraz listę celów z kolorystycznym statusem ostatniej wysyłki i ewentualnymi błędami.
+- **Sekcja „Harmonogram”:** umożliwia włączenie/wyłączenie harmonogramu (domyślnie codziennie o `03:00`, dni tygodnia `1–7`), ustawienie retencji lokalnej w `<DATA_DIR>/backups/` (domyślnie **14 kopii / 30 dni**, minimum **7 kopii**) oraz konfigurację frazy szyfrowania OpenSSL **AES-256-CBC** z ostrzeżeniem, że bez tej frazy nie odtworzysz zaszyfrowanej kopii.
+- **Sekcja „Cele” (do 20 celów):** umożliwia dodawanie i edycję celów w oknie dialogowym (**Zapisz** / **Anuluj**), **Testuj połączenie** z rzeczywistym wynikiem i czasem odpowiedzi oraz wysyłkę natychmiastową **Wyślij teraz**:
+  - **Katalog lokalny / sieciowy (`directory`):** zapis na dysk serwera lub zamontowany udział w kontenerze (np. `/app/backups-remote`).
+  - **FTP / FTPS (`ftp` / `ftps`):** obsługa trybu pasywnego/aktywnego oraz jawnego TLS (FTPS z opcją zaufania samopodpisanemu certyfikatowi).
+  - **SFTP (`sftp`):** uwierzytelnianie hasłem lub kluczem prywatnym SSH (opcjonalnie z hasłem do klucza) oraz weryfikacja odcisku klucza hosta **TOFU SHA-256** — przy wykryciu zmiany klucza wysyłka zostaje zablokowana do czasu jawnego potwierdzenia nowego odcisku przez administratora.
+  - **SMB / Samba (`smb`):** obsługa protokołów `SMB2` i `SMB3` przez `smbclient` w kontenerze Docker (z tymczasowym plikiem poświadczeń `0600` w `/tmp`).
+- **Sekcja „Historia” oraz ponowienia i alerty:** prezentuje lokalne pliki kopii z możliwością bezpiecznego pobrania oraz wyniki wysyłek do celów. W razie błędu wysyłki harmonogram wykonuje do **3 ponownych prób co 5 minut**, a po 3 kolejnych błędach, zmianie klucza hosta SFTP lub braku udanej kopii dłużej niż `BACKUP_MAX_AGE_HOURS` rejestruje zdarzenie w `security_log.jsonl` i wysyła alert e-mail (jeśli skonfigurowano SMTP).
+- **Oddzielenie eksportu użytkownika:** okno **Eksport danych widocznych dla mnie (CSV/JSON)** pobiera wyłącznie projekty i zadania widoczne dla bieżącego użytkownika i jest jawnie oznaczone jako eksport podręczny, a **nie** kopia zapasowa systemu.
 
-Wszystkie archiwa można opcjonalnie szyfrować algorytmem **AES-256-CBC (PBKDF2, 600 000 iteracji, salt)** kompatybilnym z `backup.sh`. W razie błędu wysyłki harmonogram wykonuje automatycznie do **3 ponownych prób co 5 minut**, a po 3 kolejnych błędach, zmianie klucza SFTP lub braku udanej kopii dłużej niż `BACKUP_MAX_AGE_HOURS` rejestruje zdarzenie i wysyła alert e-mail (jeśli skonfigurowano SMTP).
+### Skrypt `backup.sh` na hoście (alternatywa Cron)
+Dodatkowo skrypt `backup.sh` uruchamiany przez Cron na hoście potrafi kopiować archiwum poza serwer (z zachowaniem kopii lokalnej):
 
-### 2. Montowanie udziału SMB/CIFS na hoście dla katalogu `/app/backups-remote` (alternatywa dla klienta SMB)
-Zamiast podawać dane logowania SMB wewnątrz aplikacji, udział NAS/Windows możesz zamontować bezpośrednio w systemie Linux hosta i wskazać go kontenerowi przez zmienną `BACKUP_REMOTE_DIR` (mapowaną do `/app/backups-remote`):
+- **Lokalny udział / zamontowany NAS (`BACKUP_COPY_DIR`):**
+  ```bash
+  BACKUP_COPY_DIR=/mnt/nas/zp-backups /opt/zarzadzanie-projektami/backup.sh
+  ```
+- **Zdalny serwer przez SSH (`BACKUP_REMOTE`, tryb nieinteraktywny `BatchMode=yes` z uwierzytelnianiem kluczem SSH):**
+  ```bash
+  BACKUP_REMOTE=backup@nas.firma.local:/srv/backups/zp/ /opt/zarzadzanie-projektami/backup.sh
+  ```
+
+W razie błędu kopiowania poza serwerem kopia lokalna **nie jest usuwana** — skrypt wypisuje ostrzeżenie i zwraca kod wyjścia **`2`**.
+
+---
+
+## 🔌 Montowanie udziału SMB
+
+Zamiast podawać dane logowania SMB bezpośrednio w konfiguracji celu w aplikacji, udział NAS/Windows możesz zamontować na hoście Linux przez CIFS i udostępnić go kontenerowi jako katalog `/app/backups-remote` (sterowany zmienną `BACKUP_REMOTE_DIR` w `docker-compose.yml`):
 
 1. Zainstaluj obsługę CIFS na hoście:
    ```bash
@@ -313,21 +333,7 @@ Zamiast podawać dane logowania SMB wewnątrz aplikacji, udział NAS/Windows mo�
    # W .env opcjonalnie ustaw inną ścieżkę: BACKUP_REMOTE_DIR=/mnt/nas/zp-backups
    docker compose up -d
    ```
-   W konfiguracji celu typu **Katalog lokalny / sieciowy** wskaż wówczas ścieżkę `/app/backups-remote`.
-
-### 3. Skrypt `backup.sh` na hoście
-Skrypt `backup.sh` uruchamiany przez Cron również potrafi kopiować archiwum poza serwer (z zachowaniem kopii lokalnej):
-
-- **Lokalny udział / zamontowany NAS (`BACKUP_COPY_DIR`):**
-  ```bash
-  BACKUP_COPY_DIR=/mnt/nas/zp-backups /opt/zarzadzanie-projektami/backup.sh
-  ```
-- **Zdalny serwer przez SSH (`BACKUP_REMOTE`, tryb nieinteraktywny `BatchMode=yes` z uwierzytelnianiem kluczem SSH):**
-  ```bash
-  BACKUP_REMOTE=backup@nas.firma.local:/srv/backups/zp/ /opt/zarzadzanie-projektami/backup.sh
-  ```
-
-W razie błędu kopiowania poza serwerem kopia lokalna **nie jest usuwana** — skrypt wypisuje ostrzeżenie i zwraca kod wyjścia **`2`**.
+   W zakładce **Ustawienia → Kopie zapasowe → Cele** dodaj cel typu **Katalog** ze ścieżką `/app/backups-remote`.
 
 ---
 
@@ -786,7 +792,7 @@ W przypadku niepowodzenia testów raport HTML jest zapisywany w katalogu `playwr
 
 ## ♿ Testy dostępności
 
-Automatyczny audyt dostępności (`e2e/a11y.spec.ts`) korzysta z `@axe-core/playwright` (`wcag2a`, `wcag2aa`) i skanuje dla zalogowanego administratora wszystkie główne widoki oraz okna dialogowe (ekran logowania, listę zadań, **Drzewo zadań** wraz z oknem przenoszenia zadania, Tablicę Kanban, Harmonogram Gantta, przegląd projektów w widoku kafelków i listy, wszystkie 5 zakładek okna finansów projektu wraz z **Odbiorami częściowymi**, widok **Ekonomia** wraz ze szczegółami, moduł **Przetargi** ze szczegółami, kopiowaniem i formularzem, moduł **Kontrahenci** wraz z panelem szczegółów i zakładką **Wg terminów**, Kosz, szczegóły zadania, okno zadania, okno filtrowanych zadań, centrum archiwizacji, wszystkie 16 zakładek Ustawień w tym **Zamawiający**, **Kontrahenci**, **Szablony projektów**, **Firmy**, **Uprawnienia**, sekcje dysku i podsumowania tygodniowego, zakładkę Zaufane urządzenia w oknie konta oraz okno synchronizacji kalendarza) w trybie **jasnym** i **ciemnym**.
+Automatyczny audyt dostępności (`e2e/a11y.spec.ts`) korzysta z `@axe-core/playwright` (`wcag2a`, `wcag2aa`) i skanuje dla zalogowanego administratora wszystkie główne widoki oraz okna dialogowe (ekran logowania, listę zadań, **Drzewo zadań** wraz z oknem przenoszenia zadania, Tablicę Kanban, Harmonogram Gantta, przegląd projektów w widoku kafelków i listy, wszystkie 5 zakładek okna finansów projektu wraz z **Odbiorami częściowymi**, widok **Ekonomia** wraz ze szczegółami i podsumowaniem wg firm, moduł **Przetargi** ze szczegółami, kopiowaniem i formularzem, moduł **Kontrahenci** wraz z panelem szczegółów i zakładką **Wg terminów**, Kosz, szczegóły zadania, okno zadania, okno filtrowanych zadań, okno eksportu danych widocznych (CSV/JSON), wszystkie 16 zakładek Ustawień w tym **Kopie zapasowe**, **Zamawiający**, **Kontrahenci**, **Szablony projektów**, **Firmy**, **Uprawnienia**, sekcje dysku i podsumowania tygodniowego, zakładkę Zaufane urządzenia w oknie konta oraz okno synchronizacji kalendarza) w trybie **jasnym** i **ciemnym**.
 
 ```bash
 # Uruchomienie wyłącznie audytu dostępności (wymaga uprzedniego npm run build)
