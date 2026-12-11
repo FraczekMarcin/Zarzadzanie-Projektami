@@ -577,6 +577,24 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
       await scanView(page, scanResults, 'gantt-compact', 'Harmonogram Gantta: Widok kompaktowy', theme);
       await page.getByRole('button', { name: 'Widok dni' }).click();
 
+      // 1b. Wyszukiwarka projektu w górnym pasku (otwarta lista wyników i stan pusty)
+      const headerSearchInput = page.getByRole('combobox', { name: 'Szukaj projektu' });
+      const headerSearchList = page.getByRole('listbox', { name: 'Wyniki wyszukiwania projektów' });
+      await headerSearchInput.click();
+      await headerSearchInput.fill('A11y');
+      await expect(headerSearchList).toBeVisible();
+      await expect(headerSearchList.getByRole('option').first()).toBeVisible();
+      await scanView(page, scanResults, 'header-search-open', 'Wyszukiwarka projektu w nagłówku (otwarta lista)', theme);
+
+      await headerSearchInput.fill('BrakTakiegoProjektuA11y');
+      await expect(
+        page.locator('header [role="status"]').filter({ hasText: 'Brak projektów pasujących do wyszukiwania' })
+      ).toBeVisible();
+      await scanView(page, scanResults, 'header-search-empty', 'Wyszukiwarka projektu w nagłówku (brak wyników)', theme);
+      await headerSearchInput.press('Escape');
+      await expect(headerSearchInput).toHaveValue('');
+      await expect(headerSearchList).toBeHidden();
+
       // 2. Lista zadań
       await nav.getByRole('button', { name: 'Zadania', exact: true }).click();
       await expect(page.getByRole('button', { name: 'Zadanie referencyjne A11y', exact: true })).toBeVisible();

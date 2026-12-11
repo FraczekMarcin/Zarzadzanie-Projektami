@@ -114,6 +114,7 @@ import {
 } from 'lucide-react';
 import { canAccessTenders } from './utils/tenderUi';
 import { canViewContractorsModule } from './utils/contractors';
+import { HeaderProjectSearch } from './components/HeaderProjectSearch';
 
 type ActiveView = 'gantt' | 'calendar' | 'tasks' | 'tree' | 'kanban' | 'projects' | 'economy' | 'tenders' | 'contractors' | 'trash';
 
@@ -1326,6 +1327,18 @@ export default function App() {
             </button>
           )}
         </nav>
+
+        <HeaderProjectSearch
+          projects={projectsWithProgress}
+          companies={companies}
+          currentUser={currentUser}
+          onPreloadProjectsView={() => preloadView('projects')}
+          onSelectProject={(project) => {
+            setSelectedProjectId(project.id);
+            setActiveView('projects');
+            setPendingDetailProjectId(project.id);
+          }}
+        />
 
         {/* Zone 3: Primary Actions & User Auth */}
         <div className="flex items-center gap-2 shrink-0">
