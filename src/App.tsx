@@ -115,6 +115,7 @@ import {
 import { canAccessTenders } from './utils/tenderUi';
 import { canViewContractorsModule } from './utils/contractors';
 import { HeaderProjectSearch } from './components/HeaderProjectSearch';
+import { resolveHeaderStatusVariants } from './utils/headerStatusIndicators';
 
 type ActiveView = 'gantt' | 'calendar' | 'tasks' | 'tree' | 'kanban' | 'projects' | 'economy' | 'tenders' | 'contractors' | 'trash';
 
@@ -1342,7 +1343,6 @@ export default function App() {
 
         {/* Zone 3: Primary Actions & User Auth */}
         <div className="flex items-center gap-2 shrink-0">
-          {/* Symbol archiwizacji: zielony gdy kopia na serwerze <= maxAgeHours, czerwony gdy brak lub przeterminowana */}
           {(() => {
             const maxAgeHours = serverBackupStatus?.maxAgeHours ?? 36;
             const isAdminStale = !isBackupActive && currentUser?.role === 'admin';
@@ -1351,88 +1351,108 @@ export default function App() {
                 ? `Brak świeżej kopii zapasowej (ostatnia: ${serverBackupStatus.lastBackup.ageHours} h temu)`
                 : 'Brak świeżej kopii zapasowej (ostatnia: brak)'
               : null;
+            const backupVariants = resolveHeaderStatusVariants({
+              isBackupActive,
+              hasUpdateAvailable,
+            });
+            const isBackupCompact = backupVariants.backup === 'compact';
+            const isVersionCompact = backupVariants.version === 'compact';
+            const activeBackupDetail = serverBackupStatus?.lastBackup
+              ? `${serverBackupStatus.lastBackup.ageHours}h temu, ${serverBackupStatus.lastBackup.filename}`
+              : `w ciągu ${maxAgeHours}h`;
 
             return (
-              <button
-                type="button"
-                onClick={() => {
-                  if (currentUser?.role === 'admin') {
-                    setSettingsTab('backup');
-                    setIsSettingsModalOpen(true);
-                  } else {
-                    setIsArchiveModalOpen(true);
+              <>
+                {/* Symbol archiwizacji: kompaktowa zielona ikona gdy kopia <= maxAgeHours, pełny czerwony przycisk gdy brak lub przeterminowana */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (currentUser?.role === 'admin') {
+                      setSettingsTab('backup');
+                      setIsSettingsModalOpen(true);
+                    } else {
+                      setIsArchiveModalOpen(true);
+                    }
+                  }}
+                  aria-label={
+                    isBackupActive
+                      ? `Kopia zapasowa na serwerze: Aktywna (ostatnia: ${activeBackupDetail})`
+                      : adminStaleLabel || `Uwaga: Brak aktualnej kopii zapasowej na serwerze poniżej ${maxAgeHours} godzin`
                   }
-                }}
-                aria-label={
-                  isBackupActive
-                    ? 'Status kopii zapasowej na serwerze: Aktywna'
-                    : adminStaleLabel || `Uwaga: Brak aktualnej kopii zapasowej na serwerze poniżej ${maxAgeHours} godzin`
-                }
-                className={`flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded transition-all whitespace-nowrap border ${
-                  isBackupActive
-                    ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100'
-                    : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-400 dark:border-rose-800 hover:bg-rose-100 animate-pulse'
-                }`}
-                title={
-                  isBackupActive
-                    ? `Kopia zapasowa na serwerze: Aktywna (ostatnia: ${serverBackupStatus?.lastBackup ? `${serverBackupStatus.lastBackup.ageHours}h temu, ${serverBackupStatus.lastBackup.filename}` : `w ciągu ${maxAgeHours}h`})`
-                    : serverBackupStatus?.lastBackup
-                    ? `UWAGA! Ostatnia kopia na serwerze ma ${serverBackupStatus.lastBackup.ageHours}h (przekroczono limit ${maxAgeHours}h)! Kliknij, aby sprawdzić.`
-                    : `UWAGA! Brak aktualnej kopii zapasowej na serwerze (w ciągu ostatnich ${maxAgeHours}h)! Kliknij, aby skonfigurować.`
-                }
-              >
-                <Cloud className={`w-3.5 h-3.5 ${isBackupActive ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`} aria-hidden="true" />
-                <span className="hidden sm:inline">
-                  {isBackupActive ? 'Kopia: Aktywna' : adminStaleLabel || 'Kopia: Brak (<36h)'}
-                </span>
-                <span className="sr-only sm:hidden">
-                  {isBackupActive ? 'Kopia: Aktywna' : adminStaleLabel || 'Uwaga: Kopia brak lub przeterminowana'}
-                </span>
-                <span
-                  aria-hidden="true"
-                  className={`w-2 h-2 rounded-full ${
-                    isBackupActive ? 'bg-emerald-500' : 'bg-rose-500 animate-ping'
-                  }`}
-                />
-              </button>
+                  className={
+                    isBackupCompact
+                      ? 'relative flex items-center justify-center w-8 h-8 rounded transition-all border shrink-0 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100'
+                      : 'flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded transition-all whitespace-nowrap border bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-400 dark:border-rose-800 hover:bg-rose-100 animate-pulse'
+                  }
+                  title={
+                    isBackupActive
+                      ? `Kopia zapasowa na serwerze: Aktywna (ostatnia: ${activeBackupDetail})`
+                      : serverBackupStatus?.lastBackup
+                      ? `UWAGA! Ostatnia kopia na serwerze ma ${serverBackupStatus.lastBackup.ageHours}h (przekroczono limit ${maxAgeHours}h)! Kliknij, aby sprawdzić.`
+                      : `UWAGA! Brak aktualnej kopii zapasowej na serwerze (w ciągu ostatnich ${maxAgeHours}h)! Kliknij, aby skonfigurować.`
+                  }
+                >
+                  {isBackupCompact ? (
+                    <>
+                      <Cloud className="w-4 h-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+                      <span className="sr-only">Kopia: Aktywna</span>
+                      <span aria-hidden="true" className="w-2 h-2 rounded-full bg-emerald-500 absolute top-1 right-1" />
+                    </>
+                  ) : (
+                    <>
+                      <Cloud className="w-3.5 h-3.5 text-rose-700 dark:text-rose-400" aria-hidden="true" />
+                      <span className="hidden sm:inline">
+                        {adminStaleLabel || 'Kopia: Brak (<36h)'}
+                      </span>
+                      <span className="sr-only sm:hidden">
+                        {adminStaleLabel || 'Uwaga: Kopia brak lub przeterminowana'}
+                      </span>
+                      <span aria-hidden="true" className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
+                    </>
+                  )}
+                </button>
+
+                {/* Przycisk bieżącej wersji: kompaktowa zielona ikona gdy aktualna, pełny czerwony przycisk gdy nowa wersja */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsTab('update');
+                    setIsSettingsModalOpen(true);
+                  }}
+                  aria-label={
+                    hasUpdateAvailable
+                      ? `Wersja ${CURRENT_APP_VERSION}: Dostępna nowa aktualizacja`
+                      : `Wersja ${CURRENT_APP_VERSION}: System aktualny`
+                  }
+                  className={
+                    isVersionCompact
+                      ? 'relative flex items-center justify-center w-8 h-8 rounded transition-all border cursor-pointer shrink-0 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100'
+                      : 'flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded transition-all whitespace-nowrap border cursor-pointer bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-400 dark:border-rose-800 hover:bg-rose-100 animate-pulse'
+                  }
+                  title={
+                    hasUpdateAvailable
+                      ? `Dostępna jest nowa wersja oprogramowania! Kliknij, aby sprawdzić i zaktualizować (Obecnie: ${CURRENT_APP_VERSION})`
+                      : `Wersja oprogramowania: ${CURRENT_APP_VERSION} (Wersja aktualna)`
+                  }
+                >
+                  {isVersionCompact ? (
+                    <>
+                      <GitBranch className="w-4 h-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+                      <span className="sr-only">{CURRENT_APP_VERSION} (Aktualna wersja)</span>
+                      <span aria-hidden="true" className="w-2 h-2 rounded-full bg-emerald-500 absolute top-1 right-1" />
+                    </>
+                  ) : (
+                    <>
+                      <GitBranch className="w-3.5 h-3.5 text-rose-700 dark:text-rose-400" aria-hidden="true" />
+                      <span className="font-mono">{CURRENT_APP_VERSION}</span>
+                      <span className="sr-only"> (Dostępna aktualizacja)</span>
+                      <span aria-hidden="true" className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
+                    </>
+                  )}
+                </button>
+              </>
             );
           })()}
-
-          {/* Przycisk bieżącej wersji: zielony gdy aktualna, czerwony gdy nowa wersja */}
-          <button
-            type="button"
-            onClick={() => {
-              setSettingsTab('update');
-              setIsSettingsModalOpen(true);
-            }}
-            aria-label={
-              hasUpdateAvailable
-                ? `Wersja ${CURRENT_APP_VERSION}: Dostępna nowa aktualizacja`
-                : `Wersja ${CURRENT_APP_VERSION}: System aktualny`
-            }
-            className={`flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded transition-all whitespace-nowrap border cursor-pointer ${
-              hasUpdateAvailable
-                ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-400 dark:border-rose-800 hover:bg-rose-100 animate-pulse'
-                : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100'
-            }`}
-            title={
-              hasUpdateAvailable
-                ? `Dostępna jest nowa wersja oprogramowania! Kliknij, aby sprawdzić i zaktualizować (Obecnie: ${CURRENT_APP_VERSION})`
-                : `Wersja oprogramowania: ${CURRENT_APP_VERSION} (Wersja aktualna)`
-            }
-          >
-            <GitBranch className={`w-3.5 h-3.5 ${hasUpdateAvailable ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`} aria-hidden="true" />
-            <span className="font-mono">{CURRENT_APP_VERSION}</span>
-            <span className="sr-only">
-              {hasUpdateAvailable ? ' (Dostępna aktualizacja)' : ' (Aktualna wersja)'}
-            </span>
-            <span
-              aria-hidden="true"
-              className={`w-2 h-2 rounded-full ${
-                hasUpdateAvailable ? 'bg-rose-500 animate-ping' : 'bg-emerald-500'
-              }`}
-            />
-          </button>
 
           {/* Menu Ustawień - Symbol Zębatki ⚙️ */}
           <button

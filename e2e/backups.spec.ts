@@ -1,4 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
 import { spawn, ChildProcess } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -194,6 +195,49 @@ test.describe('P97: Kopie zapasowe — prawdziwe cele, brak atrap i komunikat mi
       page.getByRole('region', { name: 'Informacja o zmianach w systemie kopii zapasowych' })
     ).toHaveCount(0);
 
+    // P100: po utworzeniu kopii startowej oba przyciski (kopia + wersja) są kompaktowymi zielonymi ikonami (~32x32, bez widocznego tekstu)
+    const compactBackupBtnInitial = page.getByRole('button', { name: /Kopia zapasowa na serwerze: Aktywna/i });
+    await expect(compactBackupBtnInitial).toBeVisible();
+    await expect(compactBackupBtnInitial.locator('.sr-only')).toHaveText('Kopia: Aktywna');
+    const initialBackupSrBox = await compactBackupBtnInitial.locator('.sr-only').boundingBox();
+    expect(initialBackupSrBox).not.toBeNull();
+    expect(initialBackupSrBox!.width).toBeLessThanOrEqual(2);
+    expect(initialBackupSrBox!.height).toBeLessThanOrEqual(2);
+    expect(
+      await compactBackupBtnInitial.evaluate((el) =>
+        Array.from(el.querySelectorAll(':scope > *:not(.sr-only)'))
+          .map((child) => (child.textContent || '').trim())
+          .join('')
+      )
+    ).toBe('');
+    const initialBackupBox = await compactBackupBtnInitial.boundingBox();
+    expect(initialBackupBox).not.toBeNull();
+    expect(initialBackupBox!.width).toBeGreaterThanOrEqual(28);
+    expect(initialBackupBox!.width).toBeLessThanOrEqual(36);
+    expect(initialBackupBox!.height).toBeGreaterThanOrEqual(28);
+    expect(initialBackupBox!.height).toBeLessThanOrEqual(36);
+
+    const compactVersionBtn = page.getByRole('button', { name: /Wersja .*System aktualny/i });
+    await expect(compactVersionBtn).toBeVisible();
+    await expect(compactVersionBtn.locator('.sr-only')).toContainText(/Aktualna wersja/);
+    const versionSrBox = await compactVersionBtn.locator('.sr-only').boundingBox();
+    expect(versionSrBox).not.toBeNull();
+    expect(versionSrBox!.width).toBeLessThanOrEqual(2);
+    expect(versionSrBox!.height).toBeLessThanOrEqual(2);
+    expect(
+      await compactVersionBtn.evaluate((el) =>
+        Array.from(el.querySelectorAll(':scope > *:not(.sr-only)'))
+          .map((child) => (child.textContent || '').trim())
+          .join('')
+      )
+    ).toBe('');
+    const versionBox = await compactVersionBtn.boundingBox();
+    expect(versionBox).not.toBeNull();
+    expect(versionBox!.width).toBeGreaterThanOrEqual(28);
+    expect(versionBox!.width).toBeLessThanOrEqual(36);
+    expect(versionBox!.height).toBeGreaterThanOrEqual(28);
+    expect(versionBox!.height).toBeLessThanOrEqual(36);
+
     // 3. Otwórz ponownie Ustawienia > Kopie zapasowe i sprawdź okno Eksportu CSV/JSON (bez atrap FTP/Google Drive)
     await page.getByRole('button', { name: 'Ustawienia systemu' }).click();
     await expect(settingsDialog).toBeVisible();
@@ -315,6 +359,78 @@ test.describe('P97: Kopie zapasowe — prawdziwe cele, brak atrap i komunikat mi
 
     await settingsDialog.getByRole('button', { name: 'Zamknij ustawienia' }).click();
     await expect(settingsDialog).toHaveCount(0);
+
+    // P100: po wykonaniu kopii przycisk kopii pozostaje kompaktową zieloną ikoną (~32x32, bez widocznego tekstu)
+    const compactBackupBtn = page.getByRole('button', { name: /Kopia zapasowa na serwerze: Aktywna/i });
+    await expect(compactBackupBtn).toBeVisible();
+    await expect(compactBackupBtn.locator('.sr-only')).toHaveText('Kopia: Aktywna');
+    expect(
+      await compactBackupBtn.evaluate((el) =>
+        Array.from(el.querySelectorAll(':scope > *:not(.sr-only)'))
+          .map((child) => (child.textContent || '').trim())
+          .join('')
+      )
+    ).toBe('');
+    const backupBox = await compactBackupBtn.boundingBox();
+    expect(backupBox).not.toBeNull();
+    expect(backupBox!.width).toBeGreaterThanOrEqual(28);
+    expect(backupBox!.width).toBeLessThanOrEqual(36);
+    expect(backupBox!.height).toBeGreaterThanOrEqual(28);
+    expect(backupBox!.height).toBeLessThanOrEqual(36);
+
+    // Kliknięcie kompaktowej ikony nadal otwiera Ustawienia > Kopie Zapasowe
+    await compactBackupBtn.focus();
+    await expect(compactBackupBtn).toBeFocused();
+    await compactBackupBtn.click();
+    await expect(settingsDialog).toBeVisible();
+    await expect(settingsDialog.getByRole('heading', { name: 'Cele', exact: true })).toBeVisible();
+    await settingsDialog.getByRole('button', { name: 'Zamknij ustawienia' }).click();
+    await expect(settingsDialog).toHaveCount(0);
+
+    // Kontrola Axe WCAG AA dla nagłówka z obiema kompaktowymi zielonymi ikonami (jasny i ciemny motyw)
+    const lightHeaderAxe = await new AxeBuilder({ page })
+      .include('header')
+      .withTags(['wcag2a', 'wcag2aa'])
+      .analyze();
+    expect(lightHeaderAxe.violations, 'Naruszenia Axe WCAG AA w nagłówku (jasny motyw)').toEqual([]);
+
+    await page.evaluate(() => {
+      localStorage.setItem('oph_theme_mode', 'dark');
+      document.documentElement.classList.add('dark');
+    });
+    const darkHeaderAxe = await new AxeBuilder({ page })
+      .include('header')
+      .withTags(['wcag2a', 'wcag2aa'])
+      .analyze();
+    expect(darkHeaderAxe.violations, 'Naruszenia Axe WCAG AA w nagłówku (ciemny motyw)').toEqual([]);
+
+    // Przy dostępnej aktualizacji i nieaktualnej kopii przyciski wracają do pełnych czerwonych etykiet
+    await page.route('**/api/backup/status', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ active: false, lastBackup: null, maxAgeHours: 36 }),
+      });
+    });
+    await page.evaluate(() => {
+      localStorage.setItem('oph_update_available', 'true');
+      localStorage.setItem('oph_theme_mode', 'light');
+      document.documentElement.classList.remove('dark');
+    });
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Wyloguj się z systemu' })).toBeVisible();
+    const staleBackupBtn = page.getByRole('button', { name: /Brak świeżej kopii zapasowej/i });
+    await expect(staleBackupBtn).toBeVisible();
+    await expect(staleBackupBtn).toContainText(/Brak świeżej kopii zapasowej/i);
+
+    const fullUpdateBtn = page.getByRole('button', { name: /Dostępna nowa aktualizacja/i });
+    await expect(fullUpdateBtn).toBeVisible();
+    await expect(fullUpdateBtn).toContainText(/v\d+\.\d+\.\d+/);
+
+    await page.unroute('**/api/backup/status');
+    await page.evaluate(() => {
+      localStorage.removeItem('oph_update_available');
+    });
 
     await monitor.assertClean(true);
   });
