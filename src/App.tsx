@@ -1329,18 +1329,6 @@ export default function App() {
           )}
         </nav>
 
-        <HeaderProjectSearch
-          projects={projectsWithProgress}
-          companies={companies}
-          currentUser={currentUser}
-          onPreloadProjectsView={() => preloadView('projects')}
-          onSelectProject={(project) => {
-            setSelectedProjectId(project.id);
-            setActiveView('projects');
-            setPendingDetailProjectId(project.id);
-          }}
-        />
-
         {/* Zone 3: Primary Actions & User Auth */}
         <div className="flex items-center gap-2 shrink-0">
           {(() => {
@@ -1571,29 +1559,46 @@ export default function App() {
       </header>
 
       {/* 2. SUB-HEADER WORKSPACE TOOLBAR */}
-      <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 sm:gap-3 text-xs transition-colors">
-        {/* Left: Project selector & Duration in days */}
-        <div className="flex items-center gap-3">
-          <label htmlFor="workspace-project-select" className="font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider text-[11px]">Projekt:</label>
-          <select
-            id="workspace-project-select"
-            value={selectedProjectId || ''}
-            onChange={(e) => setSelectedProjectId(e.target.value ? e.target.value : null)}
-            className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-1 text-xs text-slate-900 dark:text-slate-100 font-semibold focus:outline-none focus:ring-1 focus:ring-sky-500 transition-colors"
-          >
-            <option value="">Wszystkie projekty ({projectsWithProgress.length})</option>
-            {projectsWithProgress.map((p) => {
-              const comp = p.companyId ? companies.find((c) => c.id === p.companyId) : undefined;
-              return (
-                <option key={p.id} value={p.id}>
-                  [{p.key}]{comp ? ` (${comp.letter})` : ''} {getProjectDisplayName(p)}
-                </option>
-              );
-            })}
-          </select>
+      <div
+        data-testid="workspace-toolbar"
+        className="shrink-0 relative z-[45] bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 sm:gap-3 text-xs transition-colors"
+      >
+        {/* Left: Project selector, Project search & Duration in days */}
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0 flex-1">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 max-w-full">
+            <label htmlFor="workspace-project-select" className="font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider text-[11px] shrink-0">Projekt:</label>
+            <select
+              id="workspace-project-select"
+              value={selectedProjectId || ''}
+              onChange={(e) => setSelectedProjectId(e.target.value ? e.target.value : null)}
+              className="min-w-0 max-w-[13rem] sm:max-w-[18rem] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-1 text-xs text-slate-900 dark:text-slate-100 font-semibold focus:outline-none focus:ring-1 focus:ring-sky-500 transition-colors"
+            >
+              <option value="">Wszystkie projekty ({projectsWithProgress.length})</option>
+              {projectsWithProgress.map((p) => {
+                const comp = p.companyId ? companies.find((c) => c.id === p.companyId) : undefined;
+                return (
+                  <option key={p.id} value={p.id}>
+                    [{p.key}]{comp ? ` (${comp.letter})` : ''} {getProjectDisplayName(p)}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
+          <HeaderProjectSearch
+            projects={projectsWithProgress}
+            companies={companies}
+            currentUser={currentUser}
+            onPreloadProjectsView={() => preloadView('projects')}
+            onSelectProject={(project) => {
+              setSelectedProjectId(project.id);
+              setActiveView('projects');
+              setPendingDetailProjectId(project.id);
+            }}
+          />
 
           {activeProject && (
-            <div className="hidden md:flex items-center gap-2 text-slate-600 dark:text-slate-400">
+            <div className="hidden md:flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-600 dark:text-slate-400 min-w-0">
               {(() => {
                 const activeComp = activeProject.companyId
                   ? companies.find((c) => c.id === activeProject.companyId)
@@ -1654,7 +1659,7 @@ export default function App() {
         </div>
 
         {/* Right: Interactive Quick stats & New Task */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0 max-w-full">
           {/* Clickable Blocked Tasks Badge */}
           {blockedTasksCount > 0 && (
             <button

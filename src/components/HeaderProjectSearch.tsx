@@ -224,10 +224,10 @@ export const HeaderProjectSearch: React.FC<HeaderProjectSearchProps> = ({
   return (
     <div
       ref={containerRef}
-      className={`relative ${
+      className={`relative min-w-0 ${
         isMobileExpanded
-          ? 'order-2 w-full sm:order-none sm:w-44 lg:flex-1 lg:min-w-[148px] lg:max-w-[208px] 2xl:flex-none 2xl:w-52'
-          : 'w-auto sm:w-44 lg:flex-1 lg:min-w-[148px] lg:max-w-[208px] 2xl:flex-none 2xl:w-52'
+          ? 'w-full sm:w-auto sm:flex-[1_1_14rem] sm:min-w-[10rem] sm:max-w-[18rem]'
+          : 'w-auto sm:flex-[1_1_14rem] sm:min-w-[10rem] sm:max-w-[18rem]'
       }`}
     >
       {!isMobileExpanded && (
@@ -300,7 +300,7 @@ export const HeaderProjectSearch: React.FC<HeaderProjectSearchProps> = ({
         <div
           className={
             isPopupVisible
-              ? 'absolute z-50 left-0 right-0 sm:min-w-[320px] mt-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xl overflow-hidden'
+              ? 'absolute z-50 left-0 right-0 sm:min-w-[320px] max-w-[calc(100vw-2rem)] mt-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xl overflow-hidden'
               : undefined
           }
         >

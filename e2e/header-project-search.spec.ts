@@ -67,7 +67,7 @@ async function loginThroughUi(page: Page, baseUrl: string, email: string, passwo
   await expect(page.getByRole('button', { name: 'Wyloguj się z systemu' })).toBeVisible();
 }
 
-test.describe.serial('Wyszukiwarka projektu w górnym pasku (E2E)', () => {
+test.describe.serial('Wyszukiwarka projektu w podpasku roboczym (E2E)', () => {
   let serverProc: ChildProcess | null = null;
   let tempDataDir = '';
   let baseUrl = '';
@@ -215,8 +215,21 @@ test.describe.serial('Wyszukiwarka projektu w górnym pasku (E2E)', () => {
     await nav.getByRole('button', { name: 'Terminarz', exact: true }).click();
     await expect(nav.getByRole('button', { name: 'Terminarz', exact: true })).toHaveAttribute('aria-current', 'page');
 
-    const combobox = page.getByRole('combobox', { name: 'Szukaj projektu' });
-    const listbox = page.getByRole('listbox', { name: 'Wyniki wyszukiwania projektów' });
+    const header = page.locator('header');
+    const workspaceToolbar = page.getByTestId('workspace-toolbar');
+    await expect(header.getByRole('combobox', { name: 'Szukaj projektu' })).toHaveCount(0);
+    await expect(header.getByRole('button', { name: 'Szukaj projektu' })).toHaveCount(0);
+
+    const combobox = workspaceToolbar.getByRole('combobox', { name: 'Szukaj projektu' });
+    const listbox = workspaceToolbar.getByRole('listbox', { name: 'Wyniki wyszukiwania projektów' });
+    await expect(combobox).toBeVisible();
+
+    // Wyszukiwarka leży w podpasku bezpośrednio po liście rozwijanej #workspace-project-select
+    const selectBox = await workspaceToolbar.locator('#workspace-project-select').boundingBox();
+    const searchBox = await combobox.boundingBox();
+    expect(selectBox).not.toBeNull();
+    expect(searchBox).not.toBeNull();
+    expect(searchBox!.x).toBeGreaterThanOrEqual(selectBox!.x + selectBox!.width - 1);
 
     // Skrót klawiaturowy "/" ustawia fokus w polu wyszukiwania
     await page.keyboard.press('/');
@@ -226,6 +239,11 @@ test.describe.serial('Wyszukiwarka projektu w górnym pasku (E2E)', () => {
     await combobox.fill('Biurowy Omega');
     await expect(combobox).toHaveAttribute('aria-expanded', 'true');
     await expect(listbox).toBeVisible();
+    const listboxBox = await listbox.boundingBox();
+    expect(listboxBox).not.toBeNull();
+    expect(listboxBox!.y).toBeGreaterThanOrEqual(searchBox!.y + searchBox!.height - 1);
+    expect(listboxBox!.height).toBeGreaterThan(20);
+
     const omegaOption = listbox.getByRole('option').filter({ hasText: omegaKey });
     await expect(omegaOption).toBeVisible();
     await expect(omegaOption).toContainText('Biurowiec Omega');
@@ -276,7 +294,7 @@ test.describe.serial('Wyszukiwarka projektu w górnym pasku (E2E)', () => {
     // Brak wyników pokazuje role="status"
     await combobox.click();
     await combobox.fill('NieIstniejacyProjektXYZ');
-    const emptyStatus = page.locator('header [role="status"]').filter({
+    const emptyStatus = workspaceToolbar.locator('[role="status"]').filter({
       hasText: 'Brak projektów pasujących do wyszukiwania',
     });
     await expect(emptyStatus).toBeVisible();
@@ -288,8 +306,12 @@ test.describe.serial('Wyszukiwarka projektu w górnym pasku (E2E)', () => {
     test.setTimeout(90_000);
     await loginThroughUi(page, baseUrl, DEV_EMAIL, DEV_PASS);
 
-    const combobox = page.getByRole('combobox', { name: 'Szukaj projektu' });
-    const listbox = page.getByRole('listbox', { name: 'Wyniki wyszukiwania projektów' });
+    const header = page.locator('header');
+    const workspaceToolbar = page.getByTestId('workspace-toolbar');
+    await expect(header.getByRole('combobox', { name: 'Szukaj projektu' })).toHaveCount(0);
+
+    const combobox = workspaceToolbar.getByRole('combobox', { name: 'Szukaj projektu' });
+    const listbox = workspaceToolbar.getByRole('listbox', { name: 'Wyniki wyszukiwania projektów' });
 
     // Developer widzi jedynie projekty do których ma dostęp (nie widzi Tajny Kompleks Omega)
     await combobox.fill('Omega');
@@ -298,9 +320,23 @@ test.describe.serial('Wyszukiwarka projektu w górnym pasku (E2E)', () => {
     await expect(listbox.getByRole('option').first()).toContainText(omegaKey);
     await combobox.press('Escape');
 
+    // Na wąskim ekranie (720px) podpasek zawija się bez nakładania wyszukiwarki na inne elementy
+    await page.setViewportSize({ width: 720, height: 800 });
+    const selectBoxNarrow = await workspaceToolbar.locator('#workspace-project-select').boundingBox();
+    const searchBoxNarrow = await combobox.boundingBox();
+    expect(selectBoxNarrow).not.toBeNull();
+    expect(searchBoxNarrow).not.toBeNull();
+    const overlapsSelect =
+      searchBoxNarrow!.x < selectBoxNarrow!.x + selectBoxNarrow!.width - 1 &&
+      searchBoxNarrow!.x + searchBoxNarrow!.width > selectBoxNarrow!.x + 1 &&
+      searchBoxNarrow!.y < selectBoxNarrow!.y + selectBoxNarrow!.height - 1 &&
+      searchBoxNarrow!.y + searchBoxNarrow!.height > selectBoxNarrow!.y + 1;
+    expect(overlapsSelect).toBe(false);
+
     // Na ekranie poniżej sm (< 640px) zwija się do przycisku z ikoną i rozwija po kliknięciu
     await page.setViewportSize({ width: 390, height: 844 });
-    const mobileButton = page.getByRole('button', { name: 'Szukaj projektu' });
+    await expect(header.getByRole('button', { name: 'Szukaj projektu' })).toHaveCount(0);
+    const mobileButton = workspaceToolbar.getByRole('button', { name: 'Szukaj projektu' });
     await expect(mobileButton).toBeVisible();
     await expect(combobox).toBeHidden();
 
