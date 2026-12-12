@@ -1,36 +1,75 @@
 import type {
   Company,
+  Tender,
   TenderPriceBasis,
+  TenderPriceComponentKind,
+  TenderScopeQuote,
   TenderStatus,
+  TenderSubcontractorOffer,
   User,
 } from '../types/index.js';
-import type {
-  ComputedBidder,
-  TenderComponentMedianStats,
-  TenderComponentUnitStats,
-  TenderDetail,
-  TenderListItem,
-  TenderSortKey,
-  TenderSortOrder,
-  TenderSummary,
+import {
+  computeScopeQuotesBalance,
+  MAX_OFFERS_PER_SCOPE_QUOTE,
+  MAX_SCOPE_QUOTES,
+  TENDER_MONEY_MAX,
+  TENDER_STRING_LIMITS,
+  type ComputedBidder,
+  type ComputedScopeQuote,
+  type ComputedScopeSubcontractorOffer,
+  type TenderComponentMedianStats,
+  type TenderComponentUnitStats,
+  type TenderDetail,
+  type TenderListItem,
+  type TenderScopeQuotesBalance,
+  type TenderSortKey,
+  type TenderSortOrder,
+  type TenderSummary,
 } from './tenders.js';
-import { formatMoney, formatQuantity, roundMoney } from './money.js';
+import {
+  formatMoney,
+  formatQuantity,
+  fromGrosze,
+  parseMoney,
+  roundMoney,
+  toGrosze,
+} from './money.js';
 import {
   can,
   canUserUseCompanyPermission,
   PermissionUserLike,
 } from './permissions.js';
 
+export {
+  computeScopeQuotesBalance,
+  MAX_OFFERS_PER_SCOPE_QUOTE,
+  MAX_SCOPE_QUOTES,
+  TENDER_MONEY_MAX,
+  TENDER_STRING_LIMITS,
+};
+
 export type {
   ComputedBidder,
+  ComputedScopeQuote,
+  ComputedScopeSubcontractorOffer,
   TenderComponentMedianStats,
   TenderComponentUnitStats,
   TenderDetail,
   TenderListItem,
+  TenderScopeQuotesBalance,
   TenderSortKey,
   TenderSortOrder,
   TenderSummary,
 };
+
+export const SCOPE_QUOTE_NAME_SUGGESTIONS = [
+  'Mapa do celów projektowych',
+  'Geologia',
+  'Elektryka',
+  'Sanitarna',
+  'Drogowa',
+  'Konstrukcja',
+] as const;
 
 export interface TenderListResponse {
   items: TenderListItem[];
@@ -372,3 +411,186 @@ export function exportTendersCsv(
 
   return `\uFEFF${lines.join('\r\n')}`;
 }
+
+export interface DraftScopeOfferInput {
+  id: string;
+  contractorId?: string;
+  contractorName?: string;
+  amountText: string;
+  validUntil?: string;
+  notes?: string;
+}
+
+export interface DraftScopeQuoteInput {
+  id: string;
+  name: string;
+  proposedPriceText: string;
+  notes?: string;
+  offers: DraftScopeOfferInput[];
+  selectedOfferId?: string;
+}
+
+export interface DraftBidderInput {
+  id: string;
+  isOurs: boolean;
+  isDisqualified?: boolean;
+  priceText: string;
+  components?: Array<{
+    kind: TenderPriceComponentKind;
+    amountText: string;
+  }>;
+}
+
+export interface DraftScopeQuoteCheapestInfo {
+  cheapestOfferIds: Set<string>;
+  cheapestAmount: number | null;
+  selectedAmount: number | null;
+  differenceSelectedVsCheapest: number | null;
+}
+
+export function analyzeDraftScopeQuote(
+  quote: DraftScopeQuoteInput
+): DraftScopeQuoteCheapestInfo {
+  const validOffers: Array<{ id: string; amount: number; grosze: number }> = [];
+  for (const offer of quote.offers || []) {
+    if (!offer || !offer.amountText.trim()) continue;
+    const parsed = parseMoney(offer.amountText);
+    if (parsed !== null && Number.isFinite(parsed) && parsed >= 0) {
+      validOffers.push({
+        id: offer.id,
+        amount: parsed,
+        grosze: toGrosze(parsed),
+      });
+    }
+  }
+
+  let cheapestGrosze: number | null = null;
+  for (const vo of validOffers) {
+    if (cheapestGrosze === null || vo.grosze < cheapestGrosze) {
+      cheapestGrosze = vo.grosze;
+    }
+  }
+
+  const cheapestOfferIds = new Set<string>();
+  if (cheapestGrosze !== null) {
+    for (const vo of validOffers) {
+      if (vo.grosze === cheapestGrosze) {
+        cheapestOfferIds.add(vo.id);
+      }
+    }
+  }
+
+  const cheapestAmount = cheapestGrosze !== null ? fromGrosze(cheapestGrosze) : null;
+  const selectedValid = quote.selectedOfferId
+    ? validOffers.find((vo) => vo.id === quote.selectedOfferId)
+    : undefined;
+  const selectedAmount = selectedValid ? selectedValid.amount : null;
+  const differenceSelectedVsCheapest =
+    selectedValid && cheapestGrosze !== null
+      ? fromGrosze(selectedValid.grosze - cheapestGrosze)
+      : null;
+
+  return {
+    cheapestOfferIds,
+    cheapestAmount,
+    selectedAmount,
+    differenceSelectedVsCheapest,
+  };
+}
+
+export function computeDraftScopeQuotesBalance(input: {
+  priceBasis: TenderPriceBasis;
+  bidders: DraftBidderInput[];
+  scopeQuotes: DraftScopeQuoteInput[];
+}): TenderScopeQuotesBalance {
+  const mappedBidders = (input.bidders || []).map((b) => {
+    const parsedPrice = b.priceText.trim() ? parseMoney(b.priceText) : null;
+    const mappedComponents =
+      b.isOurs && Array.isArray(b.components)
+        ? b.components.map((c, idx) => ({
+            id: `draft-comp-${idx}`,
+            name: `Pozycja ${idx + 1}`,
+            kind: c.kind,
+            amount: (c.amountText.trim() ? parseMoney(c.amountText) : null) ?? 0,
+          }))
+        : undefined;
+    return {
+      id: b.id,
+      name: b.isOurs ? 'Nasza oferta' : 'Oferent',
+      isOurs: b.isOurs,
+      isDisqualified: Boolean(b.isDisqualified),
+      ...(parsedPrice !== null ? { price: parsedPrice } : {}),
+      ...(mappedComponents && mappedComponents.length > 0 ? { components: mappedComponents } : {}),
+    };
+  });
+
+  const mappedScopeQuotes: TenderScopeQuote[] = (input.scopeQuotes || []).map((q) => {
+    const parsedProposed = q.proposedPriceText.trim() ? parseMoney(q.proposedPriceText) : null;
+    const mappedOffers: TenderSubcontractorOffer[] = (q.offers || []).map((o) => {
+      const parsedAmount = o.amountText.trim() ? parseMoney(o.amountText) : null;
+      return {
+        id: o.id,
+        ...(o.contractorId?.trim() ? { contractorId: o.contractorId.trim() } : {}),
+        ...(o.contractorName?.trim() ? { contractorName: o.contractorName.trim() } : {}),
+        amount: parsedAmount ?? 0,
+        ...(o.validUntil?.trim() ? { validUntil: o.validUntil.trim() } : {}),
+        ...(o.notes?.trim() ? { notes: o.notes.trim() } : {}),
+      };
+    });
+    const hasSelectedInOffers =
+      Boolean(q.selectedOfferId) && mappedOffers.some((o) => o.id === q.selectedOfferId);
+    return {
+      id: q.id,
+      name: q.name.trim() || 'Branża',
+      proposedPrice: parsedProposed ?? 0,
+      ...(q.notes?.trim() ? { notes: q.notes.trim() } : {}),
+      offers: mappedOffers,
+      ...(hasSelectedInOffers ? { selectedOfferId: q.selectedOfferId } : {}),
+    };
+  });
+
+  const draftTender: Tender = {
+    id: 'draft-tender',
+    name: 'Wersja robocza',
+    contractingAuthority: 'Zamawiający',
+    resolutionDate: '2026-01-01',
+    status: 'announced',
+    priceBasis: input.priceBasis,
+    bidders: mappedBidders,
+    scopeQuotes: mappedScopeQuotes,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    createdBy: 'draft',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    revision: 1,
+  };
+
+  return computeScopeQuotesBalance(draftTender);
+}
+
+export function formatScopeOfferDifferenceFromCheapest(
+  diff: number | null | undefined
+): string | null {
+  if (diff === null || diff === undefined || !Number.isFinite(diff) || diff <= 0.004) {
+    return null;
+  }
+  return `+${formatMoney(diff)} zł drożej od najtańszej`;
+}
+
+export function formatScopeQuotesBalanceStatus(
+  tenderBalance: number | null | undefined
+): {
+  isLoss: boolean;
+  formatted: string;
+  badgeText: string | null;
+} {
+  if (tenderBalance === null || tenderBalance === undefined || !Number.isFinite(tenderBalance)) {
+    return { isLoss: false, formatted: '—', badgeText: null };
+  }
+  const isLoss = tenderBalance < 0;
+  return {
+    isLoss,
+    formatted: `${formatMoney(tenderBalance)} zł`,
+    badgeText: isLoss ? 'Strata' : null,
+  };
+}
+

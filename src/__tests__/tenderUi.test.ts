@@ -1,10 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import {
+  analyzeDraftScopeQuote,
   buildTenderQueryParams,
   canAccessTenders,
   canDeleteTender,
+  computeDraftScopeQuotesBalance,
   computeLiveBidderPreview,
   exportTendersCsv,
+  formatScopeOfferDifferenceFromCheapest,
+  formatScopeQuotesBalanceStatus,
   formatTenderCsvCell,
   formatTenderPercent,
   formatTenderPln,
@@ -12,6 +16,7 @@ import {
   formatTenderScope,
   INITIAL_TENDER_FILTERS,
   sanitizeTenderCsvFormula,
+  SCOPE_QUOTE_NAME_SUGGESTIONS,
   sortComputedBiddersForDetail,
   TenderListItem,
 } from '../utils/tenderUi.js';
@@ -219,3 +224,101 @@ describe('Eksport CSV przetargów i ochrona przed wstrzyknięciem formuł', () =
     expect(cols[21]).toBe("'=Mapa: 30000,00 zł (Własne) | Geologia: 70000,00 zł (Podwykonawstwo)");
   });
 });
+
+describe('P102: Wyceny branżowe i bilans na żywo w UI przetargów', () => {
+  it('zawiera wymagane podpowiedzi nazw branż', () => {
+    expect(SCOPE_QUOTE_NAME_SUGGESTIONS).toEqual([
+      'Mapa do celów projektowych',
+      'Geologia',
+      'Elektryka',
+      'Sanitarna',
+      'Drogowa',
+      'Konstrukcja',
+    ]);
+  });
+
+  it('rozpoznaje najtańsze oferty i różnicę względem najtańszej z pominięciem pustych pól', () => {
+    const info = analyzeDraftScopeQuote({
+      id: 'sq-1',
+      name: 'Elektryka',
+      proposedPriceText: '40000',
+      offers: [
+        { id: 'o-empty', contractorName: 'Pusta', amountText: '' },
+        { id: 'o-cheap-1', contractorName: 'Tani 1', amountText: '20 000,00' },
+        { id: 'o-cheap-2', contractorName: 'Tani 2', amountText: '20000' },
+        { id: 'o-exp', contractorName: 'Drogi', amountText: '35 500,50' },
+      ],
+      selectedOfferId: 'o-exp',
+    });
+
+    expect(Array.from(info.cheapestOfferIds)).toEqual(['o-cheap-1', 'o-cheap-2']);
+    expect(info.cheapestAmount).toBe(20000);
+    expect(info.selectedAmount).toBe(35500.5);
+    expect(info.differenceSelectedVsCheapest).toBe(15500.5);
+    expect(formatScopeOfferDifferenceFromCheapest(info.differenceSelectedVsCheapest)).toBe(
+      '+15 500,50 zł drożej od najtańszej'
+    );
+    expect(formatScopeOfferDifferenceFromCheapest(0)).toBeNull();
+  });
+
+  it('wylicza bilans na żywo dla wersji roboczej, niewybrane branże oraz stan straty', () => {
+    const balance = computeDraftScopeQuotesBalance({
+      priceBasis: 'gross',
+      bidders: [
+        {
+          id: 'b-our',
+          isOurs: true,
+          priceText: '100 000',
+          components: [
+            { kind: 'own', amountText: '10 000' },
+            { kind: 'subcontract', amountText: '90 000' },
+          ],
+        },
+      ],
+      scopeQuotes: [
+        {
+          id: 'q-1',
+          name: 'Geologia',
+          proposedPriceText: '30 000',
+          offers: [
+            { id: 'q1-o1', contractorName: 'Geo A', amountText: '20 000' },
+            { id: 'q1-o2', contractorName: 'Geo B', amountText: '25 000' },
+          ],
+          selectedOfferId: 'q1-o2',
+        },
+        {
+          id: 'q-2',
+          name: 'Elektryka',
+          proposedPriceText: '40 000',
+          offers: [{ id: 'q2-o1', contractorName: 'El A', amountText: '80 000' }],
+          selectedOfferId: '',
+        },
+      ],
+    });
+
+    expect(balance.ourOfferPrice).toBe(100000);
+    expect(balance.totalProposedPrice).toBe(70000);
+    expect(balance.totalSelectedCost).toBe(25000);
+    expect(balance.ownComponentsCost).toBe(10000);
+    expect(balance.unselectedCount).toBe(1);
+    expect(balance.tenderBalance).toBe(65000); // 100000 - 25000 - 10000
+    expect(balance.tenderBalanceAtCheapest).toBe(-10000); // 100000 - (20000 + 80000) - 10000
+
+    expect(formatScopeQuotesBalanceStatus(balance.tenderBalance)).toEqual({
+      isLoss: false,
+      formatted: '65 000,00 zł',
+      badgeText: null,
+    });
+    expect(formatScopeQuotesBalanceStatus(balance.tenderBalanceAtCheapest)).toEqual({
+      isLoss: true,
+      formatted: '-10 000,00 zł',
+      badgeText: 'Strata',
+    });
+    expect(formatScopeQuotesBalanceStatus(null)).toEqual({
+      isLoss: false,
+      formatted: '—',
+      badgeText: null,
+    });
+  });
+});
+

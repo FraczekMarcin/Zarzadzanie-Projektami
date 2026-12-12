@@ -27,16 +27,26 @@ import {
 } from '../utils/money';
 import { getTodayIso } from '../utils/today';
 import {
+  analyzeDraftScopeQuote,
   COMMON_SCOPE_UNITS,
+  computeDraftScopeQuotesBalance,
   computeLiveBidderPreview,
+  formatScopeOfferDifferenceFromCheapest,
+  formatScopeQuotesBalanceStatus,
   formatTenderPercent,
+  formatTenderPln,
   formatTenderPricePerUnit,
   isValidTenderHttpUrl,
+  MAX_OFFERS_PER_SCOPE_QUOTE,
+  MAX_SCOPE_QUOTES,
+  SCOPE_QUOTE_NAME_SUGGESTIONS,
+  TENDER_MONEY_MAX,
   TENDER_PRICE_BASIS_LABELS,
   TENDER_STATUS_LABELS,
+  TENDER_STRING_LIMITS,
   TenderDetail,
 } from '../utils/tenderUi';
-import { Plus, RefreshCw, Trash2, Trophy, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Plus, RefreshCw, Trash2, Trophy, X } from 'lucide-react';
 
 interface ComponentFormRow {
   id: string;
@@ -59,6 +69,24 @@ interface BidderFormRow {
   components: ComponentFormRow[];
 }
 
+interface ScopeOfferFormRow {
+  id: string;
+  contractorId: string;
+  contractorName: string;
+  amountText: string;
+  validUntil: string;
+  notes: string;
+}
+
+interface ScopeQuoteFormRow {
+  id: string;
+  name: string;
+  proposedPriceText: string;
+  notes: string;
+  offers: ScopeOfferFormRow[];
+  selectedOfferId: string;
+}
+
 interface TenderFormState {
   name: string;
   clientId: string;
@@ -77,6 +105,7 @@ interface TenderFormState {
   notes: string;
   winnerBidderId: string;
   bidders: BidderFormRow[];
+  scopeQuotes: ScopeQuoteFormRow[];
 }
 
 interface TenderFormModalProps {
@@ -124,6 +153,7 @@ function createInitialFormState(tender: TenderDetail | null): TenderFormState {
       notes: '',
       winnerBidderId: '',
       bidders: [],
+      scopeQuotes: [],
     };
   }
 
@@ -167,6 +197,25 @@ function createInitialFormState(tender: TenderDetail | null): TenderFormState {
           }))
         : [],
     })),
+    scopeQuotes: Array.isArray(tender.scopeQuotes)
+      ? tender.scopeQuotes.map((sq) => ({
+          id: sq.id || createBidderRowId(),
+          name: sq.name || '',
+          proposedPriceText: toInputDecimal(sq.proposedPrice),
+          notes: sq.notes || '',
+          offers: Array.isArray(sq.offers)
+            ? sq.offers.map((o) => ({
+                id: o.id || createBidderRowId(),
+                contractorId: o.contractorId || '',
+                contractorName: o.contractorName || '',
+                amountText: toInputDecimal(o.amount),
+                validUntil: o.validUntil || '',
+                notes: o.notes || '',
+              }))
+            : [],
+          selectedOfferId: sq.selectedOfferId || '',
+        }))
+      : [],
   };
 }
 
@@ -187,6 +236,7 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
   const titleId = useId();
   const uid = useId();
   const unitListId = `${uid}-units`;
+  const scopeQuoteListId = `${uid}-scope-quotes-datalist`;
 
   const { projectTypes } = useVariables();
   const [form, setForm] = useState<TenderFormState>(() => createInitialFormState(initialTender));
@@ -255,6 +305,16 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
     if (!form.scopeQuantityText.trim()) return null;
     return parseQuantity(form.scopeQuantityText);
   }, [form.scopeQuantityText]);
+
+  const liveScopeQuotesBalance = useMemo(
+    () =>
+      computeDraftScopeQuotesBalance({
+        priceBasis: form.priceBasis,
+        bidders: form.bidders,
+        scopeQuotes: form.scopeQuotes,
+      }),
+    [form.priceBasis, form.bidders, form.scopeQuotes]
+  );
 
   if (!isOpen) return null;
 
@@ -387,6 +447,95 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
     updateBidderRow(bidderId, (b) => ({
       ...b,
       components: b.components.map((c) => (c.id === compId ? updater(c) : c)),
+    }));
+  };
+
+  const handleAddScopeQuote = () => {
+    if (form.scopeQuotes.length >= MAX_SCOPE_QUOTES) {
+      saveSubmit.setValidationError(
+        `Przetarg może zawierać maksymalnie ${MAX_SCOPE_QUOTES} wycen branżowych.`
+      );
+      return;
+    }
+    setForm((prev) => ({
+      ...prev,
+      scopeQuotes: [
+        ...prev.scopeQuotes,
+        {
+          id: createBidderRowId(),
+          name: '',
+          proposedPriceText: '',
+          notes: '',
+          offers: [],
+          selectedOfferId: '',
+        },
+      ],
+    }));
+  };
+
+  const handleRemoveScopeQuote = (quoteId: string) => {
+    setForm((prev) => ({
+      ...prev,
+      scopeQuotes: prev.scopeQuotes.filter((sq) => sq.id !== quoteId),
+    }));
+  };
+
+  const updateScopeQuoteRow = (
+    quoteId: string,
+    updater: (row: ScopeQuoteFormRow) => ScopeQuoteFormRow
+  ) => {
+    setForm((prev) => ({
+      ...prev,
+      scopeQuotes: prev.scopeQuotes.map((sq) => (sq.id === quoteId ? updater(sq) : sq)),
+    }));
+  };
+
+  const handleAddScopeOffer = (quoteId: string) => {
+    setForm((prev) => ({
+      ...prev,
+      scopeQuotes: prev.scopeQuotes.map((sq) => {
+        if (sq.id !== quoteId || sq.offers.length >= MAX_OFFERS_PER_SCOPE_QUOTE) return sq;
+        return {
+          ...sq,
+          offers: [
+            ...sq.offers,
+            {
+              id: createBidderRowId(),
+              contractorId: '',
+              contractorName: '',
+              amountText: '',
+              validUntil: '',
+              notes: '',
+            },
+          ],
+        };
+      }),
+    }));
+  };
+
+  const handleRemoveScopeOffer = (quoteId: string, offerId: string) => {
+    updateScopeQuoteRow(quoteId, (sq) => ({
+      ...sq,
+      offers: sq.offers.filter((o) => o.id !== offerId),
+      selectedOfferId: sq.selectedOfferId === offerId ? '' : sq.selectedOfferId,
+    }));
+  };
+
+  const updateScopeOfferRow = (
+    quoteId: string,
+    offerId: string,
+    updater: (row: ScopeOfferFormRow) => ScopeOfferFormRow
+  ) => {
+    updateScopeQuoteRow(quoteId, (sq) => ({
+      ...sq,
+      offers: sq.offers.map((o) => (o.id === offerId ? updater(o) : o)),
+    }));
+  };
+
+  const handleSelectScopeOffer = (quoteId: string, offerId: string) => {
+    updateScopeQuoteRow(quoteId, (sq) => ({
+      ...sq,
+      selectedOfferId: offerId,
     }));
   };
 
@@ -569,6 +718,114 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
       }
     }
 
+    const validatedScopeQuotes: Array<{
+      id: string;
+      name: string;
+      proposedPrice: number;
+      notes?: string;
+      offers: Array<{
+        id: string;
+        contractorId?: string;
+        contractorName?: string;
+        amount: number;
+        validUntil?: string;
+        notes?: string;
+      }>;
+      selectedOfferId?: string;
+    }> = [];
+
+    if (form.scopeQuotes.length > MAX_SCOPE_QUOTES) {
+      errors.scopeQuotes = `Przetarg może zawierać maksymalnie ${MAX_SCOPE_QUOTES} wycen branżowych.`;
+    }
+
+    for (let qIdx = 0; qIdx < form.scopeQuotes.length; qIdx++) {
+      const sq = form.scopeQuotes[qIdx];
+      const sqName = sq.name.trim();
+      if (!sqName) {
+        errors[`scope_quote_name_${sq.id}`] = `Podaj nazwę branży nr ${qIdx + 1}.`;
+      } else if (sqName.length > TENDER_STRING_LIMITS.scopeQuoteName) {
+        errors[`scope_quote_name_${sq.id}`] = `Nazwa branży może mieć maksymalnie ${TENDER_STRING_LIMITS.scopeQuoteName} znaków.`;
+      }
+
+      const parsedProposedPrice = sq.proposedPriceText.trim()
+        ? parseMoney(sq.proposedPriceText)
+        : null;
+      if (parsedProposedPrice === null || parsedProposedPrice > TENDER_MONEY_MAX) {
+        errors[`scope_quote_price_${sq.id}`] = `${MONEY_PRECISION_ERROR} (0,00 – ${formatMoney(TENDER_MONEY_MAX)} zł).`;
+      }
+
+      const sqNotes = sq.notes.trim();
+      if (sqNotes.length > TENDER_STRING_LIMITS.scopeQuoteNotes) {
+        errors[`scope_quote_notes_${sq.id}`] = `Uwagi branży mogą mieć maksymalnie ${TENDER_STRING_LIMITS.scopeQuoteNotes} znaków.`;
+      }
+
+      if (sq.offers.length > MAX_OFFERS_PER_SCOPE_QUOTE) {
+        errors[`scope_quote_offers_${sq.id}`] = `Branża może zawierać maksymalnie ${MAX_OFFERS_PER_SCOPE_QUOTE} ofert podwykonawców.`;
+      }
+
+      const validatedOffers: Array<{
+        id: string;
+        contractorId?: string;
+        contractorName?: string;
+        amount: number;
+        validUntil?: string;
+        notes?: string;
+      }> = [];
+
+      for (let oIdx = 0; oIdx < sq.offers.length; oIdx++) {
+        const offer = sq.offers[oIdx];
+        const contractorId = offer.contractorId.trim();
+        const contractorName = offer.contractorName.trim();
+        if (!contractorId && !contractorName) {
+          errors[`scope_offer_contractor_${offer.id}`] =
+            'Wybierz kontrahenta z bazy lub wpisz nazwę podwykonawcy.';
+        } else if (contractorName.length > TENDER_STRING_LIMITS.scopeOfferContractorName) {
+          errors[`scope_offer_contractor_${offer.id}`] =
+            `Nazwa podwykonawcy może mieć maksymalnie ${TENDER_STRING_LIMITS.scopeOfferContractorName} znaków.`;
+        }
+
+        const parsedAmount = offer.amountText.trim() ? parseMoney(offer.amountText) : null;
+        if (parsedAmount === null || parsedAmount > TENDER_MONEY_MAX) {
+          errors[`scope_offer_amount_${offer.id}`] = `${MONEY_PRECISION_ERROR} (0,00 – ${formatMoney(TENDER_MONEY_MAX)} zł).`;
+        }
+
+        const validUntil = offer.validUntil.trim();
+        if (validUntil && !/^\d{4}-\d{2}-\d{2}$/.test(validUntil)) {
+          errors[`scope_offer_valid_${offer.id}`] =
+            'Podaj datę ważności w formacie RRRR-MM-DD.';
+        }
+
+        const offerNotes = offer.notes.trim();
+        if (offerNotes.length > TENDER_STRING_LIMITS.scopeOfferNotes) {
+          errors[`scope_offer_notes_${offer.id}`] =
+            `Uwagi oferty mogą mieć maksymalnie ${TENDER_STRING_LIMITS.scopeOfferNotes} znaków.`;
+        }
+
+        validatedOffers.push({
+          id: offer.id,
+          ...(contractorId ? { contractorId } : {}),
+          ...(contractorName ? { contractorName } : {}),
+          amount: parsedAmount ?? 0,
+          ...(validUntil ? { validUntil } : {}),
+          ...(offerNotes ? { notes: offerNotes } : {}),
+        });
+      }
+
+      const selectedOfferId =
+        sq.selectedOfferId && validatedOffers.some((vo) => vo.id === sq.selectedOfferId)
+          ? sq.selectedOfferId
+          : undefined;
+
+      validatedScopeQuotes.push({
+        id: sq.id,
+        name: sqName,
+        proposedPrice: parsedProposedPrice ?? 0,
+        ...(sqNotes ? { notes: sqNotes } : {}),
+        offers: validatedOffers,
+        ...(selectedOfferId ? { selectedOfferId } : {}),
+      });
+    }
+
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
       saveSubmit.setValidationError(
@@ -600,6 +857,7 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
           scopeUnit: form.scopeUnit.trim() || null,
           notes: form.notes.trim() || null,
           bidders: validatedBidders,
+          scopeQuotes: validatedScopeQuotes,
           winnerBidderId: effectiveWinnerId,
         };
 
@@ -652,6 +910,551 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
         return { ok: true };
       },
       { fallbackError: 'Nie udało się zapisać przetargu.' }
+    );
+  };
+
+  const renderScopeQuotesBlock = () => {
+    const balanceStatus = formatScopeQuotesBalanceStatus(liveScopeQuotesBalance.tenderBalance);
+    const cheapestBalanceStatus = formatScopeQuotesBalanceStatus(
+      liveScopeQuotesBalance.tenderBalanceAtCheapest
+    );
+
+    return (
+      <div
+        data-testid="scope-quotes-section"
+        className="mt-2 pt-2.5 border-t border-sky-200/80 dark:border-sky-800/60 space-y-2.5"
+      >
+        <datalist id={scopeQuoteListId}>
+          {SCOPE_QUOTE_NAME_SUGGESTIONS.map((suggestion) => (
+            <option key={suggestion} value={suggestion} />
+          ))}
+        </datalist>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="text-[11px] font-bold text-slate-900 dark:text-white">
+              Wyceny branżowe ({form.scopeQuotes.length}/{MAX_SCOPE_QUOTES})
+            </h4>
+            <p className="text-[10px] text-slate-600 dark:text-slate-400">
+              Wyceny branż oraz oferty podwykonawców ({TENDER_PRICE_BASIS_LABELS[form.priceBasis].toLowerCase()}). Wybranie ofert pozwala wyliczyć bilans przetargu.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={form.scopeQuotes.length >= MAX_SCOPE_QUOTES}
+            onClick={handleAddScopeQuote}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-700 hover:bg-sky-800 disabled:opacity-40 disabled:cursor-not-allowed text-white text-[11px] font-semibold transition-colors"
+          >
+            <Plus className="w-3 h-3" aria-hidden="true" />
+            <span>Dodaj branżę</span>
+          </button>
+        </div>
+
+        {fieldErrors.scopeQuotes && (
+          <p className="text-[11px] text-rose-700 dark:text-rose-300 font-medium">
+            {fieldErrors.scopeQuotes}
+          </p>
+        )}
+
+        {form.scopeQuotes.length === 0 ? (
+          <div className="rounded border border-dashed border-slate-300 dark:border-slate-700 bg-white/60 dark:bg-slate-900/50 px-3 py-2.5 text-[11px] text-slate-600 dark:text-slate-400 text-center">
+            Brak wycen branżowych. Kliknij „Dodaj branżę”, aby zebrać oferty podwykonawców i policzyć bilans.
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {form.scopeQuotes.map((quote, qIdx) => {
+              const cheapestInfo = analyzeDraftScopeQuote(quote);
+              const computedQuote = liveScopeQuotesBalance.quotes.find((cq) => cq.id === quote.id);
+
+              return (
+                <div
+                  key={quote.id}
+                  data-testid={`scope-quote-row-${qIdx}`}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 p-2.5 space-y-2"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-start">
+                    <div className="sm:col-span-4">
+                      <label
+                        htmlFor={`${uid}-sqname-${quote.id}`}
+                        className="block text-[10px] font-semibold text-slate-700 dark:text-slate-300 mb-0.5"
+                      >
+                        Branża #{qIdx + 1} *
+                      </label>
+                      <input
+                        id={`${uid}-sqname-${quote.id}`}
+                        type="text"
+                        list={scopeQuoteListId}
+                        maxLength={TENDER_STRING_LIMITS.scopeQuoteName}
+                        value={quote.name}
+                        onChange={(e) =>
+                          updateScopeQuoteRow(quote.id, (sq) => ({
+                            ...sq,
+                            name: e.target.value,
+                          }))
+                        }
+                        placeholder="np. Elektryka, Geologia..."
+                        className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2 py-1 text-[11px] focus:outline-none focus:ring-2 focus:ring-sky-500"
+                      />
+                      {fieldErrors[`scope_quote_name_${quote.id}`] && (
+                        <p className="mt-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+                          {fieldErrors[`scope_quote_name_${quote.id}`]}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="sm:col-span-3">
+                      <label
+                        htmlFor={`${uid}-sqprice-${quote.id}`}
+                        className="block text-[10px] font-semibold text-slate-700 dark:text-slate-300 mb-0.5"
+                      >
+                        Proponowana wycena (zł) *
+                      </label>
+                      <input
+                        id={`${uid}-sqprice-${quote.id}`}
+                        type="text"
+                        inputMode="decimal"
+                        value={quote.proposedPriceText}
+                        onChange={(e) =>
+                          updateScopeQuoteRow(quote.id, (sq) => ({
+                            ...sq,
+                            proposedPriceText: e.target.value,
+                          }))
+                        }
+                        placeholder="0,00"
+                        className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2 py-1 text-[11px] font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-sky-500"
+                      />
+                      {fieldErrors[`scope_quote_price_${quote.id}`] && (
+                        <p className="mt-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+                          {fieldErrors[`scope_quote_price_${quote.id}`]}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="sm:col-span-4">
+                      <label
+                        htmlFor={`${uid}-sqnotes-${quote.id}`}
+                        className="block text-[10px] font-semibold text-slate-700 dark:text-slate-300 mb-0.5"
+                      >
+                        Uwagi do branży
+                      </label>
+                      <input
+                        id={`${uid}-sqnotes-${quote.id}`}
+                        type="text"
+                        maxLength={TENDER_STRING_LIMITS.scopeQuoteNotes}
+                        value={quote.notes}
+                        onChange={(e) =>
+                          updateScopeQuoteRow(quote.id, (sq) => ({
+                            ...sq,
+                            notes: e.target.value,
+                          }))
+                        }
+                        placeholder="Opcjonalne uwagi..."
+                        className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2 py-1 text-[11px] focus:outline-none focus:ring-2 focus:ring-sky-500"
+                      />
+                      {fieldErrors[`scope_quote_notes_${quote.id}`] && (
+                        <p className="mt-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+                          {fieldErrors[`scope_quote_notes_${quote.id}`]}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="sm:col-span-1 flex items-end justify-end sm:pt-4">
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveScopeQuote(quote.id)}
+                        aria-label={`Usuń branżę ${qIdx + 1}`}
+                        className="p-1 rounded text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Lista ofert podwykonawców dla branży */}
+                  <div className="pl-2.5 border-l-2 border-slate-200 dark:border-slate-700 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                        <span className="font-semibold text-slate-700 dark:text-slate-300">
+                          Oferty podwykonawców ({quote.offers.length}/{MAX_OFFERS_PER_SCOPE_QUOTE})
+                        </span>
+                        {computedQuote?.isSelected && computedQuote.margin !== null && (
+                          <span
+                            className={`font-mono tabular-nums font-semibold ${
+                              computedQuote.margin < 0
+                                ? 'text-rose-700 dark:text-rose-300'
+                                : 'text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            Marża: {formatTenderPln(computedQuote.margin)}
+                            {computedQuote.marginPercent !== null
+                              ? ` (${formatTenderPercent(computedQuote.marginPercent)})`
+                              : ''}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        {quote.selectedOfferId && (
+                          <button
+                            type="button"
+                            onClick={() => handleSelectScopeOffer(quote.id, '')}
+                            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 text-[10px] font-medium"
+                          >
+                            Wyczyść wybór
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={quote.offers.length >= MAX_OFFERS_PER_SCOPE_QUOTE}
+                          onClick={() => handleAddScopeOffer(quote.id)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/60 text-sky-900 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-900/60 disabled:opacity-40 disabled:cursor-not-allowed text-[10px] font-semibold transition-colors"
+                        >
+                          <Plus className="w-3 h-3" aria-hidden="true" />
+                          <span>Dodaj ofertę</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {fieldErrors[`scope_quote_offers_${quote.id}`] && (
+                      <p className="text-[10px] text-rose-700 dark:text-rose-300">
+                        {fieldErrors[`scope_quote_offers_${quote.id}`]}
+                      </p>
+                    )}
+
+                    {quote.offers.length === 0 ? (
+                      <p className="text-[10px] text-slate-600 dark:text-slate-400">
+                        Brak ofert podwykonawców w tej branży.
+                      </p>
+                    ) : (
+                      <div
+                        role="radiogroup"
+                        aria-label={`Wybór oferty podwykonawcy dla branży ${quote.name.trim() || `#${qIdx + 1}`}`}
+                        className="space-y-1.5"
+                      >
+                        {quote.offers.map((offer, oIdx) => {
+                          const isSelected = quote.selectedOfferId === offer.id;
+                          const isCheapest = cheapestInfo.cheapestOfferIds.has(offer.id);
+                          const diffText = isSelected
+                            ? formatScopeOfferDifferenceFromCheapest(
+                                cheapestInfo.differenceSelectedVsCheapest
+                              )
+                            : null;
+
+                          return (
+                            <div
+                              key={offer.id}
+                              data-testid={`scope-offer-row-${qIdx}-${oIdx}`}
+                              className={`rounded border p-2 space-y-1.5 ${
+                                isSelected
+                                  ? 'border-sky-400 dark:border-sky-700 bg-sky-50/50 dark:bg-sky-950/30'
+                                  : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-950/50'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[11px] font-semibold text-slate-900 dark:text-slate-100">
+                                    <input
+                                      type="radio"
+                                      name={`${uid}-sqsel-${quote.id}`}
+                                      checked={isSelected}
+                                      onChange={() => handleSelectScopeOffer(quote.id, offer.id)}
+                                      className="border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500"
+                                    />
+                                    <span>Wybierz tę ofertę</span>
+                                  </label>
+
+                                  {isCheapest && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/70 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700">
+                                      <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                                      <span>Najtańsza</span>
+                                    </span>
+                                  )}
+
+                                  {diffText && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 font-mono tabular-nums">
+                                      <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                                      <span>{diffText}</span>
+                                    </span>
+                                  )}
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveScopeOffer(quote.id, offer.id)}
+                                  aria-label={`Usuń ofertę ${oIdx + 1} w branży ${qIdx + 1}`}
+                                  className="p-1 rounded text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors"
+                                >
+                                  <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                </button>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-start">
+                                <div className="sm:col-span-4">
+                                  <ContractorCombobox
+                                    id={`${uid}-sqocid-${offer.id}`}
+                                    label="Kontrahent z bazy"
+                                    contractors={contractors}
+                                    value={offer.contractorId}
+                                    activeOnly={true}
+                                    allowClear={true}
+                                    compact={true}
+                                    currentUser={currentUser}
+                                    onContractorCreated={onContractorCreated}
+                                    allLabel="Wpis ręczny (spoza bazy)"
+                                    placeholder="Wybierz kontrahenta..."
+                                    onChange={(cid, contractor) =>
+                                      updateScopeOfferRow(quote.id, offer.id, (o) => ({
+                                        ...o,
+                                        contractorId: cid,
+                                        contractorName: contractor
+                                          ? contractor.name
+                                          : cid === '' && o.contractorId
+                                            ? ''
+                                            : o.contractorName,
+                                      }))
+                                    }
+                                  />
+                                </div>
+
+                                <div className="sm:col-span-3">
+                                  <label
+                                    htmlFor={`${uid}-sqocname-${offer.id}`}
+                                    className="block text-[10px] font-semibold text-slate-700 dark:text-slate-300 mb-0.5"
+                                  >
+                                    {offer.contractorId
+                                      ? 'Nazwa wyświetlana podwykonawcy'
+                                      : 'Nazwa podwykonawcy (ręcznie) *'}
+                                  </label>
+                                  <input
+                                    id={`${uid}-sqocname-${offer.id}`}
+                                    type="text"
+                                    maxLength={TENDER_STRING_LIMITS.scopeOfferContractorName}
+                                    value={offer.contractorName}
+                                    onChange={(e) =>
+                                      updateScopeOfferRow(quote.id, offer.id, (o) => ({
+                                        ...o,
+                                        contractorName: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="Wpisz nazwę podwykonawcy"
+                                    className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2 py-1 text-[11px] focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                  />
+                                  {fieldErrors[`scope_offer_contractor_${offer.id}`] && (
+                                    <p className="mt-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+                                      {fieldErrors[`scope_offer_contractor_${offer.id}`]}
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="sm:col-span-2">
+                                  <label
+                                    htmlFor={`${uid}-sqoamt-${offer.id}`}
+                                    className="block text-[10px] font-semibold text-slate-700 dark:text-slate-300 mb-0.5"
+                                  >
+                                    Kwota (zł) *
+                                  </label>
+                                  <input
+                                    id={`${uid}-sqoamt-${offer.id}`}
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={offer.amountText}
+                                    onChange={(e) =>
+                                      updateScopeOfferRow(quote.id, offer.id, (o) => ({
+                                        ...o,
+                                        amountText: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="0,00"
+                                    className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2 py-1 text-[11px] font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                  />
+                                  {fieldErrors[`scope_offer_amount_${offer.id}`] && (
+                                    <p className="mt-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+                                      {fieldErrors[`scope_offer_amount_${offer.id}`]}
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="sm:col-span-3">
+                                  <label
+                                    htmlFor={`${uid}-sqovalid-${offer.id}`}
+                                    className="block text-[10px] font-semibold text-slate-700 dark:text-slate-300 mb-0.5"
+                                  >
+                                    Ważna do
+                                  </label>
+                                  <input
+                                    id={`${uid}-sqovalid-${offer.id}`}
+                                    type="date"
+                                    value={offer.validUntil}
+                                    onChange={(e) =>
+                                      updateScopeOfferRow(quote.id, offer.id, (o) => ({
+                                        ...o,
+                                        validUntil: e.target.value,
+                                      }))
+                                    }
+                                    className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2 py-1 text-[11px] font-mono focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                  />
+                                  {fieldErrors[`scope_offer_valid_${offer.id}`] && (
+                                    <p className="mt-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+                                      {fieldErrors[`scope_offer_valid_${offer.id}`]}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div>
+                                <input
+                                  id={`${uid}-sqonotes-${offer.id}`}
+                                  type="text"
+                                  maxLength={TENDER_STRING_LIMITS.scopeOfferNotes}
+                                  value={offer.notes}
+                                  aria-label={`Uwagi do oferty ${oIdx + 1} w branży ${qIdx + 1}`}
+                                  onChange={(e) =>
+                                    updateScopeOfferRow(quote.id, offer.id, (o) => ({
+                                      ...o,
+                                      notes: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Opcjonalne uwagi do oferty podwykonawcy..."
+                                  className="w-full rounded border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 px-2 py-1 text-[10px]"
+                                />
+                                {fieldErrors[`scope_offer_notes_${offer.id}`] && (
+                                  <p className="mt-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+                                    {fieldErrors[`scope_offer_notes_${offer.id}`]}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Pasek bilansu na żywo */}
+        {form.scopeQuotes.length > 0 && (
+          <div
+            aria-live="polite"
+            data-testid="scope-quotes-live-balance"
+            className={`rounded-lg border p-3 space-y-2 ${
+              balanceStatus.isLoss
+                ? 'border-rose-300 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/30'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-slate-900 dark:text-white">
+                Bilans przetargu (podgląd na żywo)
+              </span>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {liveScopeQuotesBalance.unselectedCount > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                    <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                    <span>Niewybrane branże: {liveScopeQuotesBalance.unselectedCount}</span>
+                  </span>
+                )}
+                {balanceStatus.isLoss && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 dark:bg-rose-950/80 text-rose-900 dark:text-rose-200 border border-rose-300 dark:border-rose-700">
+                    <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                    <span>Strata</span>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px]">
+              <div className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-2 py-1.5">
+                <div className="text-[10px] text-slate-600 dark:text-slate-400">Cena naszej oferty</div>
+                <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  {formatTenderPln(liveScopeQuotesBalance.ourOfferPrice)}
+                </div>
+              </div>
+
+              <div className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-2 py-1.5">
+                <div className="text-[10px] text-slate-600 dark:text-slate-400">Suma wycen</div>
+                <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  {formatTenderPln(liveScopeQuotesBalance.totalProposedPrice)}
+                </div>
+              </div>
+
+              <div className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-2 py-1.5">
+                <div className="text-[10px] text-slate-600 dark:text-slate-400">Suma wybranych kosztów</div>
+                <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  {formatTenderPln(liveScopeQuotesBalance.totalSelectedCost)}
+                </div>
+              </div>
+
+              <div className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-2 py-1.5">
+                <div className="text-[10px] text-slate-600 dark:text-slate-400">Marża</div>
+                <div
+                  className={`font-mono tabular-nums font-bold ${
+                    liveScopeQuotesBalance.totalMargin !== null &&
+                    liveScopeQuotesBalance.totalMargin < 0
+                      ? 'text-rose-700 dark:text-rose-300'
+                      : 'text-slate-900 dark:text-white'
+                  }`}
+                >
+                  {formatTenderPln(liveScopeQuotesBalance.totalMargin)}
+                  {liveScopeQuotesBalance.totalMarginPercent !== null
+                    ? ` (${formatTenderPercent(liveScopeQuotesBalance.totalMarginPercent)})`
+                    : ''}
+                </div>
+              </div>
+
+              <div
+                className={`rounded border px-2 py-1.5 ${
+                  balanceStatus.isLoss
+                    ? 'border-rose-300 dark:border-rose-700 bg-rose-100/80 dark:bg-rose-950/60'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60'
+                }`}
+              >
+                <div className="text-[10px] text-slate-700 dark:text-slate-300">Bilans przetargu</div>
+                <div
+                  className={`font-mono tabular-nums font-bold ${
+                    balanceStatus.isLoss
+                      ? 'text-rose-800 dark:text-rose-200'
+                      : 'text-emerald-800 dark:text-emerald-300'
+                  }`}
+                >
+                  {balanceStatus.formatted}
+                  {balanceStatus.isLoss ? ' (Strata)' : ''}
+                </div>
+              </div>
+
+              <div className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-2 py-1.5">
+                <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                  Bilans przy najtańszych
+                </div>
+                <div
+                  className={`font-mono tabular-nums font-bold ${
+                    cheapestBalanceStatus.isLoss
+                      ? 'text-rose-800 dark:text-rose-200'
+                      : 'text-slate-900 dark:text-white'
+                  }`}
+                >
+                  {cheapestBalanceStatus.formatted}
+                  {cheapestBalanceStatus.isLoss ? ' (Strata)' : ''}
+                </div>
+              </div>
+            </div>
+
+            {liveScopeQuotesBalance.ownComponentsCost > 0 && (
+              <p className="text-[10px] text-slate-600 dark:text-slate-400">
+                Uwzględniono koszty własne ze składowych:{' '}
+                <span className="font-mono tabular-nums font-semibold">
+                  {formatTenderPln(liveScopeQuotesBalance.ownComponentsCost)}
+                </span>
+              </p>
+            )}
+          </div>
+        )}
+      </div>
     );
   };
 
@@ -1483,12 +2286,20 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
                                 {fieldErrors[`bidder_components_${row.id}`]}
                               </p>
                             )}
+
+                            {renderScopeQuotesBlock()}
                           </div>
                         );
                       })()}
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {!form.bidders.some((b) => b.isOurs) && form.scopeQuotes.length > 0 && (
+              <div className="rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50/40 dark:bg-sky-950/25 p-3">
+                {renderScopeQuotesBlock()}
               </div>
             )}
           </div>

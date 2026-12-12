@@ -23,6 +23,7 @@ import {
   buildTenderQueryParams,
   canEditTender,
   exportTendersCsv,
+  formatScopeQuotesBalanceStatus,
   formatTenderPercent,
   formatTenderPln,
   formatTenderPricePerUnit,
@@ -323,6 +324,18 @@ export const TendersView: React.FC<TendersViewProps> = ({
               linkedProjectId: updated.linkedProjectId,
               revision: updated.revision,
               updatedAt: updated.updatedAt,
+              scopeQuotesCount: updated.scopeQuotesCount,
+              scopeQuotesSelectedCount: updated.scopeQuotesSelectedCount,
+              scopeQuotesUnselectedCount: updated.scopeQuotesUnselectedCount,
+              scopeQuotesProposedTotal: updated.scopeQuotesProposedTotal,
+              scopeQuotesSelectedCostTotal: updated.scopeQuotesSelectedCostTotal,
+              scopeQuotesCheapestCostTotal: updated.scopeQuotesCheapestCostTotal,
+              scopeQuotesOwnCostTotal: updated.scopeQuotesOwnCostTotal,
+              scopeQuotesMargin: updated.scopeQuotesMargin,
+              scopeQuotesMarginPercent: updated.scopeQuotesMarginPercent,
+              tenderBalance: updated.tenderBalance,
+              tenderBalanceAtCheapest: updated.tenderBalanceAtCheapest,
+              scopeQuotesHasWarnings: updated.scopeQuotesHasWarnings,
             }
           : row
       )
@@ -927,6 +940,16 @@ export const TendersView: React.FC<TendersViewProps> = ({
                         {renderSortIcon('ourPrice')}
                       </button>
                     </th>
+                    <th scope="col" aria-sort={getAriaSort('tenderBalance')} className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('tenderBalance')}
+                        className="inline-flex items-center gap-1 ml-auto hover:text-slate-900 dark:hover:text-white"
+                      >
+                        <span>Bilans</span>
+                        {renderSortIcon('tenderBalance')}
+                      </button>
+                    </th>
                     <th scope="col" aria-sort={getAriaSort('winnerPricePerUnit')} className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
                       <button
                         type="button"
@@ -1078,6 +1101,46 @@ export const TendersView: React.FC<TendersViewProps> = ({
                             </div>
                           ) : (
                             <span className="text-slate-500 dark:text-slate-400">—</span>
+                          )}
+                        </td>
+
+                        <td className="px-3 py-2.5 align-top text-right whitespace-nowrap">
+                          {(item.scopeQuotesCount ?? 0) > 0 || (item.scopeQuotesOwnCostTotal ?? 0) > 0 ? (() => {
+                            const balanceStatus = formatScopeQuotesBalanceStatus(item.tenderBalance);
+                            const unselectedCount = item.scopeQuotesUnselectedCount ?? 0;
+
+                            return (
+                              <div className="inline-flex flex-col items-end gap-0.5">
+                                {item.tenderBalance !== null && item.tenderBalance !== undefined ? (
+                                  <span
+                                    className={`font-mono tabular-nums font-bold ${
+                                      balanceStatus.isLoss
+                                        ? 'text-rose-800 dark:text-rose-200'
+                                        : 'text-emerald-800 dark:text-emerald-300'
+                                    }`}
+                                  >
+                                    {balanceStatus.formatted}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-600 dark:text-slate-400 font-mono">—</span>
+                                )}
+
+                                <div className="flex flex-wrap justify-end gap-1">
+                                  {balanceStatus.isLoss && (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 dark:bg-rose-950/80 text-rose-900 dark:text-rose-200 border border-rose-300 dark:border-rose-700">
+                                      Strata
+                                    </span>
+                                  )}
+                                  {unselectedCount > 0 && (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                                      Niewybrane: {unselectedCount}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })() : (
+                            <span className="text-slate-500 dark:text-slate-400 font-mono">—</span>
                           )}
                         </td>
 

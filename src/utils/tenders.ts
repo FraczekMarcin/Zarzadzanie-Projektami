@@ -1,4 +1,3 @@
-import crypto from 'crypto';
 import type {
   Bidder,
   Client,
@@ -100,6 +99,7 @@ export const TENDER_SORT_KEYS = [
   'ourPricePerUnit',
   'winnerToBudgetPct',
   'biddersCount',
+  'tenderBalance',
 ] as const;
 
 export type TenderSortKey = (typeof TENDER_SORT_KEYS)[number];
@@ -1263,7 +1263,7 @@ export function validateTenderWritePayload(
     }
   }
 
-  const idFactory = options.idFactory ?? (() => crypto.randomUUID());
+  const idFactory = options.idFactory ?? (() => globalThis.crypto.randomUUID());
   const nowIso = options.nowIso ?? new Date().toISOString();
   const companies = Array.isArray(options.companies) ? options.companies : [];
   const clients = Array.isArray(options.clients) ? options.clients : [];
@@ -2682,7 +2682,7 @@ export function buildProjectFromTender(
 
   const copiedDeliverables = copyTemplateDeliverablesToProject(opts.templateDeliverables);
 
-  const idFactory = opts.idFactory ?? (() => crypto.randomUUID());
+  const idFactory = opts.idFactory ?? (() => globalThis.crypto.randomUUID());
 
   const linkedClient =
     tender.clientId && Array.isArray(opts.clients)

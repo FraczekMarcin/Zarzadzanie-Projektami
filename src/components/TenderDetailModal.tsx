@@ -9,6 +9,9 @@ import { formatMoney, roundMoney } from '../utils/money';
 import {
   canDeleteTender,
   canEditTender,
+  computeScopeQuotesBalance,
+  formatScopeOfferDifferenceFromCheapest,
+  formatScopeQuotesBalanceStatus,
   formatTenderPercent,
   formatTenderPln,
   formatTenderPricePerUnit,
@@ -633,6 +636,290 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
                   </table>
                 </ScrollRegion>
               </div>
+            );
+          })()}
+
+          {(() => {
+            if (!Array.isArray(tender.scopeQuotes) || tender.scopeQuotes.length === 0) {
+              return null;
+            }
+            const scopeBalance = tender.scopeQuotesBalance ?? computeScopeQuotesBalance(tender);
+            const balanceStatus = formatScopeQuotesBalanceStatus(scopeBalance.tenderBalance);
+            const cheapestStatus = formatScopeQuotesBalanceStatus(
+              scopeBalance.tenderBalanceAtCheapest
+            );
+            const contractorsById = new Map(contractors.map((c) => [c.id, c]));
+
+            const resolveOfferContractorLabel = (offer: {
+              contractorId?: string;
+              contractorName?: string;
+              id: string;
+            }) => {
+              if (offer.contractorId) {
+                const ctr = contractorsById.get(offer.contractorId);
+                if (ctr?.name) return ctr.name;
+              }
+              return offer.contractorName || offer.contractorId || offer.id;
+            };
+
+            return (
+              <section
+                aria-label="Wyceny branżowe i bilans przetargu"
+                data-testid="tender-detail-scope-quotes"
+                className="space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                    Wyceny branżowe i bilans ({scopeBalance.quotesCount})
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {scopeBalance.unselectedCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                        <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                        <span>Niewybrane branże: {scopeBalance.unselectedCount}</span>
+                      </span>
+                    )}
+                    {balanceStatus.isLoss && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 dark:bg-rose-950/80 text-rose-900 dark:text-rose-200 border border-rose-300 dark:border-rose-700">
+                        <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                        <span>Strata</span>
+                      </span>
+                    )}
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                      Podstawa: {TENDER_PRICE_BASIS_LABELS[scopeBalance.priceBasis]}
+                    </span>
+                  </div>
+                </div>
+
+                <ScrollRegion
+                  label="Tabela wycen branżowych"
+                  className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800"
+                >
+                  <table className="w-full text-left border-collapse">
+                    <caption className="sr-only">
+                      Wyceny branżowe i oferty podwykonawców dla przetargu {tender.name}
+                    </caption>
+                    <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px]">
+                      <tr>
+                        <th scope="col" className="px-3 py-2 font-semibold">Branża</th>
+                        <th scope="col" className="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                          Proponowana wycena
+                        </th>
+                        <th scope="col" className="px-3 py-2 font-semibold">
+                          Wybrany podwykonawca
+                        </th>
+                        <th scope="col" className="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                          Koszt
+                        </th>
+                        <th scope="col" className="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                          Marża
+                        </th>
+                        <th scope="col" className="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                          Najtańsza oferta
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                      {scopeBalance.quotes.map((sq) => {
+                        const selectedOffer = sq.selectedOfferId
+                          ? sq.offers.find((o) => o.id === sq.selectedOfferId)
+                          : undefined;
+                        const cheapestOffer = sq.cheapestOfferId
+                          ? sq.offers.find((o) => o.id === sq.cheapestOfferId)
+                          : undefined;
+                        const diffLabel = formatScopeOfferDifferenceFromCheapest(
+                          sq.differenceSelectedVsCheapest
+                        );
+
+                        return (
+                          <tr
+                            key={sq.id}
+                            className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+                          >
+                            <td className="px-3 py-2 align-top">
+                              <div className="font-semibold text-slate-900 dark:text-white">
+                                {sq.name}
+                              </div>
+                              {sq.notes && (
+                                <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+                                  {sq.notes}
+                                </div>
+                              )}
+                            </td>
+
+                            <td className="px-3 py-2 align-top text-right font-mono tabular-nums whitespace-nowrap font-semibold">
+                              {formatTenderPln(sq.proposedPrice)}
+                            </td>
+
+                            <td className="px-3 py-2 align-top">
+                              {selectedOffer ? (
+                                <div className="space-y-0.5">
+                                  <div className="font-semibold text-slate-900 dark:text-white">
+                                    {resolveOfferContractorLabel(selectedOffer)}
+                                  </div>
+                                  {selectedOffer.validUntil && (
+                                    <div className="text-[10px] font-mono text-slate-600 dark:text-slate-400">
+                                      Ważna do: {selectedOffer.validUntil}
+                                    </div>
+                                  )}
+                                  {selectedOffer.notes && (
+                                    <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                                      {selectedOffer.notes}
+                                    </div>
+                                  )}
+                                  {diffLabel && (
+                                    <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 font-mono tabular-nums">
+                                      {diffLabel}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                                  Brak wyboru ({sq.offers.length} ofert)
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="px-3 py-2 align-top text-right font-mono tabular-nums whitespace-nowrap font-semibold">
+                              {sq.isSelected ? formatTenderPln(sq.selectedCost) : '—'}
+                            </td>
+
+                            <td
+                              className={`px-3 py-2 align-top text-right font-mono tabular-nums whitespace-nowrap font-semibold ${
+                                sq.isSelected && sq.margin !== null && sq.margin < 0
+                                  ? 'text-rose-700 dark:text-rose-300'
+                                  : 'text-slate-900 dark:text-white'
+                              }`}
+                            >
+                              {sq.isSelected ? (
+                                <div>
+                                  <div>{formatTenderPln(sq.margin)}</div>
+                                  {sq.marginPercent !== null && (
+                                    <div className="text-[10px] font-normal text-slate-600 dark:text-slate-400">
+                                      {formatTenderPercent(sq.marginPercent)}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+
+                            <td className="px-3 py-2 align-top text-right whitespace-nowrap">
+                              {cheapestOffer ? (
+                                <div className="space-y-0.5">
+                                  <div className="font-mono tabular-nums font-semibold text-emerald-800 dark:text-emerald-300">
+                                    {formatTenderPln(sq.cheapestCost)}
+                                  </div>
+                                  <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                                    {resolveOfferContractorLabel(cheapestOffer)}
+                                  </div>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                                  Brak ofert
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot className="bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-700 text-xs font-semibold">
+                      <tr>
+                        <td className="px-3 py-2 text-slate-700 dark:text-slate-300">
+                          Razem ({scopeBalance.selectedCount}/{scopeBalance.quotesCount} wybranych):
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                          {formatTenderPln(scopeBalance.totalProposedPrice)}
+                        </td>
+                        <td className="px-3 py-2 text-[11px] text-slate-600 dark:text-slate-400">
+                          —
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                          {formatTenderPln(scopeBalance.totalSelectedCost)}
+                        </td>
+                        <td
+                          className={`px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap ${
+                            scopeBalance.totalMargin !== null && scopeBalance.totalMargin < 0
+                              ? 'text-rose-700 dark:text-rose-300'
+                              : 'text-slate-900 dark:text-white'
+                          }`}
+                        >
+                          {formatTenderPln(scopeBalance.totalMargin)}
+                          {scopeBalance.totalMarginPercent !== null
+                            ? ` (${formatTenderPercent(scopeBalance.totalMarginPercent)})`
+                            : ''}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-emerald-800 dark:text-emerald-300 whitespace-nowrap">
+                          {formatTenderPln(scopeBalance.totalCheapestCost)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </ScrollRegion>
+
+                <div
+                  data-testid="tender-detail-scope-quotes-balance"
+                  className={`rounded-lg border p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 text-xs ${
+                    balanceStatus.isLoss
+                      ? 'border-rose-300 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/30'
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40'
+                  }`}
+                >
+                  <div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">Cena naszej oferty</div>
+                    <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                      {formatTenderPln(scopeBalance.ourOfferPrice)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">Suma wycen branż</div>
+                    <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                      {formatTenderPln(scopeBalance.totalProposedPrice)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">Koszty wybrane</div>
+                    <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                      {formatTenderPln(scopeBalance.totalSelectedCost)}
+                    </div>
+                    {scopeBalance.ownComponentsCost > 0 && (
+                      <div className="text-[10px] text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+                        + własne: {formatTenderPln(scopeBalance.ownComponentsCost)}
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-700 dark:text-slate-300">Bilans przetargu</div>
+                    <div
+                      className={`font-mono tabular-nums font-bold ${
+                        balanceStatus.isLoss
+                          ? 'text-rose-800 dark:text-rose-200'
+                          : 'text-emerald-800 dark:text-emerald-300'
+                      }`}
+                    >
+                      {balanceStatus.formatted}
+                      {balanceStatus.isLoss ? ' (Strata)' : ''}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                      Bilans przy najtańszych
+                    </div>
+                    <div
+                      className={`font-mono tabular-nums font-bold ${
+                        cheapestStatus.isLoss
+                          ? 'text-rose-800 dark:text-rose-200'
+                          : 'text-slate-900 dark:text-white'
+                      }`}
+                    >
+                      {cheapestStatus.formatted}
+                      {cheapestStatus.isLoss ? ' (Strata)' : ''}
+                    </div>
+                  </div>
+                </div>
+              </section>
             );
           })()}
         </ScrollRegion>
