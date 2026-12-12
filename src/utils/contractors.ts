@@ -773,18 +773,38 @@ export function getContractorProjectCompanyIds(
     }
   }
   for (const t of Array.isArray(appState.tenders) ? appState.tenders : []) {
-    if (!t || !Array.isArray(t.bidders)) continue;
-    for (const b of t.bidders) {
-      if (
+    if (!t || typeof t !== 'object') continue;
+    const bidders = Array.isArray(t.bidders) ? t.bidders : [];
+    const ourBidderWithCompany = bidders.find(
+      (b: any) => b && b.isOurs === true && typeof b.companyId === 'string' && b.companyId.trim()
+    );
+    if (!ourBidderWithCompany) continue;
+    const compId = ourBidderWithCompany.companyId.trim();
+
+    let matched = bidders.some(
+      (b: any) =>
         b &&
         b.isOurs === true &&
-        typeof b.companyId === 'string' &&
-        b.companyId.trim() &&
+        b.companyId === compId &&
         Array.isArray(b.components) &&
         b.components.some((c: any) => c && c.contractorId === contractorId)
-      ) {
-        companyIds.add(b.companyId.trim());
+    );
+
+    if (!matched && Array.isArray(t.scopeQuotes)) {
+      for (const sq of t.scopeQuotes) {
+        if (!sq || typeof sq.selectedOfferId !== 'string' || !sq.selectedOfferId || !Array.isArray(sq.offers)) {
+          continue;
+        }
+        const selectedOffer = sq.offers.find((o: any) => o && o.id === sq.selectedOfferId);
+        if (selectedOffer && selectedOffer.contractorId === contractorId) {
+          matched = true;
+          break;
+        }
       }
+    }
+
+    if (matched) {
+      companyIds.add(compId);
     }
   }
 
@@ -921,19 +941,42 @@ export function findContractorUsage(
   }
 
   for (const t of Array.isArray(appState.tenders) ? appState.tenders : []) {
-    if (!t || !Array.isArray(t.bidders)) continue;
+    if (!t || typeof t !== 'object') continue;
     let tenderUsed = false;
-    for (const b of t.bidders) {
-      if (!b || !Array.isArray(b.components)) continue;
-      for (const comp of b.components) {
-        if (comp && comp.contractorId === contractorId) {
-          tendersCount += 1;
+    if (Array.isArray(t.bidders)) {
+      for (const b of t.bidders) {
+        if (!b || !Array.isArray(b.components)) continue;
+        for (const comp of b.components) {
+          if (comp && comp.contractorId === contractorId) {
+            tenderUsed = true;
+            break;
+          }
+        }
+        if (tenderUsed) break;
+      }
+    }
+    if (!tenderUsed && Array.isArray(t.scopeQuotes)) {
+      for (const sq of t.scopeQuotes) {
+        if (
+          !sq ||
+          typeof sq.selectedOfferId !== 'string' ||
+          !sq.selectedOfferId ||
+          !Array.isArray(sq.offers)
+        ) {
+          continue;
+        }
+        const selectedOffer = sq.offers.find((o: any) => o && o.id === sq.selectedOfferId);
+        if (selectedOffer && selectedOffer.contractorId === contractorId) {
           tenderUsed = true;
+          break;
         }
       }
     }
-    if (tenderUsed && t.id && !tendersMap.has(t.id)) {
-      tendersMap.set(t.id, { id: t.id, name: t.name || '' });
+    if (tenderUsed) {
+      tendersCount += 1;
+      if (t.id && !tendersMap.has(t.id)) {
+        tendersMap.set(t.id, { id: t.id, name: t.name || '' });
+      }
     }
   }
 
@@ -962,12 +1005,13 @@ export function findContractorCategoryUsage(
 }
 
 export function syncContractorCopiesInState(
-  appState: { projects?: any[]; trash?: any[] },
+  appState: { projects?: any[]; trash?: any[]; tenders?: any[] },
   contractor: Contractor
-): { costsUpdated: number; quotationsUpdated: number; trashUpdated: number } {
+): { costsUpdated: number; quotationsUpdated: number; trashUpdated: number; tendersUpdated: number } {
   let costsUpdated = 0;
   let quotationsUpdated = 0;
   let trashUpdated = 0;
+  let tendersUpdated = 0;
 
   const syncProject = (proj: Record<string, any>, isTrash: boolean) => {
     if (!proj || typeof proj !== 'object') return;
@@ -995,8 +1039,33 @@ export function syncContractorCopiesInState(
       syncProject(entry?.payload?.project, true);
     }
   }
+  for (const t of Array.isArray(appState.tenders) ? appState.tenders : []) {
+    if (!t || typeof t !== 'object') continue;
+    let tenderChanged = false;
+    for (const b of Array.isArray(t.bidders) ? t.bidders : []) {
+      if (!b || !Array.isArray(b.components)) continue;
+      for (const comp of b.components) {
+        if (comp && comp.contractorId === contractor.id && comp.contractorName !== contractor.name) {
+          comp.contractorName = contractor.name;
+          tenderChanged = true;
+        }
+      }
+    }
+    for (const sq of Array.isArray(t.scopeQuotes) ? t.scopeQuotes : []) {
+      if (!sq || !Array.isArray(sq.offers)) continue;
+      for (const off of sq.offers) {
+        if (off && off.contractorId === contractor.id && off.contractorName !== contractor.name) {
+          off.contractorName = contractor.name;
+          tenderChanged = true;
+        }
+      }
+    }
+    if (tenderChanged) {
+      tendersUpdated += 1;
+    }
+  }
 
-  return { costsUpdated, quotationsUpdated, trashUpdated };
+  return { costsUpdated, quotationsUpdated, trashUpdated, tendersUpdated };
 }
 
 export type MergeContractorsResult =
@@ -1096,15 +1165,30 @@ export function mergeContractorsInState(
   }
 
   for (const t of Array.isArray(appState.tenders) ? appState.tenders : []) {
-    if (!t || !Array.isArray(t.bidders)) continue;
-    for (const b of t.bidders) {
+    if (!t || typeof t !== 'object') continue;
+    let tenderMoved = false;
+    for (const b of Array.isArray(t.bidders) ? t.bidders : []) {
       if (!b || !Array.isArray(b.components)) continue;
       for (const comp of b.components) {
         if (comp && comp.contractorId === source.id) {
           comp.contractorId = target.id;
-          tendersMoved += 1;
+          comp.contractorName = target.name;
+          tenderMoved = true;
         }
       }
+    }
+    for (const sq of Array.isArray(t.scopeQuotes) ? t.scopeQuotes : []) {
+      if (!sq || !Array.isArray(sq.offers)) continue;
+      for (const off of sq.offers) {
+        if (off && off.contractorId === source.id) {
+          off.contractorId = target.id;
+          off.contractorName = target.name;
+          tenderMoved = true;
+        }
+      }
+    }
+    if (tenderMoved) {
+      tendersMoved += 1;
     }
   }
 
@@ -1432,6 +1516,22 @@ export interface ContractorOrdersFeedItem extends ContractorOrderView {
   contractorEmail?: string;
 }
 
+export interface ContractorTenderOfferView {
+  tenderId: string;
+  tenderName: string;
+  status: string;
+  resolutionDate?: string;
+  priceBasis?: string;
+  scopeName: string;
+  amount: number;
+  basis?: string;
+  source: 'scopeQuote' | 'component';
+  wonByUs: boolean;
+  scopeQuoteId?: string;
+  offerId?: string;
+  componentId?: string;
+}
+
 export interface CsvContractorPreviewRow {
   rowNumber: number;
   name: string;
@@ -1566,6 +1666,7 @@ export function buildContractorSummaryList(
 export function buildContractorDetailWithOrders(
   appState: {
     projects?: Project[];
+    tenders?: Tender[];
     companies?: Company[];
     variables?: { projectTypes?: ProjectTypeOption[] };
     contractorReminderState?: { sentRecords?: Array<Record<string, any>> };
@@ -1578,6 +1679,8 @@ export function buildContractorDetailWithOrders(
   contractor: Contractor;
   orders: ContractorOrderView[];
   sentReminders: ContractorSentReminderItem[];
+  tenderOffers: ContractorTenderOfferView[];
+  tenderOffersCount: number;
   summary: {
     ordersCount: number;
     openOrdersCount: number;
@@ -1586,6 +1689,7 @@ export function buildContractorDetailWithOrders(
     totalNet: number | null;
     totalGross: number | null;
     hasFinancialAccess: boolean;
+    tenderOffersCount: number;
   };
 } {
   const accessibleProjects = (Array.isArray(appState.projects) ? appState.projects : []).filter(
@@ -1735,6 +1839,89 @@ export function buildContractorDetailWithOrders(
     })
     .sort((a, b) => b.sentAt.localeCompare(a.sentAt));
 
+  const tenderOffers: ContractorTenderOfferView[] = [];
+  let tenderOffersCount = 0;
+
+  for (const t of Array.isArray(appState.tenders) ? appState.tenders : []) {
+    if (!t || typeof t !== 'object') continue;
+    const bidders = Array.isArray(t.bidders) ? t.bidders : [];
+    const wonByUs = Boolean(
+      t.status === 'resolved' &&
+        t.winnerBidderId &&
+        bidders.some((b) => b && b.id === t.winnerBidderId && b.isOurs === true)
+    );
+    const canViewTender = Boolean(user && can(user, 'tenders.view', { type: 'tender', tender: t }, permConfig));
+    const matchedOfferKeys = new Set<string>();
+
+    for (const sq of Array.isArray(t.scopeQuotes) ? t.scopeQuotes : []) {
+      if (!sq || typeof sq.selectedOfferId !== 'string' || !sq.selectedOfferId || !Array.isArray(sq.offers)) {
+        continue;
+      }
+      const selectedOffer = sq.offers.find((o) => o && o.id === sq.selectedOfferId);
+      if (!selectedOffer || selectedOffer.contractorId !== contractor.id) {
+        continue;
+      }
+      matchedOfferKeys.add(`${sq.id}::${selectedOffer.id}`);
+      tenderOffersCount += 1;
+      if (canViewTender) {
+        tenderOffers.push({
+          tenderId: t.id,
+          tenderName: t.name || '',
+          status: t.status,
+          ...(t.resolutionDate ? { resolutionDate: t.resolutionDate } : {}),
+          ...(t.priceBasis ? { priceBasis: t.priceBasis } : {}),
+          scopeName: sq.name || '',
+          amount: typeof selectedOffer.amount === 'number' ? selectedOffer.amount : 0,
+          ...(selectedOffer.basis ? { basis: selectedOffer.basis } : {}),
+          source: 'scopeQuote',
+          wonByUs,
+          scopeQuoteId: sq.id,
+          offerId: selectedOffer.id,
+        });
+      }
+    }
+
+    for (const b of bidders) {
+      if (!b || !Array.isArray(b.components)) continue;
+      for (const comp of b.components) {
+        if (!comp || comp.contractorId !== contractor.id) continue;
+        if (
+          comp.sourceScopeQuoteId &&
+          comp.sourceOfferId &&
+          matchedOfferKeys.has(`${comp.sourceScopeQuoteId}::${comp.sourceOfferId}`)
+        ) {
+          continue;
+        }
+        tenderOffersCount += 1;
+        if (canViewTender) {
+          tenderOffers.push({
+            tenderId: t.id,
+            tenderName: t.name || '',
+            status: t.status,
+            ...(t.resolutionDate ? { resolutionDate: t.resolutionDate } : {}),
+            ...(t.priceBasis ? { priceBasis: t.priceBasis } : {}),
+            scopeName: comp.name || '',
+            amount: typeof comp.amount === 'number' ? comp.amount : 0,
+            ...(t.priceBasis ? { basis: t.priceBasis } : {}),
+            source: 'component',
+            wonByUs,
+            ...(comp.sourceScopeQuoteId ? { scopeQuoteId: comp.sourceScopeQuoteId } : {}),
+            ...(comp.sourceOfferId ? { offerId: comp.sourceOfferId } : {}),
+            componentId: comp.id,
+          });
+        }
+      }
+    }
+  }
+
+  tenderOffers.sort((a, b) => {
+    const resCmp = (b.resolutionDate || '').localeCompare(a.resolutionDate || '');
+    if (resCmp !== 0) return resCmp;
+    const nameCmp = a.tenderName.localeCompare(b.tenderName, 'pl', { sensitivity: 'base' });
+    if (nameCmp !== 0) return nameCmp;
+    return a.scopeName.localeCompare(b.scopeName, 'pl', { sensitivity: 'base' });
+  });
+
   const hasFinancialAccess = hasGlobalFinance || sawFinanceView;
   const sums = sumProjectCostItems(visibleFinanceCosts);
 
@@ -1742,6 +1929,8 @@ export function buildContractorDetailWithOrders(
     contractor,
     orders,
     sentReminders,
+    tenderOffers,
+    tenderOffersCount,
     summary: {
       ordersCount: orders.length,
       openOrdersCount,
@@ -1750,6 +1939,7 @@ export function buildContractorDetailWithOrders(
       totalNet: hasFinancialAccess ? sums.totalNet : null,
       totalGross: hasFinancialAccess ? sums.totalGross : null,
       hasFinancialAccess,
+      tenderOffersCount,
     },
   };
 }

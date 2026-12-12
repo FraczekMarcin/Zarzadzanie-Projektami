@@ -378,6 +378,9 @@ export interface TenderPriceComponent {
   subtypeId?: string;
   kind: TenderPriceComponentKind;
   contractorId?: string;
+  contractorName?: string;
+  sourceScopeQuoteId?: string;
+  sourceOfferId?: string;
   notes?: string;
 }
 

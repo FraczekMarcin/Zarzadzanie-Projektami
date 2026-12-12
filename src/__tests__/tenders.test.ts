@@ -17,6 +17,7 @@ import {
   MAX_OFFERS_PER_SCOPE_QUOTE,
   MAX_SCOPE_QUOTES,
   normalizeTenderSearchText,
+  resolveComponentFromScopeQuote,
   sortTenders,
   TENDER_SORT_KEYS,
   toTenderDetail,
@@ -2242,4 +2243,591 @@ describe('Integracyjne testy API /api/tenders', () => {
     }
   });
 });
+
+describe('Zadanie P104 – powiązanie składowej z wyceną branżową i tworzenie projektu', () => {
+  const contractorsList = [
+    {
+      id: 'ctr-san',
+      name: 'Sanitex Sp. z o.o.',
+      categoryIds: ['sanitarny'],
+      isActive: true,
+      reminders: { enabled: true, daysBefore: [3, 1, 0], includeOverdue: true },
+    },
+    {
+      id: 'ctr-geo',
+      name: 'GeoScan S.C.',
+      categoryIds: ['geodeta'],
+      isActive: true,
+      reminders: { enabled: true, daysBefore: [3, 1, 0], includeOverdue: true },
+    },
+  ];
+
+  it('resolveComponentFromScopeQuote tworzy czystą składową bez skutków ubocznych i z proposedPrice', () => {
+    const quote = {
+      id: 'sq-san',
+      name: 'Instalacje sanitarne',
+      subtypeId: 'st-san',
+      proposedPrice: 42_500.75,
+      selectedOfferId: 'of-san-1',
+      offers: [
+        { id: 'of-san-1', contractorId: 'ctr-san', contractorName: 'Sanitex Sp. z o.o.', amount: 28_000 },
+      ],
+    };
+    const comp = resolveComponentFromScopeQuote(quote, quote.offers[0]);
+    expect(comp).toEqual({
+      id: 'comp-sq-san-of-san-1',
+      name: 'Instalacje sanitarne',
+      amount: 42_500.75,
+      kind: 'subcontract',
+      subtypeId: 'st-san',
+      contractorId: 'ctr-san',
+      contractorName: 'Sanitex Sp. z o.o.',
+      sourceScopeQuoteId: 'sq-san',
+      sourceOfferId: 'of-san-1',
+    });
+
+    const manualComp = resolveComponentFromScopeQuote(
+      { id: 'sq-2', name: 'Geologia', proposedPrice: 12_000, offers: [] },
+      { id: 'of-2', contractorName: 'Jan Geolog', amount: 8_500 }
+    );
+    expect(manualComp.contractorId).toBeUndefined();
+    expect(manualComp.contractorName).toBe('Jan Geolog');
+    expect(manualComp.amount).toBe(12_000);
+  });
+
+  it('waliduje jawne powiązanie składowej (sourceScopeQuoteId + sourceOfferId) i automatycznie odpina przy zmianie wybranej oferty', () => {
+    const baseScopeQuotes = [
+      {
+        id: 'sq-san',
+        name: 'Sanitarna',
+        proposedPrice: 40_000,
+        offers: [
+          { id: 'of-1', contractorId: 'ctr-san', amount: 25_000 },
+          { id: 'of-2', contractorName: 'Tańszy Podwykonawca', amount: 19_000 },
+        ],
+        selectedOfferId: 'of-1',
+      },
+    ];
+
+    // Poprawne jawne powiązanie + hydracja contractorName z bazy kontrahentów
+    const okCreate = validateTenderWritePayload(
+      {
+        name: 'Przetarg powiązany',
+        contractingAuthority: 'Gmina',
+        resolutionDate: '2026-12-20',
+        scopeQuotes: baseScopeQuotes,
+        bidders: [
+          {
+            id: 'our',
+            name: 'Nasza Firma',
+            isOurs: true,
+            price: 40_000,
+            components: [
+              {
+                id: 'c-1',
+                name: 'Sanitarna (pozycja przetargowa)',
+                amount: 40_000,
+                kind: 'subcontract',
+                contractorId: 'ctr-san',
+                sourceScopeQuoteId: 'sq-san',
+                sourceOfferId: 'of-1',
+              },
+            ],
+          },
+        ],
+      },
+      { mode: 'create', callerId: 'u-1', contractors: contractorsList }
+    );
+    expect(okCreate.ok).toBe(true);
+    expect(okCreate.tender?.bidders?.[0].components?.[0].contractorName).toBe('Sanitex Sp. z o.o.');
+
+    // Błąd: sourceScopeQuoteId niedozwolone przy kind='own'
+    const badOwn = validateTenderWritePayload(
+      {
+        name: 'Bad own',
+        contractingAuthority: 'Gmina',
+        resolutionDate: '2026-12-20',
+        scopeQuotes: baseScopeQuotes,
+        bidders: [
+          {
+            id: 'our',
+            name: 'Nasza Firma',
+            isOurs: true,
+            price: 40_000,
+            components: [
+              {
+                id: 'c-own',
+                name: 'Własna',
+                amount: 40_000,
+                kind: 'own',
+                sourceScopeQuoteId: 'sq-san',
+                sourceOfferId: 'of-1',
+              },
+            ],
+          },
+        ],
+      },
+      { mode: 'create', callerId: 'u-1', contractors: contractorsList }
+    );
+    expect(badOwn.ok).toBe(false);
+
+    // Błąd: powiązana składowa bez contractorId i bez contractorName
+    const badNoContractor = validateTenderWritePayload(
+      {
+        name: 'No contractor',
+        contractingAuthority: 'Gmina',
+        resolutionDate: '2026-12-20',
+        scopeQuotes: baseScopeQuotes,
+        bidders: [
+          {
+            id: 'our',
+            name: 'Nasza Firma',
+            isOurs: true,
+            price: 40_000,
+            components: [
+              {
+                id: 'c-1',
+                name: 'Sanitarna',
+                amount: 40_000,
+                kind: 'subcontract',
+                sourceScopeQuoteId: 'sq-san',
+                sourceOfferId: 'of-1',
+              },
+            ],
+          },
+        ],
+      },
+      { mode: 'create', callerId: 'u-1', contractors: contractorsList }
+    );
+    expect(badNoContractor.ok).toBe(false);
+
+    // Błąd: tylko jeden z pary (sourceScopeQuoteId bez sourceOfferId)
+    const badHalfLink = validateTenderWritePayload(
+      {
+        name: 'Half link',
+        contractingAuthority: 'Gmina',
+        resolutionDate: '2026-12-20',
+        scopeQuotes: baseScopeQuotes,
+        bidders: [
+          {
+            id: 'our',
+            name: 'Nasza Firma',
+            isOurs: true,
+            price: 40_000,
+            components: [
+              {
+                id: 'c-1',
+                name: 'Sanitarna',
+                amount: 40_000,
+                kind: 'subcontract',
+                contractorName: 'X',
+                sourceScopeQuoteId: 'sq-san',
+              },
+            ],
+          },
+        ],
+      },
+      { mode: 'create', callerId: 'u-1', contractors: contractorsList }
+    );
+    expect(badHalfLink.ok).toBe(false);
+
+    // Błąd: niewybrana oferta (of-2) na starcie
+    const badUnselected = validateTenderWritePayload(
+      {
+        name: 'Unselected',
+        contractingAuthority: 'Gmina',
+        resolutionDate: '2026-12-20',
+        scopeQuotes: baseScopeQuotes,
+        bidders: [
+          {
+            id: 'our',
+            name: 'Nasza Firma',
+            isOurs: true,
+            price: 40_000,
+            components: [
+              {
+                id: 'c-1',
+                name: 'Sanitarna',
+                amount: 40_000,
+                kind: 'subcontract',
+                contractorName: 'X',
+                sourceScopeQuoteId: 'sq-san',
+                sourceOfferId: 'of-2',
+              },
+            ],
+          },
+        ],
+      },
+      { mode: 'create', callerId: 'u-1', contractors: contractorsList }
+    );
+    expect(badUnselected.ok).toBe(false);
+
+    // Błąd: dwie składowe wskazujące tę samą wybraną ofertę
+    const badDuplicate = validateTenderWritePayload(
+      {
+        name: 'Duplicate link',
+        contractingAuthority: 'Gmina',
+        resolutionDate: '2026-12-20',
+        scopeQuotes: baseScopeQuotes,
+        bidders: [
+          {
+            id: 'our',
+            name: 'Nasza Firma',
+            isOurs: true,
+            price: 80_000,
+            components: [
+              {
+                id: 'c-1',
+                name: 'S1',
+                amount: 40_000,
+                kind: 'subcontract',
+                contractorName: 'A',
+                sourceScopeQuoteId: 'sq-san',
+                sourceOfferId: 'of-1',
+              },
+              {
+                id: 'c-2',
+                name: 'S2',
+                amount: 40_000,
+                kind: 'subcontract',
+                contractorName: 'A',
+                sourceScopeQuoteId: 'sq-san',
+                sourceOfferId: 'of-1',
+              },
+            ],
+          },
+        ],
+      },
+      { mode: 'create', callerId: 'u-1', contractors: contractorsList }
+    );
+    expect(badDuplicate.ok).toBe(false);
+
+    // Automatyczne odpięcie na update: gdy zmienimy wybraną ofertę na of-2, stara składowa zachowuje kwotę i traci sourceScopeQuoteId/sourceOfferId
+    const existingTender = okCreate.tender!;
+    const patchRes = validateTenderWritePayload(
+      {
+        scopeQuotes: [
+          {
+            ...baseScopeQuotes[0],
+            selectedOfferId: 'of-2',
+          },
+        ],
+        bidders: existingTender.bidders,
+      },
+      { mode: 'update', existingTender, callerId: 'u-1', contractors: contractorsList }
+    );
+    expect(patchRes.ok).toBe(true);
+    const updatedComp = patchRes.tender?.bidders?.[0].components?.[0];
+    expect(updatedComp?.amount).toBe(40_000);
+    expect(updatedComp?.contractorName).toBe('Sanitex Sp. z o.o.');
+    expect(updatedComp?.sourceScopeQuoteId).toBeUndefined();
+    expect(updatedComp?.sourceOfferId).toBeUndefined();
+  });
+
+  it('computeScopeQuotesBalance emituje ostrzeżenie dla osieroconego powiązania i filterTenders wyszukuje po contractorName', () => {
+    const tender: Tender = {
+      id: 't-orph',
+      name: 'Przetarg Sierota',
+      contractingAuthority: 'Urząd',
+      resolutionDate: '2026-12-20',
+      status: 'announced',
+      priceBasis: 'net',
+      createdBy: 'u-1',
+      revision: 1,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-01T00:00:00.000Z',
+      bidders: [
+        {
+          id: 'our',
+          name: 'Nasza',
+          isOurs: true,
+          price: 90_000,
+          components: [
+            { id: 'c-own', name: 'Koordynacja', amount: 50_000, kind: 'own' },
+            {
+              id: 'c-sub',
+              name: 'Branża Sanitarna',
+              amount: 40_000,
+              kind: 'subcontract',
+              contractorName: 'UnikalnyHydraulik',
+              sourceScopeQuoteId: 'sq-san',
+              sourceOfferId: 'of-1',
+            },
+          ],
+        },
+      ],
+      scopeQuotes: [
+        {
+          id: 'sq-san',
+          name: 'Sanitarna',
+          proposedPrice: 40_000,
+          offers: [
+            { id: 'of-1', contractorName: 'X', amount: 22_000 },
+            { id: 'of-2', contractorName: 'Y', amount: 24_000 },
+          ],
+          selectedOfferId: 'of-2',
+        },
+      ],
+    };
+
+    const balance = computeScopeQuotesBalance(tender);
+    expect(balance.warnings).toContain('Składowa "Branża Sanitarna" nie ma już wybranej oferty.');
+    expect(balance.totalSelectedCost).toBe(24_000);
+    expect(balance.ownComponentsCost).toBe(50_000);
+
+    const hits = filterTenders([tender], { q: 'UnikalnyHydraulik' });
+    expect(hits.map((h) => h.id)).toEqual(['t-orph']);
+  });
+
+  it('buildProjectFromTender tworzy wyceny przychod/koszt, zachowuje etapy i wykrywa rozbieżność sumy ofertowej', () => {
+    const vatPayerCompany: Company = { id: 'comp-vat', name: 'Biuro VAT', letter: 'V', vatPayer: true, isActive: true };
+    const vatExemptCompany: Company = { id: 'comp-exempt', name: 'Biuro Zwolnione', letter: 'Z', vatPayer: false, isActive: true };
+
+    const tender: Tender = {
+      id: 't-p104-build',
+      name: 'Szkoła Podstawowa',
+      contractingAuthority: 'Gmina Test',
+      resolutionDate: '2026-12-01',
+      status: 'resolved',
+      priceBasis: 'net',
+      winnerBidderId: 'our',
+      createdBy: 'u-1',
+      revision: 1,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      bidders: [
+        {
+          id: 'our',
+          name: 'Nasza Firma',
+          isOurs: true,
+          companyId: 'comp-vat',
+          price: 100_000,
+          components: [
+            { id: 'c-own', name: 'Architektura', amount: 50_000, kind: 'own' },
+            {
+              id: 'c-linked',
+              name: 'Pozycja inna niż nazwa wyceny',
+              amount: 35_000,
+              kind: 'subcontract',
+              contractorId: 'ctr-san',
+              contractorName: 'Sanitex Sp. z o.o.',
+              sourceScopeQuoteId: 'sq-san',
+              sourceOfferId: 'of-san',
+            },
+            {
+              id: 'c-unlinked',
+              name: 'Geodezja niepowiązana',
+              amount: 10_000, // suma składników 95 000 != 100 000 -> warning
+              kind: 'subcontract',
+              contractorId: 'ctr-geo',
+              contractorName: 'GeoScan S.C.',
+            },
+          ],
+        },
+      ],
+      scopeQuotes: [
+        {
+          id: 'sq-san',
+          name: 'Sanitarna',
+          subtypeId: 'st-san',
+          proposedPrice: 35_000,
+          selectedOfferId: 'of-san',
+          offers: [{ id: 'of-san', contractorId: 'ctr-san', contractorName: 'Sanitex Sp. z o.o.', amount: 22_000 }],
+        },
+      ],
+    };
+
+    const res = buildProjectFromTender({
+      tender,
+      callerId: 'u-1',
+      projects: [],
+      companies: [vatPayerCompany, vatExemptCompany],
+      contractors: contractorsList,
+      body: { vatRate: 23 },
+      todayIso: '2026-12-01',
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error('expected ok');
+
+    // Brak duplikatu kosztów: dokładnie 1 z scopeQuotes (22 000) + 1 niepowiązany subcontract (0 zł)
+    const costs = res.project.costs || [];
+    expect(costs).toHaveLength(2);
+    const sanCost = costs.find((c) => c.title === 'Sanitarna');
+    const geoCost = costs.find((c) => c.title === 'Geodezja niepowiązana');
+    expect(sanCost).toMatchObject({
+      category: 'podwykonawca',
+      amountNet: 22_000,
+      amountGross: 27_060,
+      contractorId: 'ctr-san',
+      contractorName: 'Sanitex Sp. z o.o.',
+    });
+    expect(sanCost?.sourceQuotationId).toBeTruthy();
+    expect(geoCost).toMatchObject({
+      category: 'podwykonawca',
+      amountNet: 0,
+      amountGross: 0,
+      contractorId: 'ctr-geo',
+      contractorName: 'GeoScan S.C.',
+    });
+
+    // Wyceny w projekcie: 1 typu 'koszt' (dla wybranej oferty) + 3 typu 'przychod'
+    const quotations = res.project.quotations || [];
+    const costQuots = quotations.filter((q) => q.type === 'koszt');
+    const revQuots = quotations.filter((q) => q.type === 'przychod');
+    expect(costQuots).toHaveLength(1);
+    expect(costQuots[0]).toMatchObject({
+      id: sanCost?.sourceQuotationId,
+      linkedCostId: sanCost?.id,
+      isChosenOffer: true,
+      isSelected: true,
+      status: 'accepted',
+      contractorId: 'ctr-san',
+      companyName: 'Sanitex Sp. z o.o.',
+      totalNet: 22_000,
+      totalGross: 27_060,
+      taxType: 'netto',
+      vatRate: 23,
+    });
+    expect(revQuots).toHaveLength(3);
+    expect(revQuots.every((q) => q.status === 'draft' && q.isSelected === true)).toBe(true);
+    expect(revQuots.find((q) => q.title === 'Pozycja inna niż nazwa wyceny')?.contractorId).toBe('ctr-san');
+    expect(revQuots.find((q) => q.title === 'Architektura')?.contractorId).toBeUndefined();
+
+    // Etapy zachowane ze składowych oferty
+    expect(res.project.valueFromMilestones).toBe(true);
+    expect(res.project.milestones).toHaveLength(3);
+    expect(res.project.projectValue).toBe(95_000);
+
+    // Rozbieżność sumy składowych przychodu (95 000 vs 100 000) emituje ostrzeżenie, ale projekt powstaje
+    expect(res.warnings).toBeDefined();
+    expect(res.warnings!.some((w) => w.includes('95') && w.includes('100'))).toBe(true);
+
+    // Firma zwolniona z VAT (vatPayer: false) -> vatRate: 0 i taxType: 'zwolniony'
+    const exemptRes = buildProjectFromTender({
+      tender: { ...tender, id: 't-exempt', linkedProjectId: undefined },
+      callerId: 'u-1',
+      projects: [],
+      companies: [vatPayerCompany, vatExemptCompany],
+      contractors: contractorsList,
+      body: { companyId: 'comp-exempt', vatRate: 23 },
+      todayIso: '2026-12-01',
+    });
+    expect(exemptRes.ok).toBe(true);
+    if (exemptRes.ok) {
+      expect(exemptRes.project.projectVatRate).toBe(0);
+      expect((exemptRes.project.costs || [])[0].vatRate).toBe(0);
+      expect(exemptRes.project.quotations?.every((q) => q.vatRate === 0 && q.taxType === 'zwolniony')).toBe(true);
+    }
+  });
+
+  it('API: PATCH auto-odpięcie + POST /api/tenders/:id/create-project zwraca warnings, costs, quotations i milestones', async () => {
+    const ctx = await startTestServer();
+    try {
+      const { cookie: adminCookie } = await setupAdmin(ctx.baseUrl);
+      const compRes = await fetch(`${ctx.baseUrl}/api/companies`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({ name: 'Pracownia P104', letter: 'P', vatPayer: true }),
+      });
+      const { company } = await compRes.json();
+
+      const ctrRes = await fetch(`${ctx.baseUrl}/api/contractors`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({ name: 'Elektro-P104', categoryIds: ['inne'] }),
+      });
+      const ctrId = (await ctrRes.json()).contractor.id;
+
+      const createRes = await fetch(`${ctx.baseUrl}/api/tenders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({
+          name: 'Hala P104',
+          contractingAuthority: 'Powiat',
+          resolutionDate: '2026-12-20',
+          status: 'resolved',
+          priceBasis: 'net',
+          bidders: [
+            {
+              id: 'our',
+              name: 'Nasza',
+              isOurs: true,
+              companyId: company.id,
+              price: 110_000,
+              components: [
+                { id: 'c1', name: 'Własne', amount: 80_000, kind: 'own' },
+                {
+                  id: 'c2',
+                  name: 'Elektryka (pozycja)',
+                  amount: 30_000,
+                  kind: 'subcontract',
+                  contractorId: ctrId,
+                  sourceScopeQuoteId: 'sq-ele',
+                  sourceOfferId: 'of-1',
+                },
+              ],
+            },
+          ],
+          winnerBidderId: 'our',
+          scopeQuotes: [
+            {
+              id: 'sq-ele',
+              name: 'Branża elektryczna',
+              proposedPrice: 30_000,
+              offers: [
+                { id: 'of-1', contractorId: ctrId, amount: 18_000 },
+                { id: 'of-2', contractorName: 'Tańszy Elektro', amount: 15_000 },
+              ],
+              selectedOfferId: 'of-1',
+            },
+          ],
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const { tender } = await createRes.json();
+      expect(tender.bidders[0].components[1].contractorName).toBe('Elektro-P104');
+
+      // Zmiana wybranej oferty odpina sourceScopeQuoteId/sourceOfferId z c2 (nawet bez przesyłania bidders)
+      const patchRes = await fetch(`${ctx.baseUrl}/api/tenders/${tender.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie, 'If-Match': '1' },
+        body: JSON.stringify({
+          scopeQuotes: [
+            {
+              id: 'sq-ele',
+              name: 'Branża elektryczna',
+              proposedPrice: 30_000,
+              offers: [
+                { id: 'of-1', contractorId: ctrId, amount: 18_000 },
+                { id: 'of-2', contractorName: 'Tańszy Elektro', amount: 15_000 },
+              ],
+              selectedOfferId: 'of-2',
+            },
+          ],
+        }),
+      });
+      expect(patchRes.status).toBe(200);
+      const patched = (await patchRes.json()).tender;
+      expect(patched.bidders[0].components[1].sourceScopeQuoteId).toBeUndefined();
+      expect(patched.bidders[0].components[1].amount).toBe(30_000);
+
+      // Utworzenie projektu z przetargu przenosi koszty, wyceny i etapy
+      const cpRes = await fetch(`${ctx.baseUrl}/api/tenders/${tender.id}/create-project`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({ vatRate: 23 }),
+      });
+      expect(cpRes.status).toBe(201);
+      const cpJson = await cpRes.json();
+      expect(cpJson.warnings).toBeUndefined();
+      expect(cpJson.project.milestones).toHaveLength(2);
+      expect(cpJson.project.costs.some((c: any) => c.amountNet === 15_000 && c.contractorName === 'Tańszy Elektro')).toBe(true);
+      expect(cpJson.project.quotations.filter((q: any) => q.type === 'koszt')).toHaveLength(1);
+      expect(cpJson.project.quotations.filter((q: any) => q.type === 'przychod')).toHaveLength(2);
+    } finally {
+      await ctx.close();
+    }
+  });
+});
+
 

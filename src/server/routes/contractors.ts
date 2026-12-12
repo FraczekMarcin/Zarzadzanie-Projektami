@@ -783,6 +783,7 @@ export function registerContractorRoutes(
       const prevContractors = structuredClone(appState.contractors || []);
       const prevProjects = structuredClone(appState.projects || []);
       const prevTrash = structuredClone(appState.trash || []);
+      const prevTenders = structuredClone(appState.tenders || []);
       const prevRev = appState.revision || 0;
 
       const updated: Contractor = {
@@ -797,7 +798,12 @@ export function registerContractorRoutes(
         }
       }
 
-      let syncStats: { costsUpdated: number; quotationsUpdated: number; trashUpdated: number };
+      let syncStats: {
+        costsUpdated: number;
+        quotationsUpdated: number;
+        trashUpdated: number;
+        tendersUpdated: number;
+      };
       let newRev: number;
       try {
         existingContractors[index] = updated;
@@ -809,6 +815,7 @@ export function registerContractorRoutes(
         appState.contractors = prevContractors;
         appState.projects = prevProjects;
         appState.trash = prevTrash;
+        appState.tenders = prevTenders;
         appState.revision = prevRev;
         throw saveErr;
       }

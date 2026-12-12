@@ -779,6 +779,7 @@ export function registerTenderRoutes(
             project: filterProjectForUser(buildResult.project, caller, lockPermConfig),
             tender: toTenderDetail(tender),
             ...(resolvedTemplate ? { tasks: instantiatedTasks } : {}),
+            ...(buildResult.warnings && buildResult.warnings.length > 0 ? { warnings: buildResult.warnings } : {}),
             message: successMessage,
             revision: newRev,
           },

@@ -9,11 +9,16 @@ import type { Contractor, CostItem, Project, User } from '../types/index.js';
 import { computeProjectFinance } from '../utils/finance.js';
 import {
   CONTRACTOR_LIMITS,
+  buildContractorDetailWithOrders,
   buildContractorOrdersFeed,
   buildContractorSummaryList,
+  findContractorUsage,
+  getContractorProjectCompanyIds,
+  mergeContractorsInState,
   migrateContractorsOnStartup,
   parseContractorsCsv,
   sumProjectCostItems,
+  syncContractorCopiesInState,
   validateContractorOrderPatch,
   validateContractorPayload,
 } from '../utils/contractors.js';
@@ -1359,3 +1364,284 @@ describe('API Kontrahenci (/api/contractors, zamówienia, scalanie, kategorie i 
     expect(detailAfterJson.sentReminders[0].recipientEmail).toBe('imp-geo@example.com');
   });
 });
+
+describe('Zadanie P104 – widoczność ofert przetargowych w Kontrahentach i kontrola dostępu tenders.view', () => {
+  const servers: Array<{ close: () => Promise<void> }> = [];
+
+  afterEach(async () => {
+    while (servers.length > 0) {
+      const s = servers.pop()!;
+      await s.close().catch(() => {});
+    }
+  });
+
+  it('findContractorUsage i getContractorProjectCompanyIds uwzględniają scopeQuotes bez podwójnego liczenia oraz merge/sync', () => {
+    const contractor: Contractor = {
+      id: 'ctr-1',
+      name: 'Stara Nazwa Sp. z o.o.',
+      categoryIds: ['inne'],
+      isActive: true,
+      reminders: { enabled: true, daysBefore: [3, 1, 0], includeOverdue: true },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const target: Contractor = {
+      ...contractor,
+      id: 'ctr-2',
+      name: 'Docelowa Sp. z o.o.',
+    };
+
+    const tenderBoth: any = {
+      id: 't-both',
+      name: 'Przetarg A',
+      status: 'announced',
+      resolutionDate: '2026-12-20',
+      priceBasis: 'net',
+      bidders: [
+        {
+          id: 'our',
+          name: 'Nasza',
+          isOurs: true,
+          companyId: 'comp-a',
+          price: 100_000,
+          components: [
+            {
+              id: 'c-1',
+              name: 'Sanitarna',
+              amount: 40_000,
+              kind: 'subcontract',
+              contractorId: 'ctr-1',
+              contractorName: 'Stara Nazwa Sp. z o.o.',
+              sourceScopeQuoteId: 'sq-1',
+              sourceOfferId: 'of-1',
+            },
+          ],
+        },
+      ],
+      scopeQuotes: [
+        {
+          id: 'sq-1',
+          name: 'Sanitarna',
+          proposedPrice: 40_000,
+          selectedOfferId: 'of-1',
+          offers: [{ id: 'of-1', contractorId: 'ctr-1', contractorName: 'Stara Nazwa Sp. z o.o.', amount: 25_000 }],
+        },
+      ],
+    };
+
+    const tenderScopeOnly: any = {
+      id: 't-scope-only',
+      name: 'Przetarg B',
+      status: 'resolved',
+      resolutionDate: '2026-12-10',
+      priceBasis: 'net',
+      winnerBidderId: 'our-b',
+      bidders: [{ id: 'our-b', name: 'Nasza B', isOurs: true, companyId: 'comp-b', price: 80_000 }],
+      scopeQuotes: [
+        {
+          id: 'sq-b',
+          name: 'Geologia',
+          proposedPrice: 20_000,
+          selectedOfferId: 'of-b1',
+          offers: [{ id: 'of-b1', contractorId: 'ctr-1', contractorName: 'Stara Nazwa Sp. z o.o.', amount: 14_000 }],
+        },
+      ],
+    };
+
+    const appState = {
+      contractors: [contractor, target],
+      projects: [],
+      trash: [],
+      tenders: [tenderBoth, tenderScopeOnly],
+    };
+
+    const usage = findContractorUsage(appState, 'ctr-1');
+    expect(usage.tendersCount).toBe(2);
+    expect(usage.totalCount).toBe(2);
+    expect(usage.tenders.map((t) => t.id).sort()).toEqual(['t-both', 't-scope-only']);
+
+    expect(getContractorProjectCompanyIds(appState, 'ctr-1').sort()).toEqual(['comp-a', 'comp-b']);
+
+    // Deduplikacja w buildContractorDetailWithOrders i respektowanie tenders.view
+    const adminUser = { id: 'u-adm', role: 'admin' } as User;
+    const noTenderUser: User = {
+      id: 'u-no-t',
+      name: 'Bez Przetargów',
+      email: 'no@pracownia.pl',
+      department: 'Branża',
+      initials: 'BP',
+      role: 'viewer',
+      permissionGrants: ['contractors.view'],
+      companyIds: [],
+    };
+
+    const adminDetail = buildContractorDetailWithOrders(appState, contractor, adminUser);
+    expect(adminDetail.tenderOffersCount).toBe(2);
+    expect(adminDetail.summary.tenderOffersCount).toBe(2);
+    expect(adminDetail.tenderOffers).toHaveLength(2);
+    expect(adminDetail.tenderOffers.find((o) => o.tenderId === 't-both')).toMatchObject({
+      source: 'scopeQuote',
+      amount: 25_000,
+      wonByUs: false,
+    });
+    expect(adminDetail.tenderOffers.find((o) => o.tenderId === 't-scope-only')).toMatchObject({
+      source: 'scopeQuote',
+      amount: 14_000,
+      wonByUs: true,
+    });
+
+    const restrictedDetail = buildContractorDetailWithOrders(appState, contractor, noTenderUser);
+    expect(restrictedDetail.tenderOffersCount).toBe(2);
+    expect(restrictedDetail.summary.tenderOffersCount).toBe(2);
+    expect(restrictedDetail.tenderOffers).toEqual([]);
+
+    // Sync i merge aktualizują oferty scopeQuotes
+    const renamed = { ...contractor, name: 'Po Zmianie' };
+    const syncRes = syncContractorCopiesInState(appState, renamed);
+    expect(syncRes.tendersUpdated).toBe(2);
+    expect(tenderScopeOnly.scopeQuotes[0].offers[0].contractorName).toBe('Po Zmianie');
+
+    const mergeRes = mergeContractorsInState(appState, 'ctr-1', 'ctr-2');
+    expect(mergeRes.ok).toBe(true);
+    if (mergeRes.ok) {
+      expect(mergeRes.tendersMoved).toBe(2);
+    }
+    expect(tenderScopeOnly.scopeQuotes[0].offers[0].contractorId).toBe('ctr-2');
+    expect(tenderScopeOnly.scopeQuotes[0].offers[0].contractorName).toBe('Docelowa Sp. z o.o.');
+  });
+
+  it('API: DELETE 409 dla wybranej oferty scopeQuotes, GET /api/contractors/:id z RBAC tenders.view i brak wycieku w przypomnieniach', async () => {
+    const srv = await startTestServer();
+    servers.push(srv);
+    const { cookie: adminCookie } = await setupAdmin(srv.baseUrl);
+
+    const compARes = await fetch(`${srv.baseUrl}/api/companies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ name: 'Firma A', letter: 'A', vatPayer: true }),
+    });
+    const compAId = (await compARes.json()).company.id;
+
+    const compBRes = await fetch(`${srv.baseUrl}/api/companies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ name: 'Firma B', letter: 'B', vatPayer: true }),
+    });
+    const compBId = (await compBRes.json()).company.id;
+
+    const ctrRes = await fetch(`${srv.baseUrl}/api/contractors`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ name: 'Branżysta P104', categoryIds: ['inne'], email: 'br@example.com' }),
+    });
+    const ctrId = (await ctrRes.json()).contractor.id;
+
+    // Przetarg 1 w Firmie A (tylko scopeQuotes, bez składowej z contractorId)
+    await fetch(`${srv.baseUrl}/api/tenders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Przetarg Tajny A',
+        contractingAuthority: 'Gmina A',
+        resolutionDate: '2026-12-20',
+        status: 'resolved',
+        winnerBidderId: 'our-a',
+        bidders: [{ id: 'our-a', name: 'Nasza A', isOurs: true, companyId: compAId, price: 100_000 }],
+        scopeQuotes: [
+          {
+            id: 'sq-a',
+            name: 'Elektryka A',
+            proposedPrice: 30_000,
+            selectedOfferId: 'of-a1',
+            offers: [{ id: 'of-a1', contractorId: ctrId, amount: 17_500 }],
+          },
+        ],
+      }),
+    });
+
+    // Przetarg 2 w Firmie B (tylko scopeQuotes)
+    await fetch(`${srv.baseUrl}/api/tenders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Przetarg Tajny B',
+        contractingAuthority: 'Gmina B',
+        resolutionDate: '2026-12-25',
+        bidders: [{ id: 'our-b', name: 'Nasza B', isOurs: true, companyId: compBId, price: 90_000 }],
+        scopeQuotes: [
+          {
+            id: 'sq-b',
+            name: 'Sanitarna B',
+            proposedPrice: 25_000,
+            selectedOfferId: 'of-b1',
+            offers: [{ id: 'of-b1', contractorId: ctrId, amount: 13_200 }],
+          },
+        ],
+      }),
+    });
+
+    // Próba usunięcia kontrahenta -> 409 (używany w scopeQuotes 2 przetargów)
+    const delRes = await fetch(`${srv.baseUrl}/api/contractors/${ctrId}`, {
+      method: 'DELETE',
+      headers: { Cookie: adminCookie },
+    });
+    expect(delRes.status).toBe(409);
+    const delJson = await delRes.json();
+    expect(delJson.usage.tendersCount).toBe(2);
+
+    // Admin widzi obie oferty
+    const admDetailRes = await fetch(`${srv.baseUrl}/api/contractors/${ctrId}`, {
+      headers: { Cookie: adminCookie },
+    });
+    expect(admDetailRes.status).toBe(200);
+    const admDetail = await admDetailRes.json();
+    expect(admDetail.tenderOffersCount).toBe(2);
+    expect(admDetail.summary.tenderOffersCount).toBe(2);
+    expect(admDetail.tenderOffers).toHaveLength(2);
+    expect(admDetail.tenderOffers.some((o: any) => o.tenderName === 'Przetarg Tajny A' && o.amount === 17_500 && o.wonByUs === true)).toBe(true);
+
+    // Użytkownik z contractors.view ale BEZ tenders.view nie widzi tenderOffers ani kwot/nazw przetargów
+    const noTendersUser = await createAndLoginUser(srv.baseUrl, adminCookie, 'notenders@pracownia.pl', 'viewer');
+    const grantRes = await fetch(`${srv.baseUrl}/api/admin/users/${noTendersUser.id}/access`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ permissionGrants: ['contractors.view'] }),
+    });
+    expect(grantRes.status).toBe(200);
+    const noTenderDetailRes = await fetch(`${srv.baseUrl}/api/contractors/${ctrId}`, {
+      headers: { Cookie: noTendersUser.cookie },
+    });
+    expect(noTenderDetailRes.status).toBe(200);
+    const noTenderDetail = await noTenderDetailRes.json();
+    expect(noTenderDetail.tenderOffersCount).toBe(2);
+    expect(noTenderDetail.tenderOffers).toEqual([]);
+    expect(JSON.stringify(noTenderDetail)).not.toContain('Przetarg Tajny');
+    expect(JSON.stringify(noTenderDetail)).not.toContain('17500');
+
+    // Użytkownik przypisany tylko do Firmy A widzi tylko Przetarg Tajny A
+    const compAUser = await createAndLoginUser(srv.baseUrl, adminCookie, 'compa@pracownia.pl', 'developer');
+    const compAccessRes = await fetch(`${srv.baseUrl}/api/admin/users/${compAUser.id}/access`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ companyIds: [compAId] }),
+    });
+    expect(compAccessRes.status).toBe(200);
+    const compADetailRes = await fetch(`${srv.baseUrl}/api/contractors/${ctrId}`, {
+      headers: { Cookie: compAUser.cookie },
+    });
+    expect(compADetailRes.status).toBe(200);
+    const compADetail = await compADetailRes.json();
+    expect(compADetail.tenderOffers).toHaveLength(1);
+    expect(compADetail.tenderOffers[0].tenderName).toBe('Przetarg Tajny A');
+    expect(compADetail.tenderOffers[0].amount).toBe(17_500);
+
+    // /api/contractors/orders nie wycieka ofert z przetargów
+    const ordersRes = await fetch(`${srv.baseUrl}/api/contractors/orders`, {
+      headers: { Cookie: adminCookie },
+    });
+    expect(ordersRes.status).toBe(200);
+    const ordersJson = await ordersRes.json();
+    expect(ordersJson.orders).toEqual([]);
+  });
+});
+

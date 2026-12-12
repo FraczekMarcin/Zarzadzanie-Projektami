@@ -10,6 +10,7 @@ import type {
   ProjectPriorityOption,
   ProjectStatusOption,
   ProjectTypeOption,
+  QuotationItem,
   TemplateDeliverableBlueprint,
   Tender,
   TenderPriceBasis,
@@ -25,9 +26,11 @@ import {
   applyClientCopyToProject,
   normalizeClientUniqueKey,
 } from './clients.js';
+import { FINANCE_ARRAY_LIMITS } from './financeValidation.js';
 import {
   calcGrossFromNet,
   calcNetFromGross,
+  formatMoney,
   fromGrosze,
   MONEY_PRECISION_ERROR,
   parseMoney,
@@ -72,6 +75,9 @@ export const TENDER_STRING_LIMITS = {
   componentName: 100,
   componentSubtypeId: 50,
   componentContractorId: 100,
+  componentContractorName: 200,
+  componentSourceScopeQuoteId: 100,
+  componentSourceOfferId: 100,
   componentNotes: 500,
   scopeQuoteId: 100,
   scopeQuoteName: 100,
@@ -151,6 +157,9 @@ export const TENDER_COMPONENT_ALLOWED_KEYS = new Set<string>([
   'subtypeId',
   'kind',
   'contractorId',
+  'contractorName',
+  'sourceScopeQuoteId',
+  'sourceOfferId',
   'notes',
 ]);
 
@@ -435,7 +444,8 @@ function validateComponentsArray(
   bidderPrice: number | undefined,
   idFactory: () => string,
   validSubtypeIds: Set<string> | null,
-  validContractorIds: Set<string> | null
+  validContractorIds: Set<string> | null,
+  contractorsById: Map<string, Contractor>
 ):
   | { ok: true; components: TenderPriceComponent[] | undefined }
   | { ok: false; error: string; field: string } {
@@ -620,6 +630,33 @@ function validateComponentsArray(
       }
     }
 
+    const compContractorNameRes = validateOptionalString(
+      rawComp.contractorName,
+      `${compField}.contractorName`,
+      TENDER_STRING_LIMITS.componentContractorName
+    );
+    if (!compContractorNameRes.ok) {
+      return compContractorNameRes;
+    }
+
+    const sourceScopeQuoteIdRes = validateOptionalString(
+      rawComp.sourceScopeQuoteId,
+      `${compField}.sourceScopeQuoteId`,
+      TENDER_STRING_LIMITS.componentSourceScopeQuoteId
+    );
+    if (!sourceScopeQuoteIdRes.ok) {
+      return sourceScopeQuoteIdRes;
+    }
+
+    const sourceOfferIdRes = validateOptionalString(
+      rawComp.sourceOfferId,
+      `${compField}.sourceOfferId`,
+      TENDER_STRING_LIMITS.componentSourceOfferId
+    );
+    if (!sourceOfferIdRes.ok) {
+      return sourceOfferIdRes;
+    }
+
     const compNotesRes = validateOptionalString(
       rawComp.notes,
       `${compField}.notes`,
@@ -629,7 +666,37 @@ function validateComponentsArray(
       return compNotesRes;
     }
 
+    const rawSourceScopeQuoteId = sourceScopeQuoteIdRes.value;
+    const rawSourceOfferId = sourceOfferIdRes.value;
+    if (kind !== 'subcontract' && (rawSourceScopeQuoteId || rawSourceOfferId)) {
+      return {
+        ok: false,
+        error:
+          'Powiązanie składowej z wyceną branżową (sourceScopeQuoteId/sourceOfferId) jest dozwolone wyłącznie dla składowej podwykonawstwa (kind: "subcontract").',
+        field: compField,
+      };
+    }
+    if ((rawSourceScopeQuoteId && !rawSourceOfferId) || (!rawSourceScopeQuoteId && rawSourceOfferId)) {
+      return {
+        ok: false,
+        error:
+          'Powiązanie składowej z ofertą branżową wymaga podania obu pól: sourceScopeQuoteId oraz sourceOfferId.',
+        field: compField,
+      };
+    }
+
     const effectiveContractorId = kind === 'subcontract' ? contractorId : undefined;
+    let effectiveContractorName =
+      kind === 'subcontract' ? compContractorNameRes.value : undefined;
+    if (kind === 'subcontract' && effectiveContractorId && !effectiveContractorName) {
+      const dbContractorName = contractorsById.get(effectiveContractorId)?.name?.trim();
+      if (dbContractorName) {
+        effectiveContractorName = dbContractorName.slice(
+          0,
+          TENDER_STRING_LIMITS.componentContractorName
+        );
+      }
+    }
 
     normalized.push({
       id: compId,
@@ -638,6 +705,11 @@ function validateComponentsArray(
       ...(subtypeId ? { subtypeId } : {}),
       kind,
       ...(effectiveContractorId ? { contractorId: effectiveContractorId } : {}),
+      ...(effectiveContractorName ? { contractorName: effectiveContractorName } : {}),
+      ...(kind === 'subcontract' && rawSourceScopeQuoteId
+        ? { sourceScopeQuoteId: rawSourceScopeQuoteId }
+        : {}),
+      ...(kind === 'subcontract' && rawSourceOfferId ? { sourceOfferId: rawSourceOfferId } : {}),
       ...(compNotesRes.value ? { notes: compNotesRes.value } : {}),
     });
   }
@@ -667,7 +739,8 @@ function validateBiddersArray(
   companies: Company[],
   idFactory: () => string,
   validSubtypeIds: Set<string> | null,
-  validContractorIds: Set<string> | null
+  validContractorIds: Set<string> | null,
+  contractorsById: Map<string, Contractor>
 ): { ok: true; bidders: Bidder[] } | { ok: false; error: string; field: string } {
   if (!Array.isArray(rawBidders)) {
     return { ok: false, error: 'Lista oferentów (bidders) musi być tablicą.', field: 'bidders' };
@@ -846,7 +919,8 @@ function validateBiddersArray(
       price,
       idFactory,
       validSubtypeIds,
-      validContractorIds
+      validContractorIds,
+      contractorsById
     );
     if (!componentsRes.ok) {
       return componentsRes;
@@ -1550,7 +1624,8 @@ export function validateTenderWritePayload(
       companies,
       idFactory,
       validSubtypeIds,
-      validContractorIds
+      validContractorIds,
+      contractorsById
     );
     if (!biddersRes.ok) {
       return biddersRes;
@@ -1586,6 +1661,121 @@ export function validateTenderWritePayload(
       ...sq,
       offers: Array.isArray(sq.offers) ? sq.offers.map((o) => ({ ...o })) : [],
     }));
+  }
+
+  // Walidacja krzyżowa oraz automatyczne czyszczenie wygasłych powiązań components <-> scopeQuotes
+  const existingLinkedByCompId = new Map<string, { quoteId: string; offerId: string }>();
+  if (options.mode === 'update' && existing && Array.isArray(existing.bidders)) {
+    for (const eb of existing.bidders) {
+      if (!eb || !eb.isOurs || !Array.isArray(eb.components)) continue;
+      for (const ec of eb.components) {
+        if (ec && ec.id && ec.sourceScopeQuoteId && ec.sourceOfferId) {
+          existingLinkedByCompId.set(ec.id, {
+            quoteId: ec.sourceScopeQuoteId,
+            offerId: ec.sourceOfferId,
+          });
+        }
+      }
+    }
+  }
+
+  const scopeQuoteById = new Map<string, TenderScopeQuote>();
+  for (const sq of scopeQuotes || []) {
+    scopeQuoteById.set(sq.id, sq);
+  }
+  const seenLinkedOfferPairs = new Set<string>();
+
+  for (let bIdx = 0; bIdx < bidders.length; bIdx++) {
+    const bidder = bidders[bIdx];
+    if (!bidder.isOurs || !Array.isArray(bidder.components)) continue;
+
+    for (let cIdx = 0; cIdx < bidder.components.length; cIdx++) {
+      const comp = bidder.components[cIdx];
+      if (!comp.sourceScopeQuoteId && !comp.sourceOfferId) continue;
+
+      const compField = `bidders[${bIdx}].components[${cIdx}]`;
+      if (comp.kind !== 'subcontract') {
+        return {
+          ok: false,
+          error:
+            'Powiązanie składowej z wyceną branżową (sourceScopeQuoteId/sourceOfferId) jest dozwolone wyłącznie dla składowej podwykonawstwa (kind: "subcontract").',
+          field: compField,
+        };
+      }
+      if (!comp.sourceScopeQuoteId || !comp.sourceOfferId) {
+        return {
+          ok: false,
+          error:
+            'Powiązanie składowej z ofertą branżową wymaga podania obu pól: sourceScopeQuoteId oraz sourceOfferId.',
+          field: compField,
+        };
+      }
+
+      const matchedQuote = scopeQuoteById.get(comp.sourceScopeQuoteId);
+      const matchedOffer = matchedQuote
+        ? matchedQuote.offers.find((o) => o.id === comp.sourceOfferId)
+        : undefined;
+      const isSelectedMatch = Boolean(
+        matchedQuote && matchedOffer && matchedQuote.selectedOfferId === matchedOffer.id
+      );
+
+      const prevLink = existingLinkedByCompId.get(comp.id);
+      const wasPreviouslyLinked = Boolean(
+        prevLink &&
+          prevLink.quoteId === comp.sourceScopeQuoteId &&
+          prevLink.offerId === comp.sourceOfferId
+      );
+
+      if (!isSelectedMatch) {
+        if (wasPreviouslyLinked) {
+          // Powiązana oferta przestała być wybraną lub została usunięta -> wyczyść powiązanie i zostaw składową
+          delete comp.sourceScopeQuoteId;
+          delete comp.sourceOfferId;
+          continue;
+        }
+        if (!matchedQuote) {
+          return {
+            ok: false,
+            error: `Wskazana wycena branżowa "${comp.sourceScopeQuoteId}" nie istnieje w tym przetargu.`,
+            field: `${compField}.sourceScopeQuoteId`,
+          };
+        }
+        if (!matchedOffer) {
+          return {
+            ok: false,
+            error: `Wskazana oferta "${comp.sourceOfferId}" nie należy do wyceny "${matchedQuote.name}".`,
+            field: `${compField}.sourceOfferId`,
+          };
+        }
+        return {
+          ok: false,
+          error: `Składowa może być powiązana wyłącznie z wybraną ofertą wyceny branżowej "${matchedQuote.name}".`,
+          field: `${compField}.sourceOfferId`,
+        };
+      }
+
+      const pairKey = `${matchedQuote!.id}::${matchedOffer!.id}`;
+      if (seenLinkedOfferPairs.has(pairKey)) {
+        return {
+          ok: false,
+          error: `Wybrana oferta "${matchedOffer!.id}" w wycenie "${matchedQuote!.name}" może być powiązana z co najwyżej jedną składową oferty.`,
+          field: `${compField}.sourceOfferId`,
+        };
+      }
+      seenLinkedOfferPairs.add(pairKey);
+
+      const hasContractorName =
+        Boolean(comp.contractorName && comp.contractorName.trim()) ||
+        Boolean(comp.contractorId && !validContractorIds);
+      if (!hasContractorName) {
+        return {
+          ok: false,
+          error:
+            'Składowa ceny powiązana z wyceną branżową musi posiadać niepustą nazwę kontrahenta (contractorId z bazy lub contractorName).',
+          field: `${compField}.contractorName`,
+        };
+      }
+    }
   }
 
   // winnerBidderId
@@ -1734,6 +1924,37 @@ export function computeBidderDetails(tender: Tender): ComputedBidder[] {
       pctOfBudget,
     };
   });
+}
+
+export function resolveComponentFromScopeQuote(
+  quote: TenderScopeQuote,
+  offer: TenderSubcontractorOffer,
+  _tender?: Tender
+): TenderPriceComponent {
+  const id = `comp-${quote.id}-${offer.id}`.slice(0, TENDER_STRING_LIMITS.componentId);
+  const contractorId =
+    typeof offer.contractorId === 'string' && offer.contractorId.trim()
+      ? offer.contractorId.trim()
+      : undefined;
+  const contractorName =
+    typeof offer.contractorName === 'string' && offer.contractorName.trim()
+      ? offer.contractorName.trim().slice(0, TENDER_STRING_LIMITS.componentContractorName)
+      : undefined;
+  return {
+    id,
+    name: String(quote.name || '').trim(),
+    amount: roundMoney(
+      typeof quote.proposedPrice === 'number' && Number.isFinite(quote.proposedPrice)
+        ? quote.proposedPrice
+        : 0
+    ),
+    ...(quote.subtypeId ? { subtypeId: quote.subtypeId } : {}),
+    kind: 'subcontract',
+    ...(contractorId ? { contractorId } : {}),
+    ...(contractorName ? { contractorName } : {}),
+    sourceScopeQuoteId: quote.id,
+    sourceOfferId: offer.id,
+  };
 }
 
 export function computeScopeQuotesBalance(
@@ -1904,6 +2125,27 @@ export function computeScopeQuotesBalance(
       warnings: quoteWarnings,
     };
   });
+
+  if (ourBidder && !ourBidder.isDisqualified && Array.isArray(ourBidder.components)) {
+    const computedQuoteById = new Map(computedQuotes.map((cq) => [cq.id, cq]));
+    for (const comp of ourBidder.components) {
+      if (!comp || comp.kind !== 'subcontract') continue;
+      if (comp.sourceScopeQuoteId || comp.sourceOfferId) {
+        const matchedQuote = comp.sourceScopeQuoteId
+          ? computedQuoteById.get(comp.sourceScopeQuoteId)
+          : undefined;
+        const hasSelectedMatch = Boolean(
+          matchedQuote &&
+            matchedQuote.isSelected &&
+            matchedQuote.selectedOfferId &&
+            (!comp.sourceOfferId || matchedQuote.selectedOfferId === comp.sourceOfferId)
+        );
+        if (!hasSelectedMatch) {
+          warnings.push(`Składowa "${comp.name}" nie ma już wybranej oferty.`);
+        }
+      }
+    }
+  }
 
   const totalProposedPrice = fromGrosze(totalProposedGrosze);
   const totalSelectedCost =
@@ -2092,7 +2334,7 @@ export function filterTenders(tenders: Tender[], query: TenderListQuery): Tender
           ? tender.bidders.flatMap((b) => [
               b.name,
               ...(b.isOurs && Array.isArray(b.components)
-                ? b.components.flatMap((c) => [c.name, c.notes || ''])
+                ? b.components.flatMap((c) => [c.name, c.contractorName || '', c.notes || ''])
                 : []),
             ])
           : []),
@@ -2397,7 +2639,7 @@ export interface BuildProjectFromTenderOptions {
 }
 
 export type BuildProjectFromTenderResult =
-  | { ok: true; project: Project; notice?: string }
+  | { ok: true; project: Project; notice?: string; warnings?: string[] }
   | { ok: false; status: number; error: string; extra?: Record<string, any> };
 
 export function buildProjectFromTender(
@@ -2708,7 +2950,37 @@ export function buildProjectFromTender(
     }
   }
 
-  const scopeQuoteCosts: CostItem[] = selectedQuoteEntries.map(({ quote, offer }) => {
+  // 1. Jawne powiązania składowych podwykonawstwa z wybranymi wycenami branżowymi
+  const consumedQuoteIndices = new Set<number>();
+  const matchedQuoteIdxByCompId = new Map<string, number>();
+
+  if (Array.isArray(winner.components)) {
+    for (const comp of winner.components) {
+      if (
+        comp &&
+        comp.kind === 'subcontract' &&
+        comp.sourceScopeQuoteId &&
+        comp.sourceOfferId
+      ) {
+        const idx = selectedQuoteEntries.findIndex(
+          (entry, entryIdx) =>
+            !consumedQuoteIndices.has(entryIdx) &&
+            entry.quote.id === comp.sourceScopeQuoteId &&
+            entry.offer.id === comp.sourceOfferId
+        );
+        if (idx !== -1) {
+          consumedQuoteIndices.add(idx);
+          matchedQuoteIdxByCompId.set(comp.id, idx);
+        }
+      }
+    }
+  }
+
+  // 2. Koszty oraz wyceny kosztowe (type: 'koszt', isChosenOffer: true, linkedCostId) dla wybranych ofert podwykonawców
+  const scopeQuoteCosts: CostItem[] = [];
+  const costQuotations: QuotationItem[] = [];
+
+  for (const { quote, offer } of selectedQuoteEntries) {
     const { typeId, subtypeId } = resolveTypeAndSubtypeBySubtypeId(quote.subtypeId, configuredTypes);
     const matchedContractor = offer.contractorId
       ? contractorsById.get(offer.contractorId)
@@ -2730,7 +3002,9 @@ export function buildProjectFromTender(
         : rawAmount;
     const combinedNotes = [quote.notes, offer.notes].filter(Boolean).join(' — ');
     const costId = `cost-${idFactory().slice(0, 12)}`;
-    return {
+    const quotId = `quot-${idFactory().slice(0, 12)}`;
+
+    scopeQuoteCosts.push({
       id: costId,
       projectId: '',
       title: quote.name,
@@ -2743,16 +3017,36 @@ export function buildProjectFromTender(
       orderStatus: 'planned',
       date: startDate,
       status: 'planned',
+      sourceQuotationId: quotId,
       ...(typeId ? { typeId } : {}),
       ...(subtypeId ? { subtypeId } : {}),
       ...(combinedNotes ? { notes: combinedNotes } : {}),
-    } satisfies CostItem;
-  });
+    } satisfies CostItem);
 
-  // Deduplikacja składowych kind='subcontract' względem wybranych wycen branżowych (1:1):
-  // dopasowanie po znormalizowanej nazwie lub wspólnym subtypeId, o ile wykonawcy nie są sprzeczni.
-  const consumedQuoteIndices = new Set<number>();
-  const doesComponentMatchSelectedQuote = (comp: TenderPriceComponent): boolean => {
+    costQuotations.push({
+      id: quotId,
+      title: quote.name,
+      ...(contractorName ? { companyName: contractorName } : {}),
+      type: 'koszt',
+      isSelected: true,
+      taxType: isVatExempt ? 'zwolniony' : offerBasis === 'gross' ? 'brutto' : 'netto',
+      quantity: 1,
+      unit: 'kpl',
+      unitPriceNet: amountNet,
+      unitPriceGross: amountGross,
+      vatRate: effectiveVatRate,
+      totalNet: amountNet,
+      totalGross: amountGross,
+      status: 'accepted',
+      isChosenOffer: true,
+      linkedCostId: costId,
+      ...(contractorId ? { contractorId } : {}),
+      ...(combinedNotes ? { notes: combinedNotes } : {}),
+    } satisfies QuotationItem);
+  }
+
+  // 3. Fallback heurystyczny dla niepowiązanych składowych kind='subcontract' (zgodność ze starszymi przetargami)
+  const findHeuristicMatchedQuoteIdx = (comp: TenderPriceComponent): number => {
     const compNameKey = normalizeTenderSearchText(comp.name).replace(/\s+/g, ' ');
     for (let idx = 0; idx < selectedQuoteEntries.length; idx++) {
       if (consumedQuoteIndices.has(idx)) continue;
@@ -2766,49 +3060,141 @@ export function buildProjectFromTender(
       const sameSubtype = Boolean(comp.subtypeId && quote.subtypeId && comp.subtypeId === quote.subtypeId);
       if (sameName || sameSubtype) {
         consumedQuoteIndices.add(idx);
-        return true;
+        return idx;
       }
     }
-    return false;
+    return -1;
   };
 
-  const componentSubcontractCosts: CostItem[] =
-    Array.isArray(winner.components) && winner.components.length > 0
-      ? winner.components
-          .filter((c) => c && c.kind === 'subcontract' && !doesComponentMatchSelectedQuote(c))
-          .map((c) => {
-            const { typeId, subtypeId } = resolveTypeAndSubtypeBySubtypeId(
-              c.subtypeId,
-              configuredTypes
-            );
-            const matchedContractor = c.contractorId
-              ? contractorsById.get(c.contractorId)
-              : undefined;
-            const costId = `cost-${idFactory().slice(0, 12)}`;
-            return {
-              id: costId,
-              projectId: '',
-              title: c.name,
-              category: 'podwykonawca',
-              amountNet: 0,
-              amountGross: 0,
-              vatRate: effectiveVatRate,
-              ...(matchedContractor
-                ? { contractorId: matchedContractor.id, contractorName: matchedContractor.name }
-                : c.contractorId
-                  ? { contractorId: c.contractorId }
-                  : {}),
-              orderStatus: 'planned',
-              date: startDate,
-              status: 'planned',
-              ...(typeId ? { typeId } : {}),
-              ...(subtypeId ? { subtypeId } : {}),
-              ...(c.notes ? { notes: c.notes } : {}),
-            } satisfies CostItem;
-          })
-      : [];
+  const componentSubcontractCosts: CostItem[] = [];
+  if (Array.isArray(winner.components) && winner.components.length > 0) {
+    for (const c of winner.components) {
+      if (!c || c.kind !== 'subcontract') continue;
+      if (matchedQuoteIdxByCompId.has(c.id)) continue;
+
+      if (!c.sourceScopeQuoteId) {
+        const heuristicIdx = findHeuristicMatchedQuoteIdx(c);
+        if (heuristicIdx !== -1) {
+          matchedQuoteIdxByCompId.set(c.id, heuristicIdx);
+          continue;
+        }
+      }
+
+      const { typeId, subtypeId } = resolveTypeAndSubtypeBySubtypeId(c.subtypeId, configuredTypes);
+      const matchedContractor = c.contractorId ? contractorsById.get(c.contractorId) : undefined;
+      const resolvedContractorName =
+        matchedContractor?.name ?? (!c.contractorId ? c.contractorName : undefined);
+      const costId = `cost-${idFactory().slice(0, 12)}`;
+      componentSubcontractCosts.push({
+        id: costId,
+        projectId: '',
+        title: c.name,
+        category: 'podwykonawca',
+        amountNet: 0,
+        amountGross: 0,
+        vatRate: effectiveVatRate,
+        ...(matchedContractor
+          ? { contractorId: matchedContractor.id, contractorName: matchedContractor.name }
+          : c.contractorId
+            ? {
+                contractorId: c.contractorId,
+                ...(c.contractorName ? { contractorName: c.contractorName } : {}),
+              }
+            : resolvedContractorName
+              ? { contractorName: resolvedContractorName }
+              : {}),
+        orderStatus: 'planned',
+        date: startDate,
+        status: 'planned',
+        ...(typeId ? { typeId } : {}),
+        ...(subtypeId ? { subtypeId } : {}),
+        ...(c.notes ? { notes: c.notes } : {}),
+      } satisfies CostItem);
+    }
+  }
+
+  // 4. Częściowe wyceny dla klienta (type: 'przychod') ze składowych naszej oferty
+  const revenueQuotations: QuotationItem[] = [];
+  if (Array.isArray(winner.components) && winner.components.length > 0) {
+    for (const c of winner.components) {
+      if (!c) continue;
+      const rawAmount = roundMoney(c.amount);
+      const amountNet = isVatExempt
+        ? rawAmount
+        : tender.priceBasis === 'net'
+          ? rawAmount
+          : calcNetFromGross(rawAmount, effectiveVatRate);
+      const amountGross = isVatExempt
+        ? rawAmount
+        : tender.priceBasis === 'net'
+          ? calcGrossFromNet(rawAmount, effectiveVatRate)
+          : rawAmount;
+
+      const matchedIdx = matchedQuoteIdxByCompId.get(c.id);
+      const matchedOffer = matchedIdx !== undefined ? selectedQuoteEntries[matchedIdx]?.offer : undefined;
+      const resolvedContractorId =
+        c.kind === 'subcontract' ? matchedOffer?.contractorId ?? c.contractorId : undefined;
+      const validRevContractorId =
+        resolvedContractorId && (contractorsById.size === 0 || contractorsById.has(resolvedContractorId))
+          ? resolvedContractorId
+          : undefined;
+
+      revenueQuotations.push({
+        id: `quot-${idFactory().slice(0, 12)}`,
+        title: c.name,
+        type: 'przychod',
+        isSelected: true,
+        taxType: isVatExempt ? 'zwolniony' : tender.priceBasis === 'gross' ? 'brutto' : 'netto',
+        quantity: 1,
+        unit: 'kpl',
+        unitPriceNet: amountNet,
+        unitPriceGross: amountGross,
+        vatRate: effectiveVatRate,
+        totalNet: amountNet,
+        totalGross: amountGross,
+        status: 'draft',
+        ...(validRevContractorId ? { contractorId: validRevContractorId } : {}),
+        ...(c.notes ? { notes: c.notes } : {}),
+      } satisfies QuotationItem);
+    }
+  }
 
   const subcontractCosts: CostItem[] = [...scopeQuoteCosts, ...componentSubcontractCosts];
+  const copiedQuotations: QuotationItem[] = [...costQuotations, ...revenueQuotations];
+
+  if (subcontractCosts.length > FINANCE_ARRAY_LIMITS.costs) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Przekroczono limit ${FINANCE_ARRAY_LIMITS.costs} pozycji kosztów w projekcie.`,
+    };
+  }
+  if (copiedQuotations.length > FINANCE_ARRAY_LIMITS.quotations) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Przekroczono limit ${FINANCE_ARRAY_LIMITS.quotations} pozycji wycen w projekcie.`,
+    };
+  }
+
+  const warnings: string[] = [];
+  if (
+    revenueQuotations.length > 0 &&
+    typeof winner.price === 'number' &&
+    Number.isFinite(winner.price)
+  ) {
+    const winnerPriceRounded = roundMoney(winner.price);
+    const winnerPriceGrosze = toGrosze(winnerPriceRounded);
+    const revenueSumGrosze = revenueQuotations.reduce((acc, q) => {
+      if (isVatExempt) return acc + toGrosze(q.totalNet);
+      return acc + toGrosze(tender.priceBasis === 'net' ? q.totalNet : q.totalGross);
+    }, 0);
+    if (Math.abs(revenueSumGrosze - winnerPriceGrosze) > COMPONENT_SUM_TOLERANCE_GROSZE) {
+      warnings.push(
+        `Suma wycen przychodowych (${formatMoney(fromGrosze(revenueSumGrosze))} zł) różni się od ceny zwycięskiej oferty (${formatMoney(winnerPriceRounded)} zł).`
+      );
+    }
+  }
 
   const projectId = idFactory();
   for (const sc of subcontractCosts) {
@@ -2843,6 +3229,7 @@ export function buildProjectFromTender(
     ...(copiedMilestones && copiedMilestones.length > 0
       ? { milestones: copiedMilestones, valueFromMilestones: true }
       : {}),
+    ...(copiedQuotations.length > 0 ? { quotations: copiedQuotations } : {}),
     ...(subcontractCosts.length > 0 ? { costs: subcontractCosts } : {}),
     revision: 1,
   };
@@ -2854,5 +3241,6 @@ export function buildProjectFromTender(
   return {
     ok: true,
     project,
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
