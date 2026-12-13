@@ -30,6 +30,7 @@ import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
 import {
   evaluateProjectDeadline,
+  formatWaitingProjectDeadlineText,
   getTodayIsoInTimezone,
 } from '../utils/deadlines';
 import {
@@ -949,9 +950,14 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                         Zwolniona z VAT
                       </span>
                     )}
-                    <span className="text-xs px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">
-                      {resolveProjectStatus(project.status, projectStatuses).label}
-                    </span>
+                    {(() => {
+                      const statusMeta = resolveProjectStatus(project.status, projectStatuses);
+                      return (
+                        <span className={`text-xs px-2 py-0.5 rounded border font-medium ${statusMeta.badgeClass}`}>
+                          {statusMeta.label}
+                        </span>
+                      );
+                    })()}
                     {project.isArchived && (
                       <span className="text-xs px-2 py-0.5 rounded bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 font-semibold">
                         Archiwalny
@@ -969,10 +975,16 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                   <p className="text-xs text-slate-600 dark:text-slate-400">
                     Zamawiający: <strong className="text-slate-800 dark:text-slate-200">{selectedDetailRow.clientNameDisplay}</strong>
                     {owner ? ` · Właściciel: ${owner.name}` : ''}
-                    {project.dueDate &&
+                    {project.status === 'waiting' ? (
+                      <span className="text-purple-800 dark:text-purple-300 font-medium">
+                        {' · '}{formatWaitingProjectDeadlineText(project.durationDays)}
+                      </span>
+                    ) : (
+                      project.dueDate &&
                       (() => {
                         const detailDeadline = evaluateProjectDeadline(project.dueDate, projectDeadline, {
                           isClosed: isProjectStatusClosed(project.status, projectStatuses),
+                          isWaiting: false,
                           isArchived: project.isArchived,
                           todayIso,
                           timezone: appTimezone,
@@ -992,7 +1004,8 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                               : ''}
                           </span>
                         );
-                      })()}
+                      })()
+                    )}
                     {summary.isVatExempt && summary.vatExemptionBasis
                       ? ` · Podstawa zwolnienia: ${summary.vatExemptionBasis}`
                       : ''}
@@ -2650,10 +2663,16 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                             </span>
                           )}
                         </div>
-                        {row.project.dueDate &&
+                        {row.project.status === 'waiting' ? (
+                          <div className="text-[10px] font-medium mt-0.5 text-purple-800 dark:text-purple-300">
+                            {formatWaitingProjectDeadlineText(row.project.durationDays)}
+                          </div>
+                        ) : (
+                          row.project.dueDate &&
                           (() => {
                             const rowDeadline = evaluateProjectDeadline(row.project.dueDate, projectDeadline, {
                               isClosed: isProjectStatusClosed(row.project.status, projectStatuses),
+                              isWaiting: false,
                               isArchived: row.project.isArchived,
                               todayIso,
                               timezone: appTimezone,
@@ -2677,7 +2696,8 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                                 )}
                               </div>
                             );
-                          })()}
+                          })()
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
                         {row.clientNameDisplay}

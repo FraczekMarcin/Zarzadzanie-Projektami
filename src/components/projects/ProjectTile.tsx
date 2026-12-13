@@ -11,7 +11,7 @@ import {
 } from '../../utils/projectMeta';
 import { getCompanyBadgeColors } from '../../utils/colorContrast';
 import { useIsDarkTheme } from '../../hooks/useIsDarkTheme';
-import { evaluateProjectDeadline } from '../../utils/deadlines';
+import { evaluateProjectDeadline, formatWaitingProjectDeadlineText } from '../../utils/deadlines';
 import {
   useDeadlineBlinkPreference,
   usePrefersReducedMotion,
@@ -73,6 +73,7 @@ export const ProjectTile: React.FC<ProjectTileProps> = ({
 
   const deadlineEval = evaluateProjectDeadline(project.dueDate, projectDeadline, {
     isClosed: statusMeta.isClosed,
+    isWaiting: project.status === 'waiting',
     isArchived: project.isArchived,
     todayIso,
     timezone: appTimezone,
@@ -295,41 +296,56 @@ export const ProjectTile: React.FC<ProjectTileProps> = ({
           <div className="flex flex-wrap items-center gap-1.5">
             <Clock
               className={`w-3.5 h-3.5 shrink-0 ${
-                deadlineEval.isRed ? 'text-rose-700 dark:text-rose-400' : 'text-sky-700 dark:text-sky-400'
+                project.status === 'waiting'
+                  ? 'text-purple-700 dark:text-purple-400'
+                  : deadlineEval.isRed
+                    ? 'text-rose-700 dark:text-rose-400'
+                    : 'text-sky-700 dark:text-sky-400'
               }`}
               aria-hidden="true"
             />
-            <span className="font-bold text-slate-900 dark:text-white font-mono">
-              {project.durationDays || 30} dni
-            </span>
-            <span className="font-mono text-[11px] inline-flex flex-wrap items-center gap-1">
-              <span className="text-slate-600 dark:text-slate-400">({project.startDate} ·</span>
+            {project.status === 'waiting' ? (
               <span
-                className={
-                  deadlineEval.isRed
-                    ? 'text-rose-700 dark:text-rose-400 font-bold inline-flex items-center gap-0.5'
-                    : 'text-slate-700 dark:text-slate-300'
-                }
+                data-testid="project-waiting-deadline"
+                className="font-medium text-purple-800 dark:text-purple-300"
               >
-                {deadlineEval.isRed && (
-                  <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
-                )}
-                <span>{project.dueDate}</span>
+                {formatWaitingProjectDeadlineText(project.durationDays)}
               </span>
-              {deadlineEval.showCounter && deadlineEval.text && (
-                <span
-                  data-testid="project-deadline-counter"
-                  className={`font-sans text-[11px] ${
-                    deadlineEval.isRed
-                      ? 'text-rose-700 dark:text-rose-400 font-semibold'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  · {deadlineEval.text}
+            ) : (
+              <>
+                <span className="font-bold text-slate-900 dark:text-white font-mono">
+                  {project.durationDays || 30} dni
                 </span>
-              )}
-              <span className="text-slate-600 dark:text-slate-400">)</span>
-            </span>
+                <span className="font-mono text-[11px] inline-flex flex-wrap items-center gap-1">
+                  <span className="text-slate-600 dark:text-slate-400">({project.startDate} ·</span>
+                  <span
+                    className={
+                      deadlineEval.isRed
+                        ? 'text-rose-700 dark:text-rose-400 font-bold inline-flex items-center gap-0.5'
+                        : 'text-slate-700 dark:text-slate-300'
+                    }
+                  >
+                    {deadlineEval.isRed && (
+                      <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>{project.dueDate}</span>
+                  </span>
+                  {deadlineEval.showCounter && deadlineEval.text && (
+                    <span
+                      data-testid="project-deadline-counter"
+                      className={`font-sans text-[11px] ${
+                        deadlineEval.isRed
+                          ? 'text-rose-700 dark:text-rose-400 font-semibold'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      · {deadlineEval.text}
+                    </span>
+                  )}
+                  <span className="text-slate-600 dark:text-slate-400">)</span>
+                </span>
+              </>
+            )}
           </div>
           {project.budget && (
             <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300 font-semibold">

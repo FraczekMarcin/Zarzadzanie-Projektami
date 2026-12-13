@@ -8,7 +8,7 @@ import {
 } from '../../utils/projectMeta';
 import { getCompanyBadgeColors } from '../../utils/colorContrast';
 import { useIsDarkTheme } from '../../hooks/useIsDarkTheme';
-import { evaluateProjectDeadline } from '../../utils/deadlines';
+import { evaluateProjectDeadline, formatWaitingProjectDeadlineText } from '../../utils/deadlines';
 import {
   useDeadlineBlinkPreference,
   usePrefersReducedMotion,
@@ -74,6 +74,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
   const canSeeClient = canViewFinance(currentUser, project);
   const deadlineEval = evaluateProjectDeadline(project.dueDate, projectDeadline, {
     isClosed: statusMeta.isClosed,
+    isWaiting: project.status === 'waiting',
     isArchived: project.isArchived,
     todayIso,
     timezone: appTimezone,
@@ -211,7 +212,14 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
 
       {/* Termin */}
       <td className="px-2.5 py-2.5 whitespace-nowrap">
-        {project.dueDate ? (
+        {project.status === 'waiting' ? (
+          <span
+            data-testid="project-waiting-deadline"
+            className="text-xs font-medium text-purple-800 dark:text-purple-300"
+          >
+            {formatWaitingProjectDeadlineText(project.durationDays)}
+          </span>
+        ) : project.dueDate ? (
           <div className="flex flex-col gap-0.5">
             <span
               className={`font-mono tabular-nums inline-flex items-center gap-1 ${

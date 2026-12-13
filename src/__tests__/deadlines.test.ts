@@ -2,10 +2,13 @@ import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_DEADLINE_TIMEZONE,
   DEFAULT_PROJECT_DEADLINE_SETTINGS,
+  activateWaitingProject,
+  addCalendarDaysIso,
   diffCalendarDays,
   evaluateProjectDeadline,
   formatPolishDays,
   formatProjectDeadlineRelative,
+  formatWaitingProjectDeadlineText,
   getTodayIsoInTimezone,
   normalizeProjectDeadlineSettings,
   resolveDeadlineTimezone,
@@ -179,5 +182,89 @@ describe('P78: Obliczanie licznika dni i progów ostrzeżeń terminów projektó
       criticalDays: 7,
       blinkEnabled: false,
     });
+  });
+
+  it('P106: wycisza licznik i ostrzeżenia dla statusu Oczekujący (isWaiting) i formatuje opis terminu po rozpoczęciu', () => {
+    const waitingEval = evaluateProjectDeadline('2026-05-01', DEFAULT_PROJECT_DEADLINE_SETTINGS, {
+      todayIso: '2026-05-10',
+      isWaiting: true,
+    });
+    expect(waitingEval.showCounter).toBe(false);
+    expect(waitingEval.diffDays).toBeNull();
+    expect(waitingEval.text).toBeNull();
+    expect(waitingEval.tone).toBe('none');
+    expect(waitingEval.isRed).toBe(false);
+    expect(waitingEval.shouldBlink).toBe(false);
+    expect(waitingEval.showStaticCritical).toBe(false);
+    expect(waitingEval.isOverdue).toBe(false);
+
+    expect(formatWaitingProjectDeadlineText(30)).toBe('Termin po rozpoczęciu (30 dni)');
+    expect(formatWaitingProjectDeadlineText(1)).toBe('Termin po rozpoczęciu (1 dni)');
+    expect(formatWaitingProjectDeadlineText(undefined)).toBe('Termin po rozpoczęciu (30 dni)');
+  });
+
+  it('P106: addCalendarDaysIso poprawnie przechodzi granice miesięcy, lat przestępnych i końca roku', () => {
+    expect(addCalendarDaysIso('2024-02-28', 1)).toBe('2024-02-29');
+    expect(addCalendarDaysIso('2024-02-28', 2)).toBe('2024-03-01');
+    expect(addCalendarDaysIso('2025-02-28', 1)).toBe('2025-03-01');
+    expect(addCalendarDaysIso('2026-12-20', 29)).toBe('2027-01-18');
+  });
+
+  it('P106: activateWaitingProject aktywuje wyłącznie projekt waiting przy progress > 1 i przelicza daty wg durationDays', () => {
+    // 0% i dokładnie 1% nie aktywują
+    for (const p of [0, 1]) {
+      const proj = {
+        status: 'waiting',
+        progress: p,
+        durationDays: 30,
+        startDate: '2026-01-01',
+        dueDate: '2026-01-30',
+      };
+      const res = activateWaitingProject(proj, '2026-06-10', { nowIso: '2026-06-10T09:00:00.000Z' });
+      expect(res.activated).toBe(false);
+      expect(proj.status).toBe('waiting');
+      expect(proj.startDate).toBe('2026-01-01');
+    }
+
+    // Inny status (planning/active/on_hold/completed) nie aktywuje się automatycznie
+    for (const st of ['planning', 'active', 'on_hold', 'completed']) {
+      const proj = {
+        status: st,
+        progress: 50,
+        durationDays: 10,
+        startDate: '2026-01-01',
+        dueDate: '2026-01-10',
+      };
+      expect(activateWaitingProject(proj, '2026-06-10').activated).toBe(false);
+      expect(proj.status).toBe(st);
+    }
+
+    // 1.01% oraz 2% aktywują; durationDays = 30 -> startDate + 29 dni
+    const proj30 = {
+      status: 'waiting',
+      progress: 1.01,
+      durationDays: 30,
+      startDate: '2026-01-01',
+      dueDate: '2026-01-30',
+    };
+    const res30 = activateWaitingProject(proj30, '2026-06-10', { nowIso: '2026-06-10T09:00:00.000Z' });
+    expect(res30.activated).toBe(true);
+    expect(proj30.status).toBe('active');
+    expect(proj30.startDate).toBe('2026-06-10');
+    expect(proj30.dueDate).toBe('2026-07-09');
+    expect((proj30 as any).startedAt).toBe('2026-06-10T09:00:00.000Z');
+
+    // durationDays = 1 -> dueDate == startDate
+    const proj1 = {
+      status: 'waiting',
+      progress: 2,
+      durationDays: 1,
+      startDate: '2026-01-01',
+      dueDate: '2026-01-01',
+    };
+    const res1 = activateWaitingProject(proj1, '2026-12-31', { nowIso: '2026-12-31T10:00:00.000Z' });
+    expect(res1.activated).toBe(true);
+    expect(proj1.startDate).toBe('2026-12-31');
+    expect(proj1.dueDate).toBe('2026-12-31');
   });
 });

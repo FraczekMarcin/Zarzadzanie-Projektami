@@ -22,6 +22,7 @@ import {
   isValidProjectCodeFormat,
 } from '../../utils/projectCode.js';
 import { recomputeProjectProgress } from '../../utils/progress.js';
+import { activateWaitingProject, getTodayIsoInTimezone } from '../../utils/deadlines.js';
 import {
   SHORT_NAME_MAX,
   copyTemplateDeliverablesToProject,
@@ -661,6 +662,28 @@ export function registerProjectRoutes(
           weighting: settingsService.getEffectiveProgressWeighting(),
         });
 
+        const timezone = settingsService.getEffectiveReminderSettings().timezone;
+        const todayIsoForActivation = getTodayIsoInTimezone(timezone);
+        const postAutoAct = activateWaitingProject(newProject, todayIsoForActivation, {
+          nowIso: now,
+        });
+        if (postAutoAct.activated) {
+          if (!Array.isArray(appState.activityLogs)) {
+            appState.activityLogs = [];
+          }
+          const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+          appState.activityLogs.unshift({
+            id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+            projectId: newProject.id,
+            userId: caller.id,
+            action: `${actorName} uruchomił projekt [${newProject.key}] po przekroczeniu 1% postępu (Oczekujący → Aktywny, termin ${postAutoAct.startDate}–${postAutoAct.dueDate})`,
+            timestamp: now,
+          });
+          if (appState.activityLogs.length > 500) {
+            appState.activityLogs = appState.activityLogs.slice(0, 500);
+          }
+        }
+
         if (resolvedTemplate) {
           if (!Array.isArray(appState.activityLogs)) {
             appState.activityLogs = [];
@@ -1092,6 +1115,18 @@ export function registerProjectRoutes(
         }
       }
 
+      const prevStatus = project.status;
+      const hasExplicitStartDate =
+        Object.prototype.hasOwnProperty.call(patch, 'startDate') &&
+        patch.startDate !== undefined &&
+        patch.startDate !== null &&
+        String(patch.startDate).trim() !== '';
+      const hasExplicitDueDate =
+        Object.prototype.hasOwnProperty.call(patch, 'dueDate') &&
+        patch.dueDate !== undefined &&
+        patch.dueDate !== null &&
+        String(patch.dueDate).trim() !== '';
+
       delete allowedUpdates.progress;
 
       for (const [key, value] of Object.entries(allowedUpdates)) {
@@ -1213,6 +1248,53 @@ export function registerProjectRoutes(
       recomputeProjectProgress(appState, project.id, {
         weighting: settingsService.getEffectiveProgressWeighting(),
       });
+
+      const patchNowIso = new Date().toISOString();
+      const timezone = settingsService.getEffectiveReminderSettings().timezone;
+      const todayIsoForActivation = getTodayIsoInTimezone(timezone);
+      if (prevStatus === 'waiting' && project.status === 'active') {
+        const manualAct = activateWaitingProject(project, todayIsoForActivation, {
+          nowIso: patchNowIso,
+          forceManual: true,
+          preserveExplicitDates: hasExplicitStartDate || hasExplicitDueDate,
+        });
+        if (manualAct.activated) {
+          if (!Array.isArray(appState.activityLogs)) {
+            appState.activityLogs = [];
+          }
+          const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+          appState.activityLogs.unshift({
+            id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+            projectId: project.id,
+            userId: caller.id,
+            action: `${actorName} rozpoczął projekt [${project.key || project.id}] (Oczekujący → Aktywny, termin ${manualAct.startDate}–${manualAct.dueDate})`,
+            timestamp: patchNowIso,
+          });
+          if (appState.activityLogs.length > 500) {
+            appState.activityLogs = appState.activityLogs.slice(0, 500);
+          }
+        }
+      } else if (project.status === 'waiting') {
+        const autoAct = activateWaitingProject(project, todayIsoForActivation, {
+          nowIso: patchNowIso,
+        });
+        if (autoAct.activated) {
+          if (!Array.isArray(appState.activityLogs)) {
+            appState.activityLogs = [];
+          }
+          const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+          appState.activityLogs.unshift({
+            id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+            projectId: project.id,
+            userId: caller.id,
+            action: `${actorName} uruchomił projekt [${project.key || project.id}] po przekroczeniu 1% postępu (Oczekujący → Aktywny, termin ${autoAct.startDate}–${autoAct.dueDate})`,
+            timestamp: patchNowIso,
+          });
+          if (appState.activityLogs.length > 500) {
+            appState.activityLogs = appState.activityLogs.slice(0, 500);
+          }
+        }
+      }
 
       project.revision = (project.revision || 1) + 1;
       const newRev = stateStore.bumpStateRevision();

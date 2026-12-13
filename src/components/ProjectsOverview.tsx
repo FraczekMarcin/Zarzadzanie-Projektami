@@ -281,6 +281,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   // Tab filter: Active vs Archived projects
   const [activeTab, setActiveTab] = useState<'active' | 'archived'>('active');
   const [projectStatusFilter, setProjectStatusFilter] = useState<'all' | 'critical' | 'blocked' | 'in_progress' | 'completed'>('all');
+  const [exactStatusFilter, setExactStatusFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [subtypeFilter, setSubtypeFilter] = useState<string>('all');
@@ -1307,6 +1308,9 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
         });
       }
     }
+    if (exactStatusFilter !== 'all') {
+      list = list.filter((p) => p.status === exactStatusFilter);
+    }
     if (typeFilter === 'none') {
       list = list.filter((p) => !p.typeId);
     } else if (typeFilter !== 'all') {
@@ -1333,6 +1337,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     activeProjects,
     archivedProjects,
     projectStatusFilter,
+    exactStatusFilter,
     typeFilter,
     subtypeFilter,
     clientFilter,
@@ -1476,6 +1481,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
 
   const activeProjectsFiltersCount =
     (projectStatusFilter !== 'all' ? 1 : 0) +
+    (exactStatusFilter !== 'all' ? 1 : 0) +
     (searchQuery.trim() ? 1 : 0) +
     (typeFilter !== 'all' ? 1 : 0) +
     (subtypeFilter !== 'all' ? 1 : 0) +
@@ -1720,6 +1726,25 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5">
+                <label htmlFor="projects-status-filter" className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Stan:
+                </label>
+                <select
+                  id="projects-status-filter"
+                  value={exactStatusFilter}
+                  onChange={(e) => setExactStatusFilter(e.target.value)}
+                  className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
+                >
+                  <option value="all">Wszystkie stany</option>
+                  {orderedStatuses.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-1.5">
                 <label htmlFor="projects-type-filter" className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                   Rodzaj:
                 </label>
@@ -1832,14 +1857,14 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
           <div className="p-12 bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-800 rounded-xl text-center space-y-3">
             <Archive className="w-8 h-8 text-slate-500 dark:text-slate-400 mx-auto" aria-hidden="true" />
             <h3 className="font-bold text-slate-700 dark:text-slate-200 text-sm">
-              {searchQuery.trim() || typeFilter !== 'all' || clientFilter !== ''
+              {searchQuery.trim() || exactStatusFilter !== 'all' || typeFilter !== 'all' || clientFilter !== ''
                 ? 'Brak projektów spełniających kryteria filtrowania'
                 : activeTab === 'active'
                   ? 'Brak aktywnych projektów'
                   : 'Brak zarchiwizowanych projektów'}
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-              {searchQuery.trim() || typeFilter !== 'all' || clientFilter !== ''
+              {searchQuery.trim() || exactStatusFilter !== 'all' || typeFilter !== 'all' || clientFilter !== ''
                 ? 'Zmień wyszukiwaną frazę lub wyczyść aktywne filtry.'
                 : activeTab === 'active'
                   ? 'Zarejestruj nowy projekt za pomocą przycisku powyżej.'
@@ -2746,6 +2771,14 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                       <option value={status}>{status}</option>
                     )}
                   </select>
+                  {status === 'waiting' && (
+                    <p
+                      data-testid="waiting-status-helper"
+                      className="mt-1 text-[11px] text-purple-700 dark:text-purple-300 font-medium"
+                    >
+                      Czas projektu zacznie biec po przekroczeniu 1% postępu
+                    </p>
+                  )}
                 </div>
 
                 <div>

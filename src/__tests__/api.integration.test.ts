@@ -1257,10 +1257,11 @@ describe('Integracyjne testy API (server.ts)', () => {
       body: JSON.stringify({
         projectStatuses: [
           { id: 'planning', label: 'Planowanie', color: 'sky', order: 1, isDefault: false, isClosed: false, isSystem: true },
-          { id: 'active', label: 'Aktywny', color: 'emerald', order: 2, isDefault: true, isClosed: false, isSystem: true },
-          { id: 'on_hold', label: 'Wstrzymany', color: 'amber', order: 3, isDefault: false, isClosed: false, isSystem: true },
-          { id: 'completed', label: 'Zakończony', color: 'slate', order: 4, isDefault: false, isClosed: true, isSystem: true },
-          { id: 'cancelled', label: 'Anulowany', color: 'rose', order: 5, isDefault: false, isClosed: true },
+          { id: 'waiting', label: 'Oczekujący', color: 'purple', order: 2, isDefault: false, isClosed: false, isSystem: true },
+          { id: 'active', label: 'Aktywny', color: 'emerald', order: 3, isDefault: true, isClosed: false, isSystem: true },
+          { id: 'on_hold', label: 'Wstrzymany', color: 'amber', order: 4, isDefault: false, isClosed: false, isSystem: true },
+          { id: 'completed', label: 'Zakończony', color: 'slate', order: 5, isDefault: false, isClosed: true, isSystem: true },
+          { id: 'cancelled', label: 'Anulowany', color: 'rose', order: 6, isDefault: false, isClosed: true },
         ],
         projectPriorities: [
           { id: 'low', label: 'Niski', color: 'slate', order: 1, isDefault: false, isSystem: true },
@@ -1350,6 +1351,164 @@ describe('Integracyjne testy API (server.ts)', () => {
     expect(cleared.projectValue).toBeUndefined();
     expect(cleared.projectValueGross).toBeUndefined();
     expect(cleared.budget).toBeUndefined();
+  });
+
+  it('P106 Stan Oczekujący (waiting): auto-aktywacja przy postępie > 1%, ręczne przejście oraz kompatybilność wsteczna', async () => {
+    ctx = await startTestServer();
+    const { cookie: adminCookie } = await setupAdmin(ctx.baseUrl);
+    const { addCalendarDaysIso, getTodayIsoInTimezone } = await import('../utils/deadlines.js');
+    const { normalizeStateStructure } = await import('../utils/stateStore.js');
+
+    const expectedToday = getTodayIsoInTimezone('Europe/Warsaw');
+
+    // 1. Kompatybilność wsteczna: starszy stan bez stanu 'waiting' dostaje 'waiting' i zachowuje dotychczasowy domyślny
+    const legacyNormalized = normalizeStateStructure({
+      initialized: true,
+      revision: 1,
+      projects: [],
+      tasks: [],
+      users: [],
+      comments: [],
+      activityLogs: [],
+      variables: {
+        projectStatuses: [
+          { id: 'planning', label: 'Planowanie', color: 'sky', order: 1, isDefault: true, isClosed: false, isSystem: true },
+          { id: 'active', label: 'Aktywny', color: 'emerald', order: 2, isDefault: false, isClosed: false, isSystem: true },
+          { id: 'on_hold', label: 'Wstrzymany', color: 'amber', order: 3, isDefault: false, isClosed: false, isSystem: true },
+          { id: 'completed', label: 'Zakończony', color: 'slate', order: 4, isDefault: false, isClosed: true, isSystem: true },
+        ],
+      },
+    });
+    expect(legacyNormalized.variables?.projectStatuses?.some((s) => s.id === 'waiting')).toBe(true);
+    expect(legacyNormalized.variables?.projectStatuses?.find((s) => s.id === 'planning')?.isDefault).toBe(true);
+
+    // Próba usunięcia stanu systemowego 'waiting' przez PUT /api/admin/variables -> 400
+    const delWaitRes = await fetch(`${ctx.baseUrl}/api/admin/variables`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        projectStatuses: [
+          { id: 'planning', label: 'Planowanie', color: 'sky', order: 1, isDefault: true, isClosed: false, isSystem: true },
+          { id: 'active', label: 'Aktywny', color: 'emerald', order: 2, isDefault: false, isClosed: false, isSystem: true },
+          { id: 'on_hold', label: 'Wstrzymany', color: 'amber', order: 3, isDefault: false, isClosed: false, isSystem: true },
+          { id: 'completed', label: 'Zakończony', color: 'slate', order: 4, isDefault: false, isClosed: true, isSystem: true },
+        ],
+      }),
+    });
+    expect(delWaitRes.status).toBe(400);
+
+    // 2. Projekt w stanie 'waiting' z czasem trwania 15 dni i starymi datami bazowymi
+    const createProjRes = await fetch(`${ctx.baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        key: '2026-10_A',
+        name: 'Projekt Oczekujący Auto',
+        status: 'waiting',
+        startDate: '2026-01-01',
+        dueDate: '2026-01-15',
+        durationDays: 15,
+      }),
+    });
+    expect(createProjRes.status).toBe(201);
+    const waitProj = (await createProjRes.json()).project;
+    expect(waitProj.status).toBe('waiting');
+
+    // 3. Dodanie zadania o postępie 1% -> nadal 'waiting' (wymagane > 1%)
+    const taskRes = await fetch(`${ctx.baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        projectId: waitProj.id,
+        title: 'Zadanie startowe',
+        status: 'in_progress',
+        progress: 1,
+        startDate: '2026-01-02',
+        dueDate: '2026-01-05',
+      }),
+    });
+    expect(taskRes.status).toBe(201);
+    const taskJson = await taskRes.json();
+    const task = taskJson.task;
+
+    let stateRes = await fetch(`${ctx.baseUrl}/api/state`, { headers: { Cookie: adminCookie } });
+    let stateJson = await stateRes.json();
+    let projAfter1 = stateJson.state.projects.find((p: any) => p.id === waitProj.id);
+    expect(projAfter1.progress).toBe(1);
+    expect(projAfter1.status).toBe('waiting');
+    expect(projAfter1.startedAt).toBeUndefined();
+
+    // 4. Zwiększenie postępu zadania na 2% -> auto-aktywacja projektu do 'active', startDate=dzisiaj, dueDate=dzisiaj+14, daty zadania bez zmian
+    const patchTaskRes = await fetch(`${ctx.baseUrl}/api/tasks/${task.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ progress: 2 }),
+    });
+    expect(patchTaskRes.status).toBe(200);
+    const patchTaskJson = await patchTaskRes.json();
+    expect(patchTaskJson.activatedProjects).toHaveLength(1);
+    expect(patchTaskJson.activatedProjects[0].status).toBe('active');
+    expect(patchTaskJson.activatedProjects[0].startDate).toBe(expectedToday);
+    expect(patchTaskJson.activatedProjects[0].dueDate).toBe(addCalendarDaysIso(expectedToday, 14));
+    expect(typeof patchTaskJson.activatedProjects[0].startedAt).toBe('string');
+
+    stateRes = await fetch(`${ctx.baseUrl}/api/state`, { headers: { Cookie: adminCookie } });
+    stateJson = await stateRes.json();
+    const updatedTask = stateJson.state.tasks.find((t: any) => t.id === task.id);
+    expect(updatedTask.startDate).toBe('2026-01-02');
+    expect(updatedTask.dueDate).toBe('2026-01-05');
+    expect(
+      (stateJson.state.activityLogs || []).some(
+        (l: any) => l.projectId === waitProj.id && String(l.action).includes('Oczekujący → Aktywny')
+      )
+    ).toBe(true);
+
+    // 5. Po obniżeniu postępu do 0% przełączenie na 'waiting' zachowuje istniejące daty; ręczne 'waiting' -> 'active' bez dat przelicza od dzisiaj
+    await fetch(`${ctx.baseUrl}/api/tasks/${task.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ progress: 0 }),
+    });
+
+    const toWaitClean = await fetch(`${ctx.baseUrl}/api/projects/${waitProj.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ status: 'waiting', startDate: '2026-02-01', dueDate: '2026-02-15' }),
+    });
+    expect(toWaitClean.status).toBe(200);
+    const waitingSaved = (await toWaitClean.json()).project;
+    expect(waitingSaved.status).toBe('waiting');
+    expect(waitingSaved.startDate).toBe('2026-02-01');
+    expect(waitingSaved.dueDate).toBe('2026-02-15');
+
+    // Ręczne przejście waiting -> active bez podania dat
+    const manualActivate = await fetch(`${ctx.baseUrl}/api/projects/${waitProj.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(manualActivate.status).toBe(200);
+    const manualProj = (await manualActivate.json()).project;
+    expect(manualProj.status).toBe('active');
+    expect(manualProj.startDate).toBe(expectedToday);
+    expect(manualProj.dueDate).toBe(addCalendarDaysIso(expectedToday, 14));
+    expect(typeof manualProj.startedAt).toBe('string');
+
+    // Ręczne przejście waiting -> active z jawnymi datami zachowuje jawne daty
+    await fetch(`${ctx.baseUrl}/api/projects/${waitProj.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ status: 'waiting' }),
+    });
+    const manualExplicit = await fetch(`${ctx.baseUrl}/api/projects/${waitProj.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ status: 'active', startDate: '2027-03-01', dueDate: '2027-03-10' }),
+    });
+    expect(manualExplicit.status).toBe(200);
+    const explicitProj = (await manualExplicit.json()).project;
+    expect(explicitProj.startDate).toBe('2027-03-01');
+    expect(explicitProj.dueDate).toBe('2027-03-10');
   });
 });
 

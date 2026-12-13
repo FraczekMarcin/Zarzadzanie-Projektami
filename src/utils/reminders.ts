@@ -193,7 +193,15 @@ export function buildDigests(
 
   const projectMap = new Map<string, Project>();
   for (const p of projects || []) {
-    if (!p || !p.id || p.isArchived || isProjectStatusClosed(p.status, projectStatuses)) continue;
+    if (
+      !p ||
+      !p.id ||
+      p.isArchived ||
+      p.status === 'waiting' ||
+      isProjectStatusClosed(p.status, projectStatuses)
+    ) {
+      continue;
+    }
     projectMap.set(p.id, p);
   }
 

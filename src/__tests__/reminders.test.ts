@@ -243,6 +243,62 @@ describe('Przypomnienia e-mail o terminach — logika czysta (src/utils/reminder
     expect(digests[0].sections[2].tasks.map((t) => t.id)).toEqual(['t4']);
   });
 
+  it('P106: pomija zadania projektów w stanie Oczekujący (waiting)', () => {
+    const now = Date.parse('2026-11-16T08:00:00.000Z');
+    const waitingProject: Project = {
+      id: 'p-waiting',
+      key: 'WAIT1',
+      name: 'Projekt Oczekujący',
+      description: '',
+      priority: 'normal',
+      status: 'waiting',
+      startDate: '2026-11-01',
+      dueDate: '2026-11-16',
+      durationDays: 16,
+      progress: 0,
+      memberIds: ['u1'],
+      color: '#9333ea',
+    };
+    const user: User = {
+      id: 'u1',
+      name: 'Jan Nowak',
+      email: 'jan@pracownia.pl',
+      role: 'developer',
+      department: 'Architektura',
+      initials: 'JN',
+      isApproved: true,
+    };
+    const task: Task = {
+      id: 't-wait',
+      projectId: 'p-waiting',
+      code: 'WAIT1-01',
+      title: 'Zadanie w projekcie oczekującym',
+      description: '',
+      type: 'task',
+      status: 'to_do',
+      priority: 'high',
+      assigneeId: 'u1',
+      reporterId: 'u1',
+      startDate: '2026-11-10',
+      dueDate: '2026-11-16',
+      durationDays: 7,
+      progress: 0,
+      createdAt: '2026-11-10T00:00:00Z',
+      updatedAt: '2026-11-10T00:00:00Z',
+    };
+    const settings: ReminderSettings = {
+      enabled: true,
+      sendHour: 8,
+      timezone: 'Europe/Warsaw',
+      daysBefore: [1, 0],
+      notifyOverdue: true,
+      appBaseUrl: 'https://projekty.firma.pl',
+    };
+
+    const digests = buildDigests([task], [waitingProject], [user], now, settings);
+    expect(digests).toEqual([]);
+  });
+
   it('pomija zadania projektów w niestandardowym stanie końcowym (isClosed: true)', () => {
     const now = Date.parse('2026-11-16T08:00:00.000Z');
     const projects: Project[] = [

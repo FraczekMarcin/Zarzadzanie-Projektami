@@ -18,7 +18,7 @@ import {
 } from '../utils/projectMeta';
 import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
-import { evaluateProjectDeadline } from '../utils/deadlines';
+import { evaluateProjectDeadline, formatWaitingProjectDeadlineText } from '../utils/deadlines';
 import { useAppTimezone, useVariables } from '../hooks/useVariables';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
@@ -408,8 +408,10 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
           {/* 1. KEY METRICS CARDS */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             {(() => {
+              const isWaitingStatus = project.status === 'waiting';
               const deadlineEval = evaluateProjectDeadline(project.dueDate, projectDeadline, {
                 isClosed: statusMeta.isClosed,
+                isWaiting: isWaitingStatus,
                 isArchived: project.isArchived,
                 timezone: appTimezone,
               });
@@ -429,32 +431,56 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                     )}
                     <span>Termin realizacji</span>
                   </span>
-                  <div className="flex flex-wrap items-baseline gap-1.5">
-                    <span
-                      className={`font-mono font-bold text-sm ${
-                        deadlineEval.isRed
-                          ? 'text-rose-700 dark:text-rose-400'
-                          : 'text-slate-900 dark:text-white'
-                      }`}
-                    >
-                      {project.dueDate}
-                    </span>
-                    {deadlineEval.showCounter && deadlineEval.text && (
-                      <span
-                        data-testid="project-deadline-counter"
-                        className={`text-[11px] font-semibold ${
-                          deadlineEval.isRed
-                            ? 'text-rose-700 dark:text-rose-400'
-                            : 'text-slate-600 dark:text-slate-400'
-                        }`}
+                  {isWaitingStatus ? (
+                    <>
+                      <div
+                        data-testid="project-waiting-deadline"
+                        className="font-semibold text-sm text-purple-800 dark:text-purple-200"
                       >
-                        ({deadlineEval.text})
+                        {formatWaitingProjectDeadlineText(project.durationDays)}
+                      </div>
+                      <span className="text-[10px] text-slate-600 dark:text-slate-400 block">
+                        Czas zacznie biec po przekroczeniu 1% postępu
                       </span>
-                    )}
-                  </div>
-                  <span className="text-[10px] text-slate-600 dark:text-slate-400 block">
-                    Rozpoczęcie: {project.startDate} ({project.durationDays} dni)
-                  </span>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-baseline gap-1.5">
+                        <span
+                          className={`font-mono font-bold text-sm ${
+                            deadlineEval.isRed
+                              ? 'text-rose-700 dark:text-rose-400'
+                              : 'text-slate-900 dark:text-white'
+                          }`}
+                        >
+                          {project.dueDate}
+                        </span>
+                        {deadlineEval.showCounter && deadlineEval.text && (
+                          <span
+                            data-testid="project-deadline-counter"
+                            className={`text-[11px] font-semibold ${
+                              deadlineEval.isRed
+                                ? 'text-rose-700 dark:text-rose-400'
+                                : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            ({deadlineEval.text})
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[10px] text-slate-600 dark:text-slate-400 block">
+                        Rozpoczęcie: {project.startDate} ({project.durationDays} dni)
+                      </span>
+                    </>
+                  )}
+                  {project.startedAt && (
+                    <span
+                      data-testid="project-started-at"
+                      className="text-[10px] text-slate-600 dark:text-slate-400 block"
+                    >
+                      Rozpoczęty: {project.startedAt.slice(0, 10)}
+                    </span>
+                  )}
                 </div>
               );
             })()}

@@ -2,12 +2,14 @@ import express from 'express';
 import crypto from 'crypto';
 import {
   canWrite,
+  filterProjectForUser,
   hasForbiddenKeys,
   pickAllowedTaskFields,
   buildNewTaskRecord,
 } from '../../utils/access.js';
 import { can, canUserUseCompanyPermission, hasMatchingCompanyMembership, sanitizePermissionArray } from '../../utils/permissions.js';
 import { canReparent, reconcileParentCompletionOnReparent } from '../../utils/taskTree.js';
+import { activateWaitingProject, getTodayIsoInTimezone } from '../../utils/deadlines.js';
 import {
   hasDirectSubtasks,
   reconcileLeafTaskConsistency,
@@ -25,6 +27,37 @@ export function registerTaskRoutes(
 ): void {
   const { stateStore, sessionStore, settingsService } = deps;
   const { requireAuth } = sessionStore;
+
+  const maybeAutoActivateWaitingProject = (
+    appState: any,
+    projectId: string | undefined | null,
+    caller: any,
+    nowIso: string
+  ) => {
+    if (!projectId) return null;
+    const project = (appState.projects || []).find((p: any) => p && p.id === projectId);
+    if (!project) return null;
+    const timezone = settingsService.getEffectiveReminderSettings().timezone;
+    const todayIso = getTodayIsoInTimezone(timezone);
+    const res = activateWaitingProject(project, todayIso, { nowIso });
+    if (!res.activated) return null;
+    project.revision = (project.revision || 1) + 1;
+    if (!Array.isArray(appState.activityLogs)) {
+      appState.activityLogs = [];
+    }
+    const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+    appState.activityLogs.unshift({
+      id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+      projectId: project.id,
+      userId: caller?.id,
+      action: `${actorName} uruchomił projekt [${project.key || project.id}] po przekroczeniu 1% postępu (Oczekujący → Aktywny, termin ${res.startDate}–${res.dueDate})`,
+      timestamp: nowIso,
+    });
+    if (appState.activityLogs.length > 500) {
+      appState.activityLogs = appState.activityLogs.slice(0, 500);
+    }
+    return project;
+  };
 
   // POST /api/tasks
   app.post('/api/tasks', requireAuth, async (req, res) => {
@@ -100,10 +133,23 @@ export function registerTaskRoutes(
       recomputeProjectProgress(appState, targetProject.id, {
         weighting: settingsService.getEffectiveProgressWeighting(),
       });
+      const activatedProject = maybeAutoActivateWaitingProject(
+        appState,
+        targetProject.id,
+        caller,
+        newTask.createdAt || new Date().toISOString()
+      );
       const newRev = stateStore.bumpStateRevision();
       await stateStore.saveStateAtomicAsync();
 
-      res.status(201).json({ success: true, task: newTask, revision: newRev });
+      res.status(201).json({
+        success: true,
+        task: newTask,
+        revision: newRev,
+        ...(activatedProject
+          ? { activatedProjects: [filterProjectForUser(activatedProject, caller, permConfig)] }
+          : {}),
+      });
     } catch (err: any) {
       if (isDiskFullError(err)) {
         return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
@@ -303,17 +349,25 @@ export function registerTaskRoutes(
         }
       }
 
+      const activatedProjectsRaw: any[] = [];
       if (oldProjectId) {
         recomputeProjectProgress(appState, oldProjectId, { weighting: progressWeighting });
+        const actOld = maybeAutoActivateWaitingProject(appState, oldProjectId, caller, nowIso);
+        if (actOld) activatedProjectsRaw.push(actOld);
       }
       if (task.projectId && task.projectId !== oldProjectId) {
         recomputeProjectProgress(appState, task.projectId, { weighting: progressWeighting });
+        const actNew = maybeAutoActivateWaitingProject(appState, task.projectId, caller, nowIso);
+        if (actNew) activatedProjectsRaw.push(actNew);
       }
 
       const affectedTasks =
         affectedTaskIds.size > 0
           ? (appState.tasks || []).filter((t: any) => affectedTaskIds.has(t.id))
           : [];
+      const activatedProjects = activatedProjectsRaw.map((proj) =>
+        filterProjectForUser(proj, caller, permConfig)
+      );
 
       const newRev = stateStore.bumpStateRevision();
       await stateStore.saveStateAtomicAsync();
@@ -323,6 +377,7 @@ export function registerTaskRoutes(
         task,
         revision: newRev,
         ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
+        ...(activatedProjects.length > 0 ? { activatedProjects } : {}),
       });
     } catch (err: any) {
       if (isDiskFullError(err)) {
@@ -379,6 +434,12 @@ export function registerTaskRoutes(
         recomputeProjectProgress(appState, deletedProjectId, {
           weighting: settingsService.getEffectiveProgressWeighting(),
         });
+        maybeAutoActivateWaitingProject(
+          appState,
+          deletedProjectId,
+          caller,
+          new Date().toISOString()
+        );
       }
       const newRev = stateStore.bumpStateRevision();
       await stateStore.saveStateAtomicAsync();

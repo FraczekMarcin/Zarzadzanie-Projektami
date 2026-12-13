@@ -291,7 +291,7 @@ export interface TemplateDeliverableBlueprint {
   notes?: string;
 }
 
-export type ProjectStatusId = 'active' | 'planning' | 'on_hold' | 'completed' | string;
+export type ProjectStatusId = 'active' | 'planning' | 'waiting' | 'on_hold' | 'completed' | string;
 export type ProjectPriorityId = Priority | string;
 
 export type ClientKind = 'public' | 'private';
@@ -326,6 +326,7 @@ export interface Project {
   status: ProjectStatusId;
   startDate: string;
   dueDate: string;
+  startedAt?: string;
   durationDays: number; // Project duration in days
   progress: number;
   budget?: string;

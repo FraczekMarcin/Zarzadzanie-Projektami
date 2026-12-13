@@ -25,7 +25,7 @@ describe('P76: Słowniki stanów i priorytetów projektów (projectMeta)', () =>
     ]);
 
     const ids = normalized.map((s) => s.id);
-    expect(ids).toEqual(['active', 'planning', 'on_hold', 'completed', 'cancelled']);
+    expect(ids).toEqual(['active', 'waiting', 'planning', 'on_hold', 'cancelled', 'completed']);
 
     const defaults = normalized.filter((s) => s.isDefault);
     expect(defaults).toHaveLength(1);
@@ -123,6 +123,34 @@ describe('P76: Słowniki stanów i priorytetów projektów (projectMeta)', () =>
       expect(getPaletteDef(def.key).badgeClass).toContain('dark:text-');
     }
     expect(getPaletteDef('nieznany').key).toBe('slate');
+  });
+
+  it('P106: zawiera systemowy stan waiting (Oczekujący, purple, order 2) i zachowuje kompatybilność ze starszym app_state.json', () => {
+    const waitingDef = DEFAULT_PROJECT_STATUSES.find((s) => s.id === 'waiting');
+    expect(waitingDef).toEqual({
+      id: 'waiting',
+      label: 'Oczekujący',
+      color: 'purple',
+      order: 2,
+      isDefault: false,
+      isClosed: false,
+      isSystem: true,
+    });
+    expect(DEFAULT_PROJECT_STATUSES.find((s) => s.id === 'planning')?.isDefault).toBe(true);
+    expect(DEFAULT_PROJECT_STATUSES.filter((s) => s.isDefault)).toHaveLength(1);
+
+    // Starsza konfiguracja z 4 stanami (bez 'waiting', domyślny 'planning')
+    const legacy4 = normalizeProjectStatuses([
+      { id: 'planning', label: 'Planowanie', color: 'sky', order: 1, isDefault: true, isClosed: false, isSystem: true },
+      { id: 'active', label: 'Aktywny', color: 'emerald', order: 3, isDefault: false, isClosed: false, isSystem: true },
+      { id: 'on_hold', label: 'Wstrzymany', color: 'amber', order: 4, isDefault: false, isClosed: false, isSystem: true },
+      { id: 'completed', label: 'Zakończony', color: 'slate', order: 5, isDefault: false, isClosed: true, isSystem: true },
+    ]);
+    expect(legacy4.map((s) => s.id)).toEqual(['planning', 'waiting', 'active', 'on_hold', 'completed']);
+    expect(legacy4.find((s) => s.id === 'planning')?.isDefault).toBe(true);
+    expect(legacy4.find((s) => s.id === 'waiting')?.isDefault).toBe(false);
+    expect(legacy4.find((s) => s.id === 'waiting')?.isSystem).toBe(true);
+    expect(legacy4.find((s) => s.id === 'waiting')?.color).toBe('purple');
   });
 });
 

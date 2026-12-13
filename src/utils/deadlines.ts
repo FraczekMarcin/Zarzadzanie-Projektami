@@ -89,6 +89,102 @@ export function diffCalendarDays(targetDateIso: string, todayIso: string): numbe
 }
 
 /**
+ * Adds deltaDays calendar days to an ISO YYYY-MM-DD string using UTC calendar arithmetic.
+ */
+export function addCalendarDaysIso(isoDate: string, deltaDays: number): string {
+  const baseMs =
+    parseIsoToUtcMidnightMs(isoDate) ?? parseIsoToUtcMidnightMs(getTodayIsoInTimezone())!;
+  const safeDelta = Number.isFinite(deltaDays) ? Math.trunc(deltaDays) : 0;
+  return new Date(baseMs + safeDelta * 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * Formats placeholder deadline text for projects in 'waiting' status.
+ */
+export function formatWaitingProjectDeadlineText(durationDays?: number | null): string {
+  const days =
+    typeof durationDays === 'number' && Number.isFinite(durationDays) && durationDays >= 1
+      ? Math.round(durationDays)
+      : 30;
+  return `Termin po rozpoczęciu (${days} dni)`;
+}
+
+export interface WaitingProjectLike {
+  status?: string;
+  progress?: number;
+  durationDays?: number;
+  startDate?: string;
+  dueDate?: string;
+  startedAt?: string;
+}
+
+export interface ActivateWaitingProjectOptions {
+  nowIso?: string;
+  forceManual?: boolean;
+  preserveExplicitDates?: boolean;
+}
+
+export interface ActivateWaitingProjectResult {
+  activated: boolean;
+  previousStatus?: string;
+  startDate?: string;
+  dueDate?: string;
+  startedAt?: string;
+}
+
+/**
+ * Pure helper activating a project from 'waiting' to 'active' when progress > 1%
+ * (or on manual transition when forceManual is true), setting startDate to todayIso,
+ * dueDate according to durationDays (inclusive calendar range: startDate + max(1, durationDays) - 1),
+ * and startedAt timestamp. Does not modify task dates.
+ */
+export function activateWaitingProject(
+  project: WaitingProjectLike | null | undefined,
+  todayIso: string,
+  options: ActivateWaitingProjectOptions = {}
+): ActivateWaitingProjectResult {
+  if (!project || typeof project !== 'object') {
+    return { activated: false };
+  }
+
+  if (!options.forceManual) {
+    if (project.status !== 'waiting') {
+      return { activated: false };
+    }
+    const progressNum = Number(project.progress);
+    if (!Number.isFinite(progressNum) || progressNum <= 1) {
+      return { activated: false };
+    }
+  }
+
+  const previousStatus = project.status;
+  const resolvedTodayIso =
+    parseIsoToUtcMidnightMs(todayIso) !== null ? todayIso.trim() : getTodayIsoInTimezone();
+  const rawDuration = Number(project.durationDays);
+  const effectiveDuration =
+    Number.isFinite(rawDuration) && rawDuration >= 1 ? Math.round(rawDuration) : 30;
+  const startedAt =
+    typeof options.nowIso === 'string' && options.nowIso.trim()
+      ? options.nowIso.trim()
+      : new Date().toISOString();
+
+  project.status = 'active';
+  project.startedAt = startedAt;
+  if (!options.preserveExplicitDates) {
+    project.startDate = resolvedTodayIso;
+    project.dueDate = addCalendarDaysIso(resolvedTodayIso, effectiveDuration - 1);
+  }
+
+  return {
+    activated: true,
+    previousStatus,
+    startDate: project.startDate,
+    dueDate: project.dueDate,
+    startedAt: project.startedAt,
+  };
+}
+
+/**
  * Polish pluralization for day counts: "1 dzień", "2 dni", "5 dni", "22 dni".
  */
 export function formatPolishDays(days: number): string {
@@ -114,6 +210,7 @@ export type ProjectDeadlineTone = 'none' | 'normal' | 'warning' | 'critical';
 
 export interface EvaluateProjectDeadlineOptions {
   isClosed?: boolean;
+  isWaiting?: boolean;
   isArchived?: boolean;
   todayIso?: string;
   timezone?: string | null;
@@ -169,7 +266,7 @@ export function evaluateProjectDeadline(
   settings?: Partial<ProjectDeadlineSettings> | null,
   options: EvaluateProjectDeadlineOptions = {}
 ): ProjectDeadlineEvaluation {
-  if (!dueDate || options.isClosed) {
+  if (!dueDate || options.isClosed || options.isWaiting) {
     return {
       showCounter: false,
       diffDays: null,

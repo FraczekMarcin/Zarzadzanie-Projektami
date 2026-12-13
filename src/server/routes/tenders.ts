@@ -22,6 +22,7 @@ import {
   normalizeClientUniqueKey,
 } from '../../utils/clients.js';
 import { normalizeProgressWeighting, recomputeProjectProgress } from '../../utils/progress.js';
+import { activateWaitingProject, getTodayIsoInTimezone } from '../../utils/deadlines.js';
 import {
   instantiateTemplateForProject,
   resolveTemplateById,
@@ -717,6 +718,30 @@ export function registerTenderRoutes(
           recomputeProjectProgress(appState, buildResult.project.id, {
             weighting: normalizeProgressWeighting(appState.progressWeighting),
           });
+
+          const timezone = settingsService?.getEffectiveReminderSettings().timezone;
+          const todayIsoForActivation = getTodayIsoInTimezone(timezone);
+          const tenderAutoAct = activateWaitingProject(
+            buildResult.project,
+            todayIsoForActivation,
+            { nowIso }
+          );
+          if (tenderAutoAct.activated) {
+            if (!Array.isArray(appState.activityLogs)) {
+              appState.activityLogs = [];
+            }
+            const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+            appState.activityLogs.unshift({
+              id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+              projectId: buildResult.project.id,
+              userId: caller.id,
+              action: `${actorName} uruchomił projekt [${buildResult.project.key}] po przekroczeniu 1% postępu (Oczekujący → Aktywny, termin ${tenderAutoAct.startDate}–${tenderAutoAct.dueDate})`,
+              timestamp: nowIso,
+            });
+            if (appState.activityLogs.length > 500) {
+              appState.activityLogs = appState.activityLogs.slice(0, 500);
+            }
+          }
 
           if (resolvedTemplate) {
             if (!Array.isArray(appState.activityLogs)) {

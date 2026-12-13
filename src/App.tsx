@@ -64,7 +64,7 @@ import { can, canUserUseCompanyPermission } from './utils/permissions';
 import { getProjectDisplayName, isProjectStatusClosed } from './utils/projectMeta';
 import { getCompanyBadgeColors } from './utils/colorContrast';
 import { useIsDarkTheme } from './hooks/useIsDarkTheme';
-import { evaluateProjectDeadline } from './utils/deadlines';
+import { evaluateProjectDeadline, formatWaitingProjectDeadlineText } from './utils/deadlines';
 import { useAppTimezone, useVariables } from './hooks/useVariables';
 import {
   computeProgressMap,
@@ -839,6 +839,15 @@ export default function App() {
         delete patchPayload.memberIds;
       }
       if (patchPayload.isArchived === existing.isArchived) delete patchPayload.isArchived;
+      if (
+        existing.status === 'waiting' &&
+        updatedProject.status === 'active' &&
+        updatedProject.startDate === existing.startDate &&
+        updatedProject.dueDate === existing.dueDate
+      ) {
+        delete patchPayload.startDate;
+        delete patchPayload.dueDate;
+      }
     }
     const result = await patchProjectOnServer(
       updatedProject.id,
@@ -1617,8 +1626,19 @@ export default function App() {
               <span>Czas trwania: <strong className="text-slate-800 dark:text-slate-200 font-mono">{activeProject.durationDays || 30} dni</strong></span>
               <span aria-hidden="true">·</span>
               {(() => {
+                if (activeProject.status === 'waiting') {
+                  return (
+                    <span
+                      data-testid="project-waiting-deadline"
+                      className="font-medium text-purple-800 dark:text-purple-300"
+                    >
+                      {formatWaitingProjectDeadlineText(activeProject.durationDays)}
+                    </span>
+                  );
+                }
                 const headerDeadline = evaluateProjectDeadline(activeProject.dueDate, projectDeadline, {
                   isClosed: isProjectStatusClosed(activeProject.status, projectStatuses),
+                  isWaiting: false,
                   isArchived: activeProject.isArchived,
                   timezone: appTimezone,
                 });

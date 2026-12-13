@@ -26,7 +26,7 @@ import {
 import { useAppTimezone, useVariables } from '../hooks/useVariables';
 import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
-import { evaluateProjectDeadline } from '../utils/deadlines';
+import { evaluateProjectDeadline, formatWaitingProjectDeadlineText } from '../utils/deadlines';
 import { copyToClipboard } from '../utils/clipboard';
 import { canAccessProject } from '../utils/access';
 import { can } from '../utils/permissions';
@@ -935,8 +935,19 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                       Czas trwania:
                     </span>
                     {(() => {
+                      if (currentProject.status === 'waiting') {
+                        return (
+                          <span
+                            data-testid="project-waiting-deadline"
+                            className="font-medium text-purple-800 dark:text-purple-300"
+                          >
+                            {formatWaitingProjectDeadlineText(currentProject.durationDays)}
+                          </span>
+                        );
+                      }
                       const projDeadlineEval = evaluateProjectDeadline(currentProject.dueDate, projectDeadline, {
                         isClosed: isProjectStatusClosed(currentProject.status, projectStatuses),
+                        isWaiting: false,
                         isArchived: currentProject.isArchived,
                         timezone: appTimezone,
                       });

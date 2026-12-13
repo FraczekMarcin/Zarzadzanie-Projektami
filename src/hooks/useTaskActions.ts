@@ -167,6 +167,9 @@ export function useTaskActions({
             prev && prev.id === taskId ? { ...prev, ...data.task } : prev
           );
         }
+        if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
+          await fetchFreshState(false);
+        }
         return {
           ok: true,
           status: res.status,
@@ -263,6 +266,9 @@ export function useTaskActions({
                 )
               : [data.task, ...prev]
           );
+          if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
+            await fetchFreshState(false);
+          }
           return {
             ok: true,
             status: res.status,

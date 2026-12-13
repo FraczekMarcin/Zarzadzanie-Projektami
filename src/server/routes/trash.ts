@@ -1,8 +1,10 @@
 import express from 'express';
+import crypto from 'crypto';
 import {
   reconcileLeafTasksConsistency,
   recomputeProjectProgress,
 } from '../../utils/progress.js';
+import { activateWaitingProject, getTodayIsoInTimezone } from '../../utils/deadlines.js';
 import { can, canUserUseCompanyPermission } from '../../utils/permissions.js';
 import { getClientIp } from '../security.js';
 import { SessionStore } from '../sessions.js';
@@ -66,6 +68,32 @@ export function registerTrashRoutes(
         recomputeProjectProgress(appState, restoredProjectId, {
           weighting: settingsService.getEffectiveProgressWeighting(),
         });
+        const restoredProject = (appState.projects || []).find(
+          (p: any) => p && p.id === restoredProjectId
+        );
+        if (restoredProject) {
+          const nowIso = new Date().toISOString();
+          const timezone = settingsService.getEffectiveReminderSettings().timezone;
+          const todayIso = getTodayIsoInTimezone(timezone);
+          const autoAct = activateWaitingProject(restoredProject, todayIso, { nowIso });
+          if (autoAct.activated) {
+            restoredProject.revision = (restoredProject.revision || 1) + 1;
+            if (!Array.isArray(appState.activityLogs)) {
+              appState.activityLogs = [];
+            }
+            const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+            appState.activityLogs.unshift({
+              id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+              projectId: restoredProject.id,
+              userId: caller?.id,
+              action: `${actorName} uruchomił projekt [${restoredProject.key || restoredProject.id}] po przekroczeniu 1% postępu (Oczekujący → Aktywny, termin ${autoAct.startDate}–${autoAct.dueDate})`,
+              timestamp: nowIso,
+            });
+            if (appState.activityLogs.length > 500) {
+              appState.activityLogs = appState.activityLogs.slice(0, 500);
+            }
+          }
+        }
       }
 
       const newRev = stateStore.bumpStateRevision();
