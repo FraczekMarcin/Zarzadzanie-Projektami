@@ -428,7 +428,13 @@ test.describe.serial('P85: Kontrahenci — interfejs, zamówienia z kosztów, pr
     await page.getByRole('button', { name: 'Geo-System Sp. z o.o.' }).click();
     const geoDrawer = page.getByRole('dialog', { name: 'Geo-System Sp. z o.o.' });
     await expect(geoDrawer).toBeVisible();
-    await expect(geoDrawer.getByText('Geodezja powykonawcza')).toBeVisible();
+    await expect(
+      geoDrawer.getByTestId('contractor-orders-section').getByText('Geodezja powykonawcza')
+    ).toBeVisible();
+    const tenderOffersSection = geoDrawer.getByTestId('contractor-tender-offers-section');
+    await expect(tenderOffersSection).toBeVisible();
+    await expect(tenderOffersSection.getByText('Przetarg Podwykonawczy E2E')).toBeVisible();
+    await expect(tenderOffersSection.getByText('Wygrany', { exact: true })).toBeVisible();
     await geoDrawer.getByRole('button', { name: 'Zamknij panel kontrahenta' }).click();
 
     // Ustawienia > Kontrahenci: dodanie kategorii, import CSV z podglądem i scalanie duplikatów
@@ -615,5 +621,37 @@ test.describe.serial('P85: Kontrahenci — interfejs, zamówienia z kosztów, pr
     const verifyAfter = await (await page.request.get(`${baseUrl}/api/contractors/orders`)).json();
     const verifiedOrder = verifyAfter.orders.find((o: any) => o.title === 'Odwierty geologiczne');
     expect(verifiedOrder.deliveryDueDate).toBe(myDueDate);
+  });
+
+  test('5) RBAC: użytkownik z contractors.view bez tenders.view widzi tylko liczbę ofert przetargowych bez nazw i kwot', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    await loginThroughUi(page, baseUrl, ADMIN_EMAIL, ADMIN_PASS);
+
+    const permRes = await page.request.put(`${baseUrl}/api/admin/permissions`, {
+      data: {
+        currentPassword: ADMIN_PASS,
+        rolePermissions: {
+          viewer: ['contractors.view'],
+        },
+      },
+    });
+    expect(permRes.status()).toBe(200);
+
+    await page.getByRole('button', { name: 'Wyloguj się z systemu' }).click();
+    await loginThroughUi(page, baseUrl, VIEWER_EMAIL, VIEWER_PASS, '/?view=contractors');
+
+    await expect(page.getByRole('heading', { name: 'Kontrahenci i podwykonawcy' })).toBeVisible();
+    await page.getByRole('button', { name: 'Geo-System Sp. z o.o.' }).click();
+    const geoDrawer = page.getByRole('dialog', { name: 'Geo-System Sp. z o.o.' });
+    await expect(geoDrawer).toBeVisible();
+
+    const tenderOffersSection = geoDrawer.getByTestId('contractor-tender-offers-section');
+    await expect(tenderOffersSection).toBeVisible();
+    await expect(tenderOffersSection).toContainText('Oferty w przetargach (1)');
+    await expect(tenderOffersSection).toContainText('Powiązane oferty w przetargach: 1');
+    await expect(tenderOffersSection).not.toContainText('Przetarg Podwykonawczy E2E');
+    await expect(tenderOffersSection).not.toContainText('30 000');
   });
 });

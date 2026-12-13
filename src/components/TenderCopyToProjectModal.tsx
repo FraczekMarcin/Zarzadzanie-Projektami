@@ -14,7 +14,7 @@ import {
   TENDER_PRICE_BASIS_LABELS,
   TenderDetail,
 } from '../utils/tenderUi';
-import { AlertTriangle, Building2, FolderPlus, X } from 'lucide-react';
+import { AlertTriangle, Building2, CheckCircle2, FolderPlus, X } from 'lucide-react';
 
 interface TenderCopyToProjectModalProps {
   isOpen: boolean;
@@ -27,6 +27,7 @@ interface TenderCopyToProjectModalProps {
     tender: TenderDetail;
     tasks?: Task[];
     revision?: number;
+    warnings?: string[];
   }) => void;
 }
 
@@ -91,6 +92,10 @@ export const TenderCopyToProjectModal: React.FC<TenderCopyToProjectModalProps> =
     message: string;
     existingProjectKey?: string;
   } | null>(null);
+  const [createdResultWarnings, setCreatedResultWarnings] = useState<{
+    projectKey: string;
+    warnings: string[];
+  } | null>(null);
 
   useEffect(() => {
     if (!isOpen || !tender) return;
@@ -106,6 +111,7 @@ export const TenderCopyToProjectModal: React.FC<TenderCopyToProjectModalProps> =
     setTemplateId('none');
     copySubmit.clearError();
     setDuplicateConflict(null);
+    setCreatedResultWarnings(null);
   }, [isOpen, tender, activeCompanies, defaultVatRate, copySubmit.clearError]);
 
   const { backdropProps, flashClassName } = useDismissOnOutsideClick({
@@ -215,13 +221,27 @@ export const TenderCopyToProjectModal: React.FC<TenderCopyToProjectModalProps> =
           return { ok: false, error: 'Nie udało się utworzyć projektu z przetargu.' };
         }
 
+        const warnings = Array.isArray(data.warnings)
+          ? (data.warnings as unknown[]).filter(
+              (w): w is string => typeof w === 'string' && w.trim().length > 0
+            )
+          : [];
+
         onProjectCreated({
           project: data.project as Project,
           tender: (data.tender as TenderDetail) || tender,
           ...(Array.isArray(data.tasks) ? { tasks: data.tasks as Task[] } : {}),
           revision: typeof data.revision === 'number' ? data.revision : undefined,
+          ...(warnings.length > 0 ? { warnings } : {}),
         });
-        onClose();
+        if (warnings.length > 0) {
+          setCreatedResultWarnings({
+            projectKey: String((data.project as Project).key || ''),
+            warnings,
+          });
+        } else {
+          onClose();
+        }
         return { ok: true };
       },
       { fallbackError: 'Nie udało się utworzyć projektu z przetargu.' }
@@ -263,6 +283,52 @@ export const TenderCopyToProjectModal: React.FC<TenderCopyToProjectModalProps> =
           </button>
         </div>
 
+        {createdResultWarnings ? (
+          <div className="p-5 space-y-4">
+            <div
+              role="status"
+              className="rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100 p-3 flex items-start gap-2.5"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+              <div>
+                <p className="font-bold">
+                  Utworzono projekt{' '}
+                  <span className="font-mono">{createdResultWarnings.projectKey}</span>
+                </p>
+                <p className="mt-0.5 text-[11px]">
+                  Projekt został utworzony i powiązany z przetargiem. Poniżej wyświetlono uwagi wykryte podczas przenoszenia wycen:
+                </p>
+              </div>
+            </div>
+
+            <div
+              role="alert"
+              data-testid="copy-project-api-warnings"
+              className="rounded-lg border border-amber-400 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-950 dark:text-amber-100 p-3 space-y-1.5"
+            >
+              <div className="flex items-center gap-1.5 font-bold">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-400" aria-hidden="true" />
+                <span>Ostrzeżenia bilansu przeniesionych wycen</span>
+              </div>
+              <ul className="list-disc pl-5 space-y-1 text-[11px] leading-relaxed">
+                {createdResultWarnings.warnings.map((w, idx) => (
+                  <li key={idx}>{w}</li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end">
+              <button
+                ref={cancelRef}
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-semibold transition-colors"
+              >
+                Zamknij
+              </button>
+            </div>
+          </div>
+        ) : (
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 text-slate-900 dark:text-slate-100 p-3 space-y-1">
             <div className="font-bold text-slate-900 dark:text-white">{tender.name}</div>
@@ -282,6 +348,11 @@ export const TenderCopyToProjectModal: React.FC<TenderCopyToProjectModalProps> =
                 comps.length > 0
                   ? Math.round(comps.reduce((acc, c) => acc + (Number(c.amount) || 0), 0) * 100) / 100
                   : null;
+              const hasPriceMismatch =
+                compSum !== null &&
+                winningBidder &&
+                typeof winningBidder.price === 'number' &&
+                Math.abs(Math.round(compSum * 100) - Math.round(winningBidder.price * 100)) > 5;
               return (
                 <>
                   <div className="text-[11px] text-slate-700 dark:text-slate-200 font-mono tabular-nums">
@@ -292,7 +363,19 @@ export const TenderCopyToProjectModal: React.FC<TenderCopyToProjectModalProps> =
                   {comps.length > 0 && compSum !== null && (
                     <div className="text-[11px] text-sky-800 dark:text-sky-300">
                       Składowe oferty ({comps.length} poz., suma{' '}
-                      <span className="font-mono font-semibold">{formatMoney(compSum)} zł</span>) zostaną przeniesione do ekonomii projektu jako odbiory częściowe.
+                      <span className="font-mono font-semibold">{formatMoney(compSum)} zł</span>) zostaną przeniesione do ekonomii projektu jako wyceny przychodowe.
+                    </div>
+                  )}
+                  {hasPriceMismatch && winningBidder?.price !== null && winningBidder?.price !== undefined && (
+                    <div
+                      role="status"
+                      className="mt-1.5 rounded border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-950 dark:text-amber-200 px-2.5 py-1.5 text-[11px] flex items-start gap-1.5"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" aria-hidden="true" />
+                      <span>
+                        Suma składowych ({formatMoney(compSum!)} zł) różni się od ceny naszej oferty (
+                        {formatMoney(winningBidder.price)} zł).
+                      </span>
                     </div>
                   )}
                 </>
@@ -497,6 +580,7 @@ export const TenderCopyToProjectModal: React.FC<TenderCopyToProjectModalProps> =
             </button>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

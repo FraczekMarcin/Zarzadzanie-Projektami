@@ -33,6 +33,7 @@ import {
   Edit3,
   ExternalLink,
   FolderPlus,
+  Info,
   Link2,
   Trash2,
   Trophy,
@@ -578,25 +579,43 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
                       {ourBidder.components.map((comp) => {
                         const sharePct =
                           denom && denom > 0 ? roundMoney((comp.amount / denom) * 100) : null;
+                        const subName = comp.contractorId
+                          ? contractors.find((ct) => ct.id === comp.contractorId)?.name ||
+                            comp.contractorName ||
+                            comp.contractorId
+                          : comp.contractorName;
+                        const sourceQuote =
+                          comp.sourceScopeQuoteId && Array.isArray(tender.scopeQuotes)
+                            ? tender.scopeQuotes.find((sq) => sq.id === comp.sourceScopeQuoteId)
+                            : undefined;
                         return (
                           <tr key={comp.id} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200">
                             <td className="px-3 py-2 font-semibold text-slate-900 dark:text-white">
                               {comp.name}
                             </td>
                             <td className="px-3 py-2 whitespace-nowrap">
-                              <span
-                                className={`inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
-                                  comp.kind === 'subcontract'
-                                    ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-800'
-                                    : 'bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-200 border-sky-200 dark:border-sky-800'
-                                }`}
-                              >
-                                {comp.kind === 'subcontract' ? 'Podwykonawstwo' : 'Własne'}
-                              </span>
-                              {comp.kind === 'subcontract' && comp.contractorId && (
-                                <div className="mt-1 text-[10px] text-slate-600 dark:text-slate-300 font-medium">
-                                  {contractors.find((ct) => ct.id === comp.contractorId)?.name ||
-                                    comp.contractorId}
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span
+                                  className={`inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                                    comp.kind === 'subcontract'
+                                      ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-800'
+                                      : 'bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-200 border-sky-200 dark:border-sky-800'
+                                  }`}
+                                >
+                                  {comp.kind === 'subcontract' ? 'Podwykonawstwo' : 'Własne'}
+                                </span>
+                                {comp.kind === 'subcontract' && comp.sourceScopeQuoteId && (
+                                  <span
+                                    data-testid={`detail-component-source-badge-${comp.id}`}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800"
+                                  >
+                                    Z wyceny branżowej{sourceQuote ? ` (${sourceQuote.name})` : ''}
+                                  </span>
+                                )}
+                              </div>
+                              {comp.kind === 'subcontract' && subName && (
+                                <div className="mt-1 text-[10px] text-slate-700 dark:text-slate-300 font-medium">
+                                  {subName}
                                 </div>
                               )}
                             </td>
@@ -919,6 +938,122 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
                     </div>
                   </div>
                 </div>
+              </section>
+            );
+          })()}
+
+          {tender.wonByUs && (() => {
+            const winningBidder =
+              (tender.winnerBidderId
+                ? tender.bidders.find((b) => b.id === tender.winnerBidderId)
+                : null) || tender.bidders.find((b) => b.isOurs);
+            const selectedQuotes = Array.isArray(tender.scopeQuotes)
+              ? tender.scopeQuotes
+                  .map((q) => {
+                    const offer = q.selectedOfferId
+                      ? q.offers.find((o) => o.id === q.selectedOfferId)
+                      : undefined;
+                    return offer ? { quote: q, offer } : null;
+                  })
+                  .filter((item): item is NonNullable<typeof item> => item !== null)
+              : [];
+
+            const normalizeTxt = (val?: string) =>
+              String(val || '')
+                .trim()
+                .toLowerCase()
+                .replace(/\s+/g, ' ');
+
+            const consumedIndices = new Set<number>();
+            const matchedCompIds = new Set<string>();
+            const comps =
+              winningBidder?.isOurs && Array.isArray(winningBidder.components)
+                ? winningBidder.components
+                : [];
+
+            for (const c of comps) {
+              if (c.kind === 'subcontract' && c.sourceScopeQuoteId && c.sourceOfferId) {
+                const idx = selectedQuotes.findIndex(
+                  (entry, i) =>
+                    !consumedIndices.has(i) &&
+                    entry.quote.id === c.sourceScopeQuoteId &&
+                    entry.offer.id === c.sourceOfferId
+                );
+                if (idx !== -1) {
+                  consumedIndices.add(idx);
+                  matchedCompIds.add(c.id);
+                }
+              }
+            }
+
+            let extraSubcontractCostsCount = 0;
+            for (const c of comps) {
+              if (c.kind !== 'subcontract' || matchedCompIds.has(c.id)) continue;
+              if (!c.sourceScopeQuoteId) {
+                const cName = normalizeTxt(c.name);
+                const heuristicIdx = selectedQuotes.findIndex((entry, i) => {
+                  if (consumedIndices.has(i)) return false;
+                  const compat =
+                    !c.contractorId ||
+                    !entry.offer.contractorId ||
+                    c.contractorId === entry.offer.contractorId;
+                  if (!compat) return false;
+                  const qName = normalizeTxt(entry.quote.name);
+                  const sameName = Boolean(cName && cName === qName);
+                  const sameSubtype = Boolean(
+                    c.subtypeId && entry.quote.subtypeId && c.subtypeId === entry.quote.subtypeId
+                  );
+                  return sameName || sameSubtype;
+                });
+                if (heuristicIdx !== -1) {
+                  consumedIndices.add(heuristicIdx);
+                  matchedCompIds.add(c.id);
+                  continue;
+                }
+              }
+              extraSubcontractCostsCount += 1;
+            }
+
+            const costQuotationsCount = selectedQuotes.length;
+            const revenueQuotationsCount = comps.length;
+            const costItemsCount = selectedQuotes.length + extraSubcontractCostsCount;
+
+            return (
+              <section
+                aria-label="Zakres przeniesienia do projektu"
+                data-testid="tender-detail-project-transfer-info"
+                className="rounded-lg border border-sky-200 dark:border-sky-800/80 bg-sky-50/70 dark:bg-sky-950/30 text-slate-900 dark:text-slate-100 p-3.5 space-y-2"
+              >
+                <div className="flex items-center gap-2 font-bold text-sky-900 dark:text-sky-200 text-xs">
+                  <Info className="w-4 h-4 text-sky-700 dark:text-sky-400 shrink-0" aria-hidden="true" />
+                  <span>Zakres przeniesienia do projektu (Kopiuj jako projekt)</span>
+                </div>
+                {costQuotationsCount === 0 && revenueQuotationsCount === 0 && costItemsCount === 0 ? (
+                  <p className="text-[11px] text-slate-700 dark:text-slate-300">
+                    Do nowego projektu zostaną przeniesione podstawowe dane wygranego przetargu (nazwa, zamawiający, budżet ofertowy). Brak zdefiniowanych składowych oferty ani wybranych wycen branżowych.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                    <div className="rounded border border-sky-200/80 dark:border-sky-800/60 bg-white/80 dark:bg-slate-900/60 px-2.5 py-2">
+                      <div className="text-slate-600 dark:text-slate-400">Wyceny przychodowe</div>
+                      <div className="font-mono font-bold text-slate-900 dark:text-white text-sm">
+                        {revenueQuotationsCount} poz.
+                      </div>
+                    </div>
+                    <div className="rounded border border-sky-200/80 dark:border-sky-800/60 bg-white/80 dark:bg-slate-900/60 px-2.5 py-2">
+                      <div className="text-slate-600 dark:text-slate-400">Wyceny kosztowe (koszt)</div>
+                      <div className="font-mono font-bold text-slate-900 dark:text-white text-sm">
+                        {costQuotationsCount} poz.
+                      </div>
+                    </div>
+                    <div className="rounded border border-sky-200/80 dark:border-sky-800/60 bg-white/80 dark:bg-slate-900/60 px-2.5 py-2">
+                      <div className="text-slate-600 dark:text-slate-400">Koszty podwykonawców</div>
+                      <div className="font-mono font-bold text-slate-900 dark:text-white text-sm">
+                        {costItemsCount} poz.
+                      </div>
+                    </div>
+                  </div>
+                )}
               </section>
             );
           })()}

@@ -2094,6 +2094,14 @@ export default function App() {
                 setSettingsTab('contractors');
                 setIsSettingsModalOpen(true);
               }}
+              onOpenTender={
+                canViewTenders
+                  ? (tenderId) => {
+                      setPendingTenderDetailId(tenderId);
+                      setActiveView('tenders');
+                    }
+                  : undefined
+              }
               onNotify={(msg, type = 'info') =>
                 setNotificationToast({ message: msg, type })
               }

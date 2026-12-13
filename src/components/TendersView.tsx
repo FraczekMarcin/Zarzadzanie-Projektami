@@ -151,7 +151,10 @@ export const TendersView: React.FC<TendersViewProps> = ({
   const reducedMotion = usePrefersReducedMotion();
 
   const [upcoming30d, setUpcoming30d] = useState<TenderUpcomingItem[]>([]);
-  const [createdProjectBanner, setCreatedProjectBanner] = useState<Project | null>(null);
+  const [createdProjectBanner, setCreatedProjectBanner] = useState<{
+    project: Project;
+    warnings?: string[];
+  } | null>(null);
 
   const fetchSeqRef = useRef(0);
 
@@ -369,6 +372,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
     tender: TenderDetail;
     tasks?: Task[];
     revision?: number;
+    warnings?: string[];
   }) => {
     onProjectCreated({
       project: result.project,
@@ -376,7 +380,10 @@ export const TendersView: React.FC<TendersViewProps> = ({
       revision: result.revision,
     });
     syncLocalTenderRevision(result.tender);
-    setCreatedProjectBanner(result.project);
+    setCreatedProjectBanner({
+      project: result.project,
+      ...(result.warnings && result.warnings.length > 0 ? { warnings: result.warnings } : {}),
+    });
     onNotify?.(
       `Utworzono projekt [${result.project.key}]: ${getProjectDisplayName(result.project)}.`,
       'success',
@@ -513,33 +520,52 @@ export const TendersView: React.FC<TendersViewProps> = ({
             {createdProjectBanner && (
               <div
                 role="status"
-                className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3"
+                className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100 px-4 py-2.5 text-xs space-y-2"
               >
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-                  <span>
-                    Utworzono projekt{' '}
-                    <strong className="font-mono">{createdProjectBanner.key}</strong> —{' '}
-                    <ProjectNameLabel project={createdProjectBanner} />.
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                    <span>
+                      Utworzono projekt{' '}
+                      <strong className="font-mono">{createdProjectBanner.project.key}</strong> —{' '}
+                      <ProjectNameLabel project={createdProjectBanner.project} />.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenProject(createdProjectBanner.project.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Otwórz projekt {createdProjectBanner.project.key}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCreatedProjectBanner(null)}
+                      className="px-2 py-1 rounded text-emerald-900 dark:text-emerald-200 hover:bg-emerald-200/60 dark:hover:bg-emerald-900/50 font-medium"
+                    >
+                      Ukryj
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onOpenProject(createdProjectBanner.id)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold transition-colors"
+                {createdProjectBanner.warnings && createdProjectBanner.warnings.length > 0 && (
+                  <div
+                    role="alert"
+                    data-testid="tender-created-project-warnings"
+                    className="rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-950 dark:text-amber-100 px-3 py-2 space-y-1"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Otwórz projekt {createdProjectBanner.key}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCreatedProjectBanner(null)}
-                    className="px-2 py-1 rounded text-emerald-900 dark:text-emerald-200 hover:bg-emerald-200/60 dark:hover:bg-emerald-900/50 font-medium"
-                  >
-                    Ukryj
-                  </button>
-                </div>
+                    <div className="flex items-center gap-1.5 font-semibold text-[11px]">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
+                      <span>Uwagi przy przeniesieniu wycen do projektu:</span>
+                    </div>
+                    <ul className="list-disc pl-5 space-y-0.5 text-[11px]">
+                      {createdProjectBanner.warnings.map((w, idx) => (
+                        <li key={idx}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             )}
           </div>

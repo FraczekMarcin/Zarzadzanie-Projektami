@@ -6,6 +6,7 @@ import type {
   Contractor,
   ContractorOrderStatus,
   ContractorReminderConfig,
+  TenderStatus,
   User,
 } from '../types';
 import {
@@ -21,7 +22,13 @@ import {
   type ContractorOrderView,
   type ContractorOrdersFeedItem,
   type ContractorSentReminderItem,
+  type ContractorTenderOfferView,
 } from '../utils/contractors';
+import {
+  canAccessTenders,
+  formatTenderPln,
+  TENDER_STATUS_LABELS,
+} from '../utils/tenderUi';
 import {
   createKeyedWriteQueue,
   detectOrderConflict,
@@ -54,6 +61,7 @@ import {
   Clock,
   Download,
   Edit3,
+  Gavel,
   History,
   Mail,
   Phone,
@@ -63,6 +71,7 @@ import {
   Send,
   Settings as SettingsIcon,
   Trash2,
+  Trophy,
   User as UserIcon,
   X,
 } from 'lucide-react';
@@ -79,6 +88,8 @@ interface ContractorDetailPayload {
   contractor: Contractor;
   orders: ContractorOrderView[];
   sentReminders: ContractorSentReminderItem[];
+  tenderOffers?: ContractorTenderOfferView[];
+  tenderOffersCount?: number;
   summary: {
     ordersCount: number;
     openOrdersCount: number;
@@ -87,6 +98,7 @@ interface ContractorDetailPayload {
     totalNet: number | null;
     totalGross: number | null;
     hasFinancialAccess: boolean;
+    tenderOffersCount?: number;
   };
 }
 
@@ -217,6 +229,7 @@ export interface ContractorsViewProps {
   pendingContractorId?: string | null;
   onConsumePendingContractor?: () => void;
   onOpenSettingsTab?: () => void;
+  onOpenTender?: (tenderId: string) => void;
   onNotify?: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -249,6 +262,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
   pendingContractorId,
   onConsumePendingContractor,
   onOpenSettingsTab,
+  onOpenTender,
   onNotify,
 }) => {
   const uid = useId();
@@ -2615,10 +2629,17 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                         </span>
                       </>
                     )}
+                    <span className="text-slate-300 dark:text-slate-700">|</span>
+                    <span className="text-slate-700 dark:text-slate-300">
+                      Oferty w przetargach:{' '}
+                      <strong className="text-slate-900 dark:text-white">
+                        {detail.tenderOffersCount ?? detail.summary.tenderOffersCount ?? 0}
+                      </strong>
+                    </span>
                   </div>
 
                   {/* Orders Table */}
-                  <div className="space-y-2">
+                  <div className="space-y-2" data-testid="contractor-orders-section">
                     <h4 className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                       <Calendar className="w-4 h-4 text-sky-700 dark:text-sky-400" aria-hidden="true" />
                       <span>Zamówienia u kontrahenta ({detail.orders.length})</span>
@@ -2912,6 +2933,134 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                       </ScrollRegion>
                     </div>
                   </div>
+
+                  {/* Tender Offers Section */}
+                  {(() => {
+                    const canViewTenderOffers = canAccessTenders(currentUser);
+                    const tenderOffersCount =
+                      detail.tenderOffersCount ??
+                      detail.summary.tenderOffersCount ??
+                      (Array.isArray(detail.tenderOffers) ? detail.tenderOffers.length : 0);
+                    const tenderOffersList = Array.isArray(detail.tenderOffers)
+                      ? detail.tenderOffers
+                      : [];
+
+                    return (
+                      <div className="space-y-2" data-testid="contractor-tender-offers-section">
+                        <h4 className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <Gavel className="w-4 h-4 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+                          <span>Oferty w przetargach ({tenderOffersCount})</span>
+                        </h4>
+
+                        {!canViewTenderOffers ? (
+                          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-4 py-3 text-slate-700 dark:text-slate-300">
+                            Powiązane oferty w przetargach:{' '}
+                            <strong className="font-mono text-slate-900 dark:text-white">
+                              {tenderOffersCount}
+                            </strong>
+                            . Szczegóły postępowań wymagają uprawnienia podglądu przetargów.
+                          </div>
+                        ) : tenderOffersList.length === 0 ? (
+                          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-4 text-center text-slate-600 dark:text-slate-400">
+                            {tenderOffersCount > 0
+                              ? `Liczba powiązanych ofert: ${tenderOffersCount} (brak przetargów widocznych dla bieżącego konta).`
+                              : 'Brak ofert tego kontrahenta w przetargach.'}
+                          </div>
+                        ) : (
+                          <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900">
+                            <ScrollRegion
+                              label="Tabela ofert kontrahenta w przetargach"
+                              className="overflow-x-auto"
+                            >
+                              <table className="w-full text-left text-xs border-collapse">
+                                <thead className="bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300">
+                                  <tr>
+                                    <th className="py-2 px-3 font-semibold">Przetarg</th>
+                                    <th className="py-2 px-3 font-semibold">Wycena / składowa</th>
+                                    <th className="py-2 px-3 font-semibold text-right whitespace-nowrap">
+                                      Kwota
+                                    </th>
+                                    <th className="py-2 px-3 font-semibold">Status</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                  {tenderOffersList.map((offer, idx) => {
+                                    const rowKey = `${offer.tenderId}-${offer.scopeQuoteId || offer.componentId || idx}-${offer.offerId || idx}`;
+                                    const statusLabel =
+                                      TENDER_STATUS_LABELS[offer.status as TenderStatus] ||
+                                      offer.status;
+                                    const statusBadgeClass =
+                                      offer.status === 'resolved'
+                                        ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800'
+                                        : offer.status === 'cancelled'
+                                          ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-900 dark:text-rose-200 border-rose-200 dark:border-rose-800'
+                                          : 'bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border-amber-200 dark:border-amber-800';
+                                    return (
+                                      <tr
+                                        key={rowKey}
+                                        data-testid={`contractor-tender-offer-row-${idx}`}
+                                        className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                                      >
+                                        <td className="py-2 px-3 align-top">
+                                          {onOpenTender ? (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                closeContractorDrawer();
+                                                onOpenTender(offer.tenderId);
+                                              }}
+                                              className="font-semibold text-sky-700 dark:text-sky-400 hover:underline text-left"
+                                            >
+                                              {offer.tenderName}
+                                            </button>
+                                          ) : (
+                                            <span className="font-semibold text-slate-900 dark:text-white">
+                                              {offer.tenderName}
+                                            </span>
+                                          )}
+                                          {offer.resolutionDate && (
+                                            <div className="text-[10px] font-mono text-slate-600 dark:text-slate-400 mt-0.5">
+                                              Rozstrzygnięcie: {offer.resolutionDate}
+                                            </div>
+                                          )}
+                                        </td>
+                                        <td className="py-2 px-3 align-top text-slate-800 dark:text-slate-200">
+                                          {offer.scopeName || '—'}
+                                        </td>
+                                        <td className="py-2 px-3 align-top text-right font-mono tabular-nums whitespace-nowrap font-semibold text-slate-900 dark:text-white">
+                                          {formatTenderPln(offer.amount)}
+                                          {offer.basis && (
+                                            <span className="ml-1 text-[10px] font-normal text-slate-600 dark:text-slate-400">
+                                              {offer.basis === 'gross' ? 'brutto' : 'netto'}
+                                            </span>
+                                          )}
+                                        </td>
+                                        <td className="py-2 px-3 align-top whitespace-nowrap">
+                                          <div className="flex flex-wrap items-center gap-1">
+                                            <span
+                                              className={`inline-flex px-2 py-0.5 rounded border text-[11px] font-semibold ${statusBadgeClass}`}
+                                            >
+                                              {statusLabel}
+                                            </span>
+                                            {offer.wonByUs && (
+                                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-bold bg-sky-100 dark:bg-sky-950/70 text-sky-900 dark:text-sky-200 border-sky-300 dark:border-sky-700">
+                                                <Trophy className="w-3 h-3" aria-hidden="true" />
+                                                <span>Wygrany</span>
+                                              </span>
+                                            )}
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </ScrollRegion>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Sent Reminders History */}
                   <div className="space-y-2">

@@ -12,6 +12,7 @@ import {
   computeScopeQuotesBalance,
   MAX_OFFERS_PER_SCOPE_QUOTE,
   MAX_SCOPE_QUOTES,
+  resolveComponentFromScopeQuote,
   TENDER_MONEY_MAX,
   TENDER_STRING_LIMITS,
   type ComputedBidder,
@@ -44,6 +45,7 @@ export {
   computeScopeQuotesBalance,
   MAX_OFFERS_PER_SCOPE_QUOTE,
   MAX_SCOPE_QUOTES,
+  resolveComponentFromScopeQuote,
   TENDER_MONEY_MAX,
   TENDER_STRING_LIMITS,
 };
@@ -424,6 +426,7 @@ export interface DraftScopeOfferInput {
 export interface DraftScopeQuoteInput {
   id: string;
   name: string;
+  subtypeId?: string;
   proposedPriceText: string;
   notes?: string;
   offers: DraftScopeOfferInput[];
@@ -436,8 +439,11 @@ export interface DraftBidderInput {
   isDisqualified?: boolean;
   priceText: string;
   components?: Array<{
+    name?: string;
     kind: TenderPriceComponentKind;
     amountText: string;
+    sourceScopeQuoteId?: string;
+    sourceOfferId?: string;
   }>;
 }
 
@@ -509,9 +515,15 @@ export function computeDraftScopeQuotesBalance(input: {
       b.isOurs && Array.isArray(b.components)
         ? b.components.map((c, idx) => ({
             id: `draft-comp-${idx}`,
-            name: `Pozycja ${idx + 1}`,
+            name: c.name?.trim() || `Pozycja ${idx + 1}`,
             kind: c.kind,
             amount: (c.amountText.trim() ? parseMoney(c.amountText) : null) ?? 0,
+            ...(c.kind === 'subcontract' && c.sourceScopeQuoteId
+              ? { sourceScopeQuoteId: c.sourceScopeQuoteId }
+              : {}),
+            ...(c.kind === 'subcontract' && c.sourceOfferId
+              ? { sourceOfferId: c.sourceOfferId }
+              : {}),
           }))
         : undefined;
     return {
@@ -542,6 +554,7 @@ export function computeDraftScopeQuotesBalance(input: {
     return {
       id: q.id,
       name: q.name.trim() || 'Branża',
+      ...(q.subtypeId?.trim() ? { subtypeId: q.subtypeId.trim() } : {}),
       proposedPrice: parsedProposed ?? 0,
       ...(q.notes?.trim() ? { notes: q.notes.trim() } : {}),
       offers: mappedOffers,
