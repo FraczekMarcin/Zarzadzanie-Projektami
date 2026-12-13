@@ -26,7 +26,12 @@ function cloneTemplate(tpl: ProjectTemplate): ProjectTemplate {
       ...(t.blockerKeys ? { blockerKeys: [...t.blockerKeys] } : {}),
     })),
     ...(Array.isArray(tpl.deliverables)
-      ? { deliverables: tpl.deliverables.map((d) => ({ ...d })) }
+      ? {
+          deliverables: tpl.deliverables.map((d) => ({
+            ...d,
+            ...(Array.isArray(d.subitems) ? { subitems: d.subitems.map((s) => ({ ...s })) } : {}),
+          })),
+        }
       : {}),
   };
 }

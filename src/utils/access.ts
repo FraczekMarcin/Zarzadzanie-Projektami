@@ -11,6 +11,7 @@ import {
 } from './permissions.js';
 import { filterClientsForUser } from './clients.js';
 import { filterContractorsForUser } from './contractors.js';
+import { normalizeDeliverablesList } from './deliverables.js';
 
 /**
  * Lista pól projektu o charakterze finansowym oraz danych klienta / zamawiającego,
@@ -201,11 +202,14 @@ export function filterProjectForUser<T extends Record<string, any>>(
   context?: PermissionCheckContext
 ): T {
   if (!project) return project;
+  const baseProject = Array.isArray((project as any).deliverables)
+    ? { ...project, deliverables: normalizeDeliverablesList((project as any).deliverables) }
+    : { ...project };
   if (canViewFinance(user, project as any, context)) {
-    return { ...project };
+    return baseProject as T;
   }
 
-  const sanitized: Record<string, any> = { ...project };
+  const sanitized: Record<string, any> = { ...baseProject };
   for (const key of Object.keys(sanitized)) {
     if (
       key.toLowerCase().startsWith('client') ||

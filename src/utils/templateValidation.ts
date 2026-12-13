@@ -1123,13 +1123,37 @@ export function buildTemplateFromProject(
   } else if (body.includeDeliverables !== false && Array.isArray(project.deliverables) && project.deliverables.length > 0) {
     const mapped = project.deliverables
       .filter((d) => d && typeof d.name === 'string' && d.name.trim())
-      .map((d, idx) => ({
-        id: `tdel-${idx + 1}`,
-        name: d.name.trim(),
-        copies: typeof d.copies === 'number' && Number.isInteger(d.copies) ? d.copies : 1,
-        unit: typeof d.unit === 'string' && d.unit.trim() ? d.unit.trim() : 'egz.',
-        ...(typeof d.notes === 'string' && d.notes.trim() ? { notes: d.notes.trim() } : {}),
-      }));
+      .map((d, idx) => {
+        const itemId = `tdel-${idx + 1}`;
+        const rawSubitems = Array.isArray(d.subitems)
+          ? d.subitems.filter((s) => s && typeof s.name === 'string' && s.name.trim())
+          : [];
+        if (rawSubitems.length > 0) {
+          const subitems = rawSubitems.map((s, sIdx) => ({
+            id: `${itemId}-sub-${sIdx + 1}`,
+            name: s.name.trim(),
+            copies: typeof s.copies === 'number' && Number.isInteger(s.copies) && s.copies >= 1 ? s.copies : 1,
+            unit: typeof s.unit === 'string' && s.unit.trim() ? s.unit.trim() : 'egz.',
+            ...(typeof s.notes === 'string' && s.notes.trim() ? { notes: s.notes.trim() } : {}),
+          }));
+          const derivedCopies = subitems.reduce((sum, s) => sum + s.copies, 0);
+          return {
+            id: itemId,
+            name: d.name.trim(),
+            copies: derivedCopies,
+            unit: typeof d.unit === 'string' && d.unit.trim() ? d.unit.trim() : 'egz.',
+            ...(typeof d.notes === 'string' && d.notes.trim() ? { notes: d.notes.trim() } : {}),
+            subitems,
+          };
+        }
+        return {
+          id: itemId,
+          name: d.name.trim(),
+          copies: typeof d.copies === 'number' && Number.isInteger(d.copies) && d.copies >= 1 ? d.copies : 1,
+          unit: typeof d.unit === 'string' && d.unit.trim() ? d.unit.trim() : 'egz.',
+          ...(typeof d.notes === 'string' && d.notes.trim() ? { notes: d.notes.trim() } : {}),
+        };
+      });
     if (mapped.length > 0) {
       deliverables = mapped;
     }

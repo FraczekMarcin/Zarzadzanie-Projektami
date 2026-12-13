@@ -272,14 +272,36 @@ export interface ProjectTypeOption {
   subtypes: ProjectSubtypeOption[];
 }
 
+export interface ProjectDeliverableSubitem {
+  id: string;
+  name: string;
+  copies: number;
+  unit: string;
+  doneCopies?: number;
+  isDone: boolean;
+  doneAt?: string;
+  doneBy?: string;
+  notes?: string;
+}
+
 export interface ProjectDeliverable {
   id: string;
   name: string;
   copies: number;
   unit: string;
+  doneCopies?: number;
   isDone: boolean;
   doneAt?: string;
   doneBy?: string;
+  notes?: string;
+  subitems?: ProjectDeliverableSubitem[];
+}
+
+export interface TemplateDeliverableSubitemBlueprint {
+  id: string;
+  name: string;
+  copies: number;
+  unit: string;
   notes?: string;
 }
 
@@ -289,6 +311,7 @@ export interface TemplateDeliverableBlueprint {
   copies: number;
   unit: string;
   notes?: string;
+  subitems?: TemplateDeliverableSubitemBlueprint[];
 }
 
 export type ProjectStatusId = 'active' | 'planning' | 'waiting' | 'on_hold' | 'completed' | string;

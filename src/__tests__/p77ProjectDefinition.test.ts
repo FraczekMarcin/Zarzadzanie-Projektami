@@ -254,8 +254,10 @@ describe('P77: Jednostkowe — rodzaje projektów, migracja szablonów, nazwa sk
     expect(summary).toEqual({
       done: 3,
       total: 5,
-      percent: 60,
-      label: 'Wykonano 3 z 5',
+      copiesDone: 10,
+      copiesTotal: 13,
+      percent: 77,
+      label: '10/13 egz. (3/5 poz.)',
     });
 
     const copied = copyTemplateDeliverablesToProject([

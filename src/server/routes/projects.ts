@@ -25,16 +25,18 @@ import { recomputeProjectProgress } from '../../utils/progress.js';
 import { activateWaitingProject, getTodayIsoInTimezone } from '../../utils/deadlines.js';
 import {
   SHORT_NAME_MAX,
+  applyQuickDeliverableProgress,
   copyTemplateDeliverablesToProject,
   getDefaultProjectPriorityId,
   getDefaultProjectStatusId,
   getDeliverablesSummary,
+  normalizeDeliverablesList,
   normalizeProjectPriorities,
   normalizeProjectStatuses,
   normalizeProjectTypes,
   validateProjectDeliverables,
 } from '../../utils/projectMeta.js';
-import type { Client, Contractor, ProjectTemplate, Task } from '../../types/index.js';
+import type { Client, Contractor, ProjectDeliverable, ProjectTemplate, Task } from '../../types/index.js';
 import { applyClientCopyToProject } from '../../utils/clients.js';
 import { applyCostOrderTransitions } from '../../utils/contractors.js';
 import { getTodayIso } from '../../utils/today.js';
@@ -91,6 +93,51 @@ function deepEqualJson(a: unknown, b: unknown): boolean {
     return true;
   }
   return false;
+}
+
+function collectDeliverableProgressDetails(
+  prevList: readonly ProjectDeliverable[],
+  nextList: readonly ProjectDeliverable[]
+): string[] {
+  const details: string[] = [];
+  const prevById = new Map<string, ProjectDeliverable>();
+  const prevSubById = new Map<string, { parentName: string; doneCopies: number; copies: number }>();
+
+  for (const p of prevList) {
+    if (!p) continue;
+    prevById.set(p.id, p);
+    if (Array.isArray(p.subitems)) {
+      for (const s of p.subitems) {
+        if (!s) continue;
+        prevSubById.set(s.id, {
+          parentName: p.name,
+          doneCopies: s.doneCopies ?? (s.isDone ? s.copies : 0),
+          copies: s.copies,
+        });
+      }
+    }
+  }
+
+  for (const next of nextList) {
+    if (Array.isArray(next.subitems) && next.subitems.length > 0) {
+      for (const sub of next.subitems) {
+        const prevSub = prevSubById.get(sub.id);
+        const nextDone = sub.doneCopies ?? (sub.isDone ? sub.copies : 0);
+        if (!prevSub || prevSub.doneCopies !== nextDone || prevSub.copies !== sub.copies) {
+          details.push(`${next.name} / ${sub.name}: wykonano ${nextDone} z ${sub.copies}`);
+        }
+      }
+    } else {
+      const prev = prevById.get(next.id);
+      const prevDone = prev ? (prev.doneCopies ?? (prev.isDone ? prev.copies : 0)) : undefined;
+      const nextDone = next.doneCopies ?? (next.isDone ? next.copies : 0);
+      if (!prev || prevDone !== nextDone || prev.copies !== next.copies) {
+        details.push(`${next.name}: wykonano ${nextDone} z ${next.copies}`);
+      }
+    }
+  }
+
+  return details.slice(0, 10);
 }
 
 function extractItemAmounts(
@@ -975,7 +1022,17 @@ export function registerProjectRoutes(
         }
       }
 
-      let deliverablesChangedSummary: { prevDone: number; prevTotal: number; nextDone: number; nextTotal: number } | null = null;
+      let deliverablesChangedSummary: {
+        prevDone: number;
+        prevTotal: number;
+        nextDone: number;
+        nextTotal: number;
+        prevCopiesDone: number;
+        prevCopiesTotal: number;
+        nextCopiesDone: number;
+        nextCopiesTotal: number;
+        itemDetails: string[];
+      } | null = null;
       if (Object.prototype.hasOwnProperty.call(patch, 'deliverables')) {
         const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
         const delValidation = validateProjectDeliverables(patch.deliverables, {
@@ -989,15 +1046,22 @@ export function registerProjectRoutes(
             field: delValidation.field,
           });
         }
-        const prevDeliverables = Array.isArray(project.deliverables) ? project.deliverables : [];
-        if (!deepEqualJson(prevDeliverables, delValidation.deliverables)) {
-          const prevSum = getDeliverablesSummary(prevDeliverables);
+        const prevNormalized = normalizeDeliverablesList(
+          Array.isArray(project.deliverables) ? project.deliverables : []
+        );
+        if (!deepEqualJson(prevNormalized, delValidation.deliverables)) {
+          const prevSum = getDeliverablesSummary(prevNormalized);
           const nextSum = getDeliverablesSummary(delValidation.deliverables);
           deliverablesChangedSummary = {
             prevDone: prevSum.done,
             prevTotal: prevSum.total,
             nextDone: nextSum.done,
             nextTotal: nextSum.total,
+            prevCopiesDone: prevSum.copiesDone,
+            prevCopiesTotal: prevSum.copiesTotal,
+            nextCopiesDone: nextSum.copiesDone,
+            nextCopiesTotal: nextSum.copiesTotal,
+            itemDetails: collectDeliverableProgressDetails(prevNormalized, delValidation.deliverables),
           };
         }
         allowedUpdates.deliverables =
@@ -1232,13 +1296,17 @@ export function registerProjectRoutes(
           appState.activityLogs = [];
         }
         const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+        const itemSummary =
+          deliverablesChangedSummary.itemDetails.length > 0
+            ? `${deliverablesChangedSummary.itemDetails.join('; ')}. `
+            : '';
         appState.activityLogs.unshift({
           id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
           projectId: project.id,
           userId: caller.id,
-          action: `${actorName} zaktualizował elementy do odbioru w projekcie [${project.key}] (Wykonano ${deliverablesChangedSummary.nextDone} z ${deliverablesChangedSummary.nextTotal})`,
+          action: `${actorName} zaktualizował elementy do odbioru w projekcie [${project.key}] (Wykonano ${deliverablesChangedSummary.nextDone} z ${deliverablesChangedSummary.nextTotal}, egz. ${deliverablesChangedSummary.nextCopiesDone}/${deliverablesChangedSummary.nextCopiesTotal})`,
           timestamp: new Date().toISOString(),
-          details: `Poprzednio: ${deliverablesChangedSummary.prevDone} z ${deliverablesChangedSummary.prevTotal}.`,
+          details: `${itemSummary}Poprzednio: ${deliverablesChangedSummary.prevDone} z ${deliverablesChangedSummary.prevTotal} (${deliverablesChangedSummary.prevCopiesDone}/${deliverablesChangedSummary.prevCopiesTotal} egz.).`,
         });
         if (appState.activityLogs.length > 500) {
           appState.activityLogs = appState.activityLogs.slice(0, 500);
@@ -1322,6 +1390,138 @@ export function registerProjectRoutes(
         return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
       }
       logger.error('[Server API] Błąd aktualizacji projektu:', err);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // PATCH /api/projects/:id/deliverables/:deliverableId — szybka aktualizacja postępu wykonania elementu lub podkategorii
+  app.patch('/api/projects/:id/deliverables/:deliverableId', requireAuth, async (req, res) => {
+    try {
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+      const caller = (req as any).user;
+      if (!canWrite(caller, permConfig)) {
+        return res.status(403).json({ error: 'Brak uprawnień do modyfikacji elementów do odbioru.' });
+      }
+      if (hasForbiddenKeys(req.body)) {
+        return res.status(400).json({ error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).' });
+      }
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        return res.status(400).json({ error: 'Treść żądania musi być obiektem JSON.' });
+      }
+
+      const allowedKeys = new Set(['doneCopies', 'subitemId', 'expectedRevision']);
+      for (const key of Object.keys(req.body)) {
+        if (!allowedKeys.has(key)) {
+          return res.status(400).json({
+            error: `Nieznane pole "${key}" w żądaniu aktualizacji elementu do odbioru.`,
+            field: key,
+          });
+        }
+      }
+
+      const { id, deliverableId } = req.params;
+      const project = (appState.projects || []).find((p: any) => p.id === id);
+      if (!project) {
+        return res.status(404).json({ error: `Projekt o ID "${id}" nie został znaleziony.` });
+      }
+
+      if (!can(caller, 'projects.edit', project, permConfig)) {
+        return res.status(403).json({ error: 'Brak uprawnień do edycji tego projektu.' });
+      }
+
+      const body = req.body as Record<string, unknown>;
+      const rawIfMatch =
+        req.headers['if-match'] ||
+        (body.expectedRevision !== undefined ? String(body.expectedRevision) : null);
+      if (rawIfMatch) {
+        const cleanMatch = String(rawIfMatch).replace(/["W\/]/g, '').trim();
+        const currentRev = String(project.revision !== undefined ? project.revision : 1);
+        if (cleanMatch !== '*' && cleanMatch !== currentRev) {
+          return res.status(409).json({
+            error: 'Konflikt wersji projektu (został zmodyfikowany przez innego użytkownika).',
+            currentProject: filterProjectForUser(project, caller, permConfig),
+            revision: appState.revision,
+          });
+        }
+      }
+
+      if (
+        typeof body.doneCopies !== 'number' ||
+        !Number.isInteger(body.doneCopies) ||
+        body.doneCopies < 0
+      ) {
+        return res.status(400).json({
+          error: 'Pole doneCopies musi być nieujemną liczbą całkowitą.',
+          field: 'doneCopies',
+        });
+      }
+
+      let subitemId: string | undefined;
+      if (body.subitemId !== undefined && body.subitemId !== null) {
+        if (typeof body.subitemId !== 'string' || !body.subitemId.trim()) {
+          return res.status(400).json({
+            error: 'Pole subitemId musi być niepustym tekstem.',
+            field: 'subitemId',
+          });
+        }
+        subitemId = body.subitemId.trim();
+      }
+
+      const nowIso = new Date().toISOString();
+      const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+      const quickResult = applyQuickDeliverableProgress({
+        existingDeliverables: Array.isArray(project.deliverables) ? project.deliverables : [],
+        deliverableId,
+        ...(subitemId !== undefined ? { subitemId } : {}),
+        doneCopies: body.doneCopies,
+        actorName,
+        nowIso,
+      });
+
+      if (!quickResult.ok) {
+        return res.status(quickResult.status).json({
+          error: quickResult.error,
+          ...(quickResult.field ? { field: quickResult.field } : {}),
+        });
+      }
+
+      project.deliverables = quickResult.deliverables;
+
+      if (!Array.isArray(appState.activityLogs)) {
+        appState.activityLogs = [];
+      }
+      if (
+        quickResult.prevDoneCopies !== quickResult.nextDoneCopies ||
+        quickResult.prevCopies !== quickResult.nextCopies
+      ) {
+        appState.activityLogs.unshift({
+          id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+          projectId: project.id,
+          userId: caller.id,
+          action: `${actorName} zaktualizował element do odbioru "${quickResult.targetName}" w projekcie [${project.key}] (wykonano ${quickResult.nextDoneCopies} z ${quickResult.nextCopies})`,
+          timestamp: nowIso,
+          details: `Poprzednio: ${quickResult.prevDoneCopies} z ${quickResult.prevCopies}.`,
+        });
+        if (appState.activityLogs.length > 500) {
+          appState.activityLogs = appState.activityLogs.slice(0, 500);
+        }
+      }
+
+      project.revision = (project.revision || 1) + 1;
+      const newRev = stateStore.bumpStateRevision();
+      await stateStore.saveStateAtomicAsync();
+
+      res.json({
+        success: true,
+        project: filterProjectForUser(project, caller, permConfig),
+        revision: newRev,
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Server API] Błąd aktualizacji elementu do odbioru projektu:', err);
       res.status(500).json({ error: err.message });
     }
   });

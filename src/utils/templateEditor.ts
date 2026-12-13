@@ -59,7 +59,10 @@ export function cloneDraft(draft: TemplateEditorDraft): TemplateEditorDraft {
       ...(t.tags ? { tags: [...t.tags] } : {}),
       ...(t.blockerKeys ? { blockerKeys: [...t.blockerKeys] } : {}),
     })),
-    deliverables: (draft.deliverables || []).map((d) => ({ ...d })),
+    deliverables: (draft.deliverables || []).map((d) => ({
+      ...d,
+      ...(Array.isArray(d.subitems) ? { subitems: d.subitems.map((s) => ({ ...s })) } : {}),
+    })),
   };
 }
 
@@ -84,7 +87,10 @@ export function createDraftFromTemplate(template: ProjectTemplate): TemplateEdit
     ...(t.blockerKeys ? { blockerKeys: [...t.blockerKeys] } : {}),
   }));
   const deliverables = Array.isArray(template.deliverables)
-    ? template.deliverables.map((d) => ({ ...d }))
+    ? template.deliverables.map((d) => ({
+        ...d,
+        ...(Array.isArray(d.subitems) ? { subitems: d.subitems.map((s) => ({ ...s })) } : {}),
+      }))
     : [];
   const computedDur = computeTemplateDurationFromTasks(tasks);
   const templateDur =

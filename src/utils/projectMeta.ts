@@ -1,14 +1,29 @@
 import type {
   LegacyTemplateCategory,
-  ProjectDeliverable,
   ProjectMetaColorKey,
   ProjectPriorityOption,
   ProjectStatusOption,
   ProjectSubtypeOption,
   ProjectTypeOption,
-  TemplateDeliverableBlueprint,
 } from '../types/index.js';
-import { hasForbiddenKeys } from './access.js';
+
+export {
+  DELIVERABLE_LIMITS,
+  normalizeDeliverableSubitem,
+  normalizeDeliverable,
+  normalizeDeliverablesList,
+  getDeliverablesSummary,
+  flattenDeliverables,
+  validateProjectDeliverables,
+  validateTemplateDeliverables,
+  copyTemplateDeliverablesToProject,
+  applyQuickDeliverableProgress,
+} from './deliverables.js';
+export type {
+  DeliverablesSummary,
+  FlattenedDeliverableRow,
+  QuickDeliverableUpdateResult,
+} from './deliverables.js';
 
 export const PROJECT_META_LABEL_MAX = 40;
 export const PROJECT_META_ID_MAX = 50;
@@ -19,18 +34,6 @@ export const PROJECT_TYPE_ID_MAX = 50;
 export const PROJECT_TYPE_MAX_ITEMS = 30;
 export const PROJECT_SUBTYPE_MAX_ITEMS = 30;
 export const SHORT_NAME_MAX = 60;
-
-export const DELIVERABLE_LIMITS = {
-  maxItems: 100,
-  idMax: 100,
-  nameMax: 200,
-  copiesMin: 1,
-  copiesMax: 999,
-  defaultCopies: 1,
-  unitMax: 20,
-  defaultUnit: 'egz.',
-  notesMax: 500,
-} as const;
 
 export interface ProjectMetaColorDef {
   key: ProjectMetaColorKey;
@@ -829,369 +832,6 @@ export function matchesProjectSearch(
     return true;
   }
   return false;
-}
-
-export function getDeliverablesSummary(
-  deliverables?: readonly ProjectDeliverable[] | null
-): { done: number; total: number; percent: number; label: string } {
-  if (!Array.isArray(deliverables) || deliverables.length === 0) {
-    return { done: 0, total: 0, percent: 0, label: 'Wykonano 0 z 0' };
-  }
-  let done = 0;
-  for (const item of deliverables) {
-    if (item && item.isDone) done += 1;
-  }
-  const total = deliverables.length;
-  const percent = total > 0 ? Math.round((done / total) * 100) : 0;
-  return {
-    done,
-    total,
-    percent,
-    label: `Wykonano ${done} z ${total}`,
-  };
-}
-
-function generateDeliverableId(): string {
-  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function') {
-    return `del-${globalThis.crypto.randomUUID()}`;
-  }
-  return `del-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-export function validateProjectDeliverables(
-  raw: unknown,
-  options?: {
-    existingDeliverables?: readonly ProjectDeliverable[] | null;
-    actorName?: string;
-    nowIso?: string;
-  }
-):
-  | { ok: true; deliverables: ProjectDeliverable[] }
-  | { ok: false; error: string; field: 'deliverables' } {
-  if (raw === null || raw === undefined) {
-    return { ok: true, deliverables: [] };
-  }
-  if (!Array.isArray(raw)) {
-    return {
-      ok: false,
-      error: 'Pole deliverables (elementy do odbioru) musi być tablicą.',
-      field: 'deliverables',
-    };
-  }
-  if (raw.length > DELIVERABLE_LIMITS.maxItems) {
-    return {
-      ok: false,
-      error: `Projekt może zawierać maksymalnie ${DELIVERABLE_LIMITS.maxItems} elementów do odbioru.`,
-      field: 'deliverables',
-    };
-  }
-
-  const prevById = new Map<string, ProjectDeliverable>();
-  if (Array.isArray(options?.existingDeliverables)) {
-    for (const prev of options.existingDeliverables) {
-      if (prev && typeof prev.id === 'string' && prev.id) {
-        prevById.set(prev.id, prev);
-      }
-    }
-  }
-
-  const nowIso = options?.nowIso || new Date().toISOString();
-  const actorName = (options?.actorName || '').trim() || 'Użytkownik';
-  const seenIds = new Set<string>();
-  const normalized: ProjectDeliverable[] = [];
-
-  for (let i = 0; i < raw.length; i += 1) {
-    const item = raw[i];
-    if (!item || typeof item !== 'object' || Array.isArray(item) || hasForbiddenKeys(item)) {
-      return {
-        ok: false,
-        error: `Nieprawidłowy format elementu do odbioru na pozycji ${i + 1}.`,
-        field: 'deliverables',
-      };
-    }
-
-    const obj = item as Record<string, unknown>;
-    if (typeof obj.name !== 'string' || !obj.name.trim()) {
-      return {
-        ok: false,
-        error: `Nazwa elementu do odbioru na pozycji ${i + 1} nie może być pusta.`,
-        field: 'deliverables',
-      };
-    }
-    const name = obj.name.trim();
-    if (name.length > DELIVERABLE_LIMITS.nameMax) {
-      return {
-        ok: false,
-        error: `Nazwa elementu do odbioru nie może przekraczać ${DELIVERABLE_LIMITS.nameMax} znaków.`,
-        field: 'deliverables',
-      };
-    }
-
-    let copies: number = DELIVERABLE_LIMITS.defaultCopies;
-    if (obj.copies !== undefined && obj.copies !== null && obj.copies !== '') {
-      if (
-        typeof obj.copies !== 'number' ||
-        !Number.isInteger(obj.copies) ||
-        obj.copies < DELIVERABLE_LIMITS.copiesMin ||
-        obj.copies > DELIVERABLE_LIMITS.copiesMax
-      ) {
-        return {
-          ok: false,
-          error: `Liczba egzemplarzy musi być liczbą całkowitą z zakresu ${DELIVERABLE_LIMITS.copiesMin}–${DELIVERABLE_LIMITS.copiesMax}.`,
-          field: 'deliverables',
-        };
-      }
-      copies = obj.copies;
-    }
-
-    let unit: string = DELIVERABLE_LIMITS.defaultUnit;
-    if (obj.unit !== undefined && obj.unit !== null && obj.unit !== '') {
-      if (typeof obj.unit !== 'string') {
-        return {
-          ok: false,
-          error: 'Jednostka elementu do odbioru musi być tekstem.',
-          field: 'deliverables',
-        };
-      }
-      const trimmedUnit = obj.unit.trim();
-      if (trimmedUnit.length > DELIVERABLE_LIMITS.unitMax) {
-        return {
-          ok: false,
-          error: `Jednostka elementu do odbioru nie może przekraczać ${DELIVERABLE_LIMITS.unitMax} znaków.`,
-          field: 'deliverables',
-        };
-      }
-      if (trimmedUnit) {
-        unit = trimmedUnit;
-      }
-    }
-
-    let notes: string | undefined;
-    if (obj.notes !== undefined && obj.notes !== null && obj.notes !== '') {
-      if (typeof obj.notes !== 'string') {
-        return {
-          ok: false,
-          error: 'Notatka elementu do odbioru musi być tekstem.',
-          field: 'deliverables',
-        };
-      }
-      const trimmedNotes = obj.notes.trim();
-      if (trimmedNotes.length > DELIVERABLE_LIMITS.notesMax) {
-        return {
-          ok: false,
-          error: `Notatka elementu do odbioru nie może przekraczać ${DELIVERABLE_LIMITS.notesMax} znaków.`,
-          field: 'deliverables',
-        };
-      }
-      if (trimmedNotes) {
-        notes = trimmedNotes;
-      }
-    }
-
-    let id =
-      typeof obj.id === 'string' && obj.id.trim()
-        ? obj.id.trim().slice(0, DELIVERABLE_LIMITS.idMax)
-        : generateDeliverableId();
-    if (seenIds.has(id)) {
-      return {
-        ok: false,
-        error: `Zduplikowany identyfikator elementu do odbioru "${id}".`,
-        field: 'deliverables',
-      };
-    }
-    seenIds.add(id);
-
-    if (obj.isDone !== undefined && typeof obj.isDone !== 'boolean') {
-      return {
-        ok: false,
-        error: `Pole isDone elementu "${name}" musi być wartością logiczną.`,
-        field: 'deliverables',
-      };
-    }
-
-    const isDone = obj.isDone === true;
-    const prev = prevById.get(id);
-    let doneAt: string | undefined;
-    let doneBy: string | undefined;
-
-    if (isDone) {
-      if (prev && prev.isDone) {
-        doneAt = prev.doneAt || nowIso;
-        doneBy = prev.doneBy || actorName;
-      } else {
-        doneAt = nowIso;
-        doneBy = actorName;
-      }
-    }
-
-    normalized.push({
-      id,
-      name,
-      copies,
-      unit,
-      isDone,
-      ...(doneAt ? { doneAt } : {}),
-      ...(doneBy ? { doneBy } : {}),
-      ...(notes ? { notes } : {}),
-    });
-  }
-
-  return { ok: true, deliverables: normalized };
-}
-
-export function validateTemplateDeliverables(
-  raw: unknown
-):
-  | { ok: true; deliverables: TemplateDeliverableBlueprint[] }
-  | { ok: false; error: string; field: 'deliverables' } {
-  if (raw === null || raw === undefined) {
-    return { ok: true, deliverables: [] };
-  }
-  if (!Array.isArray(raw)) {
-    return {
-      ok: false,
-      error: 'Lista domyślnych elementów do odbioru szablonu musi być tablicą.',
-      field: 'deliverables',
-    };
-  }
-  if (raw.length > DELIVERABLE_LIMITS.maxItems) {
-    return {
-      ok: false,
-      error: `Szablon może zawierać maksymalnie ${DELIVERABLE_LIMITS.maxItems} elementów do odbioru.`,
-      field: 'deliverables',
-    };
-  }
-
-  const seenIds = new Set<string>();
-  const normalized: TemplateDeliverableBlueprint[] = [];
-
-  for (let i = 0; i < raw.length; i += 1) {
-    const item = raw[i];
-    if (!item || typeof item !== 'object' || Array.isArray(item) || hasForbiddenKeys(item)) {
-      return {
-        ok: false,
-        error: `Nieprawidłowy format elementu do odbioru nr ${i + 1} w szablonie.`,
-        field: 'deliverables',
-      };
-    }
-    const obj = item as Record<string, unknown>;
-    if (typeof obj.name !== 'string' || !obj.name.trim()) {
-      return {
-        ok: false,
-        error: `Nazwa elementu do odbioru nr ${i + 1} w szablonie jest wymagana.`,
-        field: 'deliverables',
-      };
-    }
-    const name = obj.name.trim();
-    if (name.length > DELIVERABLE_LIMITS.nameMax) {
-      return {
-        ok: false,
-        error: `Nazwa elementu do odbioru w szablonie nie może przekraczać ${DELIVERABLE_LIMITS.nameMax} znaków.`,
-        field: 'deliverables',
-      };
-    }
-
-    let copies: number = DELIVERABLE_LIMITS.defaultCopies;
-    if (obj.copies !== undefined && obj.copies !== null && obj.copies !== '') {
-      if (
-        typeof obj.copies !== 'number' ||
-        !Number.isInteger(obj.copies) ||
-        obj.copies < DELIVERABLE_LIMITS.copiesMin ||
-        obj.copies > DELIVERABLE_LIMITS.copiesMax
-      ) {
-        return {
-          ok: false,
-          error: `Liczba egzemplarzy w szablonie musi być liczbą całkowitą z zakresu ${DELIVERABLE_LIMITS.copiesMin}–${DELIVERABLE_LIMITS.copiesMax}.`,
-          field: 'deliverables',
-        };
-      }
-      copies = obj.copies;
-    }
-
-    let unit: string = DELIVERABLE_LIMITS.defaultUnit;
-    if (obj.unit !== undefined && obj.unit !== null && obj.unit !== '') {
-      if (typeof obj.unit !== 'string') {
-        return {
-          ok: false,
-          error: 'Jednostka elementu do odbioru w szablonie musi być tekstem.',
-          field: 'deliverables',
-        };
-      }
-      const trimmedUnit = obj.unit.trim();
-      if (trimmedUnit.length > DELIVERABLE_LIMITS.unitMax) {
-        return {
-          ok: false,
-          error: `Jednostka elementu do odbioru w szablonie nie może przekraczać ${DELIVERABLE_LIMITS.unitMax} znaków.`,
-          field: 'deliverables',
-        };
-      }
-      if (trimmedUnit) {
-        unit = trimmedUnit;
-      }
-    }
-
-    let notes: string | undefined;
-    if (obj.notes !== undefined && obj.notes !== null && obj.notes !== '') {
-      if (typeof obj.notes !== 'string') {
-        return {
-          ok: false,
-          error: 'Notatka elementu do odbioru w szablonie musi być tekstem.',
-          field: 'deliverables',
-        };
-      }
-      const trimmedNotes = obj.notes.trim();
-      if (trimmedNotes.length > DELIVERABLE_LIMITS.notesMax) {
-        return {
-          ok: false,
-          error: `Notatka elementu do odbioru w szablonie nie może przekraczać ${DELIVERABLE_LIMITS.notesMax} znaków.`,
-          field: 'deliverables',
-        };
-      }
-      if (trimmedNotes) {
-        notes = trimmedNotes;
-      }
-    }
-
-    const id =
-      typeof obj.id === 'string' && obj.id.trim()
-        ? obj.id.trim().slice(0, DELIVERABLE_LIMITS.idMax)
-        : `tdel-${i + 1}`;
-    if (seenIds.has(id)) {
-      return {
-        ok: false,
-        error: `Zduplikowany identyfikator elementu do odbioru w szablonie: "${id}".`,
-        field: 'deliverables',
-      };
-    }
-    seenIds.add(id);
-
-    normalized.push({
-      id,
-      name,
-      copies,
-      unit,
-      ...(notes ? { notes } : {}),
-    });
-  }
-
-  return { ok: true, deliverables: normalized };
-}
-
-export function copyTemplateDeliverablesToProject(
-  blueprints?: readonly TemplateDeliverableBlueprint[] | null
-): ProjectDeliverable[] {
-  if (!Array.isArray(blueprints) || blueprints.length === 0) return [];
-  return blueprints.slice(0, DELIVERABLE_LIMITS.maxItems).map((bp) => ({
-    id: generateDeliverableId(),
-    name: bp.name,
-    copies:
-      typeof bp.copies === 'number' && Number.isInteger(bp.copies)
-        ? Math.min(DELIVERABLE_LIMITS.copiesMax, Math.max(DELIVERABLE_LIMITS.copiesMin, bp.copies))
-        : DELIVERABLE_LIMITS.defaultCopies,
-    unit: (typeof bp.unit === 'string' && bp.unit.trim()) || DELIVERABLE_LIMITS.defaultUnit,
-    isDone: false,
-    ...(bp.notes ? { notes: bp.notes } : {}),
-  }));
 }
 
 export interface ProjectTypeUsageMatch {
