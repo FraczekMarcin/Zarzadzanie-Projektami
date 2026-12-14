@@ -204,7 +204,7 @@ test.describe.serial('P77: Rodzaje projektów, nazwa skrócona (podpowiedź na f
     await delSection.locator('#new-deliverable-unit').fill('szt.');
     await delSection.getByRole('button', { name: 'Dodaj', exact: true }).click();
 
-    await expect(delSection.getByText('Wykonano 0 z 2')).toBeVisible();
+    await expect(delSection.getByText('0/6 egz. (0/2 poz.)')).toBeVisible();
     await delSection.getByRole('button', { name: 'Przesuń element "Projekt techniczny" w górę' }).click();
 
     // Przypisz członka (developer Marek Konstruktor) do projektu, żeby w teście 3 mógł odznaczać odbiory
@@ -251,7 +251,7 @@ test.describe.serial('P77: Rodzaje projektów, nazwa skrócona (podpowiedź na f
     const titleBtn = page.getByRole('button', { name: SHORT_NAME_1, exact: true }).first();
     await expect(titleBtn).toBeVisible();
     await expect(page.getByText('Projekt Budowlany · Architektura').first()).toBeVisible();
-    await expect(page.getByText('Wykonano 0 z 2').first()).toBeVisible();
+    await expect(page.getByText('0/6 egz. (0/2 poz.)').first()).toBeVisible();
 
     // Podpowiedź pełnej nazwy po fokusie (klawiatura / aria-describedby + role="tooltip")
     await titleBtn.focus();
@@ -317,17 +317,17 @@ test.describe.serial('P77: Rodzaje projektów, nazwa skrócona (podpowiedź na f
     await expect(detailDialog.getByText(`Pełna nazwa: ${FULL_NAME_1}`)).toBeVisible();
     await expect(detailDialog.getByText('Rodzaj: Projekt Budowlany · Architektura')).toBeVisible();
 
-    const firstCb = detailDialog.getByRole('checkbox', { name: 'Wykonano: Projekt techniczny' });
+    const firstCb = detailDialog.getByRole('checkbox', { name: 'Wykonano wszystko: Projekt techniczny' });
     const patchPromise1 = page.waitForResponse(
       (res) => res.url().includes('/api/projects/') && res.request().method() === 'PATCH'
     );
     await firstCb.check();
     expect((await patchPromise1).status()).toBe(200);
-    await expect(detailDialog.getByText('Wykonano 1 z 2')).toBeVisible();
+    await expect(detailDialog.getByText('2/6 egz. (1/2 poz.)')).toBeVisible();
     await expect(detailDialog.getByText(/Wykonano:.*Administrator Pracowni/)).toBeVisible();
 
     await detailDialog.getByRole('button', { name: 'Zamknij szczegóły projektu' }).click();
-    await expect(page.getByText('Wykonano 1 z 2').first()).toBeVisible();
+    await expect(page.getByText('2/6 egz. (1/2 poz.)').first()).toBeVisible();
 
     // Członek projektu z rolą developer (bez prawa do finansów) może odznaczać elementy do odbioru
     const devContext = await browser.newContext();
@@ -340,19 +340,19 @@ test.describe.serial('P77: Rodzaje projektów, nazwa skrócona (podpowiedź na f
       await expect(devDetail).toBeVisible();
 
       const secondCb = devDetail.getByRole('checkbox', {
-        name: 'Wykonano: Projekt zagospodarowania',
+        name: 'Wykonano wszystko: Projekt zagospodarowania',
       });
       const patchPromise2 = devPage.waitForResponse(
         (res) => res.url().includes('/api/projects/') && res.request().method() === 'PATCH'
       );
       await secondCb.check();
       expect((await patchPromise2).status()).toBe(200);
-      await expect(devDetail.getByText('Wykonano 2 z 2')).toBeVisible();
+      await expect(devDetail.getByText('6/6 egz. (2/2 poz.)')).toBeVisible();
 
       // Odśwież stronę i sprawdź trwałość stanu po stronie serwera
       await devPage.reload();
       await devPage.getByRole('button', { name: 'Projekty', exact: true }).click();
-      await expect(devPage.getByText('Wykonano 2 z 2').first()).toBeVisible();
+      await expect(devPage.getByText('6/6 egz. (2/2 poz.)').first()).toBeVisible();
     } finally {
       await devContext.close();
     }
@@ -447,7 +447,7 @@ test.describe.serial('P77: Rodzaje projektów, nazwa skrócona (podpowiedź na f
 
     await expect(newProjDialog.locator('#project-type-select')).toHaveValue('projekt_budowlany');
     await expect(newProjDialog.locator('#project-deliverables-section')).toContainText(
-      'Wykonano 0 z 3'
+      '0/9 egz. (0/3 poz.)'
     );
 
     const createFromTplPromise = page.waitForResponse(

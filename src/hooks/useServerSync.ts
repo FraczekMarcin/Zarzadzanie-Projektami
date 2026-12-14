@@ -4,7 +4,7 @@ import type { NotificationToast } from './useAuthSession';
 import { attemptSilentDeviceLogin } from '../utils/deviceLoginClient';
 import { setAppTimezone, setServerVariables } from '../utils/variableSettings';
 import { normalizeProgressWeighting, ProgressWeighting } from '../utils/progress';
-import { normalizeSubmitError, parseApiErrorResponse } from './useFormSubmit';
+import { normalizeSubmitError, parseApiErrorResponse, type FormSubmitResult } from './useFormSubmit';
 
 export interface ProjectMutationResult {
   ok: boolean;
@@ -595,6 +595,93 @@ export function useServerSync({
     }
   };
 
+  const patchProjectDeliverableProgressOnServer = async (
+    projectId: string,
+    deliverableId: string,
+    payload: { doneCopies: number; subitemId?: string },
+    expectedRevision?: number
+  ): Promise<FormSubmitResult<Project>> => {
+    try {
+      const res = await fetch(
+        `/api/projects/${encodeURIComponent(projectId)}/deliverables/${encodeURIComponent(deliverableId)}`,
+        {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'If-Match': String(expectedRevision || 1),
+          },
+          body: JSON.stringify(payload),
+        }
+      );
+      if (res.status === 401) {
+        setIsAuthenticated(false);
+        return {
+          ok: false,
+          status: 401,
+          error: 'Sesja wygasła. Zaloguj się ponownie.',
+        };
+      }
+      if (res.status === 409) {
+        const conflict = await res.json().catch(() => ({}));
+        if (typeof conflict.revision === 'number') {
+          applyRevision(conflict.revision);
+        }
+        if (conflict.currentProject) {
+          setProjects((prev) =>
+            prev.map((p) => (p.id === projectId ? (conflict.currentProject as Project) : p))
+          );
+        }
+        await fetchFreshState(false);
+        return {
+          ok: false,
+          status: 409,
+          error:
+            conflict.error ||
+            'Projekt został zmodyfikowany przez innego użytkownika. Dane zostały odświeżone.',
+          ...(conflict.currentProject ? { data: conflict.currentProject as Project } : {}),
+        };
+      }
+      if (res.ok) {
+        const data = await res.json();
+        if (typeof data.revision === 'number') {
+          applyRevision(data.revision);
+        }
+        if (data.project) {
+          setProjects((prev) =>
+            prev.map((p) => (p.id === projectId ? (data.project as Project) : p))
+          );
+        }
+        return {
+          ok: true,
+          status: res.status,
+          ...(data.project ? { data: data.project as Project } : {}),
+        };
+      }
+      const parsed = await parseApiErrorResponse(
+        res,
+        'Nie udało się zapisać postępu elementu do odbioru na serwerze.'
+      );
+      return {
+        ok: false,
+        status: res.status,
+        error: parsed.error,
+        field: parsed.field,
+      };
+    } catch (err) {
+      const normalized = normalizeSubmitError(
+        err,
+        'Nie udało się zapisać postępu elementu do odbioru na serwerze.'
+      );
+      return {
+        ok: false,
+        status: 0,
+        error: normalized.error,
+        field: normalized.field,
+      };
+    }
+  };
+
   const deleteProjectOnServer = async (
     projectId: string
   ): Promise<{ ok: boolean; trashId?: string }> => {
@@ -655,6 +742,7 @@ export function useServerSync({
     createProjectOnServer,
     patchProjectOnServer,
     patchProjectFinanceOnServer,
+    patchProjectDeliverableProgressOnServer,
     deleteProjectOnServer,
     createActivityOnServer,
   };

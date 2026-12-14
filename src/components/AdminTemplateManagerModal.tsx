@@ -422,18 +422,32 @@ export const AdminTemplateManagerModal: React.FC<AdminTemplateManagerModalProps>
                     </h5>
                     <div className="border border-slate-200 dark:border-slate-700 rounded-lg divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                       {selectedDetail.deliverables.map((del) => (
-                        <div key={del.id} className="px-3 py-2 flex items-center justify-between gap-3">
-                          <div className="min-w-0">
-                            <span className="font-semibold text-slate-900 dark:text-white">{del.name}</span>
-                            {del.notes && (
-                              <span className="block text-[11px] text-slate-600 dark:text-slate-400">
-                                {del.notes}
-                              </span>
-                            )}
+                        <div key={del.id} className="px-3 py-2 space-y-1">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <span className="font-semibold text-slate-900 dark:text-white">{del.name}</span>
+                              {del.notes && (
+                                <span className="block text-[11px] text-slate-600 dark:text-slate-400">
+                                  {del.notes}
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300 shrink-0">
+                              {del.copies} {del.unit}
+                            </span>
                           </div>
-                          <span className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300 shrink-0">
-                            {del.copies} {del.unit}
-                          </span>
+                          {Array.isArray(del.subitems) && del.subitems.length > 0 && (
+                            <ul className="pl-4 border-l-2 border-slate-200 dark:border-slate-700 space-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                              {del.subitems.map((sub) => (
+                                <li key={sub.id} className="flex items-center justify-between gap-2">
+                                  <span className="truncate">{sub.name}</span>
+                                  <span className="font-mono shrink-0">
+                                    {sub.copies} {sub.unit}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
                         </div>
                       ))}
                     </div>

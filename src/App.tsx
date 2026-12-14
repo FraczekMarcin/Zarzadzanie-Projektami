@@ -515,6 +515,7 @@ export default function App() {
     createProjectOnServer,
     patchProjectOnServer,
     patchProjectFinanceOnServer,
+    patchProjectDeliverableProgressOnServer,
     deleteProjectOnServer,
     createActivityOnServer,
   } = useServerSync({
@@ -890,6 +891,24 @@ export default function App() {
       status: result.status,
       ...(result.project ? { data: result.project } : {}),
     };
+  };
+
+  const handleQuickProjectDeliverableProgress = async (
+    projectId: string,
+    deliverableId: string,
+    doneCopies: number,
+    subitemId?: string,
+    expectedRevision?: number
+  ): Promise<FormSubmitResult<Project>> => {
+    return await patchProjectDeliverableProgressOnServer(
+      projectId,
+      deliverableId,
+      {
+        doneCopies,
+        ...(subitemId !== undefined ? { subitemId } : {}),
+      },
+      expectedRevision || 1
+    );
   };
 
   const handleUpdateProjectFinance = async (
@@ -2034,6 +2053,7 @@ export default function App() {
               onAddProject={handleAddProject}
               onUpdateProject={handleUpdateProject}
               onUpdateProjectDeliverables={handleUpdateProjectDeliverables}
+              onQuickProjectDeliverableProgress={handleQuickProjectDeliverableProgress}
               onUpdateProjectFinance={handleUpdateProjectFinance}
               onApplyFreshProject={handleApplyFreshProject}
               onDeleteProject={handleDeleteProject}

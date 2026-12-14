@@ -504,6 +504,34 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
           'If-Match': `"${target.revision ?? 1}"`,
         },
         body: JSON.stringify({
+          deliverables: [
+            {
+              id: 'del-a11y-1',
+              name: 'Projekt budowlany A11y',
+              copies: 6,
+              unit: 'egz.',
+              doneCopies: 2,
+              isDone: false,
+              subitems: [
+                {
+                  id: 'dsub-a11y-1',
+                  name: 'Wydruk kolor',
+                  copies: 4,
+                  unit: 'egz.',
+                  doneCopies: 2,
+                  isDone: false,
+                },
+                {
+                  id: 'dsub-a11y-2',
+                  name: 'Wydruk czarno-biały',
+                  copies: 2,
+                  unit: 'egz.',
+                  doneCopies: 0,
+                  isDone: false,
+                },
+              ],
+            },
+          ],
           milestones: [
             ...(Array.isArray(target.milestones) ? target.milestones : []),
             {
@@ -674,6 +702,27 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
       await expect(page.getByRole('button', { name: 'Lista', exact: true })).toHaveAttribute('aria-pressed', 'true');
       await expect(page.getByRole('table')).toBeVisible();
       await scanView(page, scanResults, 'projects-list', 'Przegląd projektów (Lista)', theme);
+
+      const deliverablesTrigger = page.getByRole('button', {
+        name: /Elementy do odbioru: Projekt Referencyjny A11y/i,
+      });
+      await expect(deliverablesTrigger).toBeVisible();
+      await deliverablesTrigger.click();
+      const deliverablesDialog = page.getByRole('dialog', {
+        name: /Elementy do odbioru –/i,
+      });
+      await expect(deliverablesDialog).toBeVisible();
+      await expect(deliverablesDialog.getByText('Projekt budowlany A11y')).toBeVisible();
+      await scanView(
+        page,
+        scanResults,
+        'project-deliverables-modal',
+        'Projekty: Okno elementów do odbioru',
+        theme
+      );
+      await deliverablesDialog.getByRole('button', { name: 'Zamknij', exact: true }).click();
+      await expect(deliverablesDialog).toHaveCount(0);
+      await expect(deliverablesTrigger).toBeFocused();
 
       await page.getByRole('button', { name: /Kosztorys i wyceny projektu/i }).first().click();
       const financialsModal = page.getByRole('dialog', { name: 'Projekt Referencyjny A11y' });

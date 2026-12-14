@@ -33,6 +33,7 @@ export interface ProjectTileProps {
   onOpen: (projectId: string) => void;
   onViewDetails: (project: Project) => void;
   onOpenFinancials: (project: Project) => void;
+  onOpenDeliverables?: (project: Project) => void;
   onEdit: (project: Project) => void;
   onDownloadIcs: (project: Project) => void;
   onArchive: (project: Project) => void;
@@ -52,6 +53,7 @@ export const ProjectTile: React.FC<ProjectTileProps> = ({
   onOpen,
   onViewDetails,
   onOpenFinancials,
+  onOpenDeliverables,
   onEdit,
   onDownloadIcs,
   onArchive,
@@ -378,7 +380,15 @@ export const ProjectTile: React.FC<ProjectTileProps> = ({
 
         {/* Deliverables summary */}
         {deliverablesSummary.total > 0 && (
-          <div className="mt-2.5">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenDeliverables?.(project);
+            }}
+            aria-label={`Elementy do odbioru: ${nameTooltip.displayName}, ${deliverablesSummary.label}`}
+            className="w-full text-left mt-2.5 rounded-lg p-1.5 -mx-1.5 hover:bg-slate-100/80 dark:hover:bg-slate-800/70 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400"
+          >
             <div className="flex items-center justify-between text-xs mb-1">
               <span className="text-slate-600 dark:text-slate-400 font-medium inline-flex items-center gap-1">
                 <PackageCheck className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
@@ -388,7 +398,10 @@ export const ProjectTile: React.FC<ProjectTileProps> = ({
                 {deliverablesSummary.label}
               </span>
             </div>
-            <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
+            <div
+              aria-hidden="true"
+              className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden"
+            >
               <div
                 style={{ width: `${deliverablesSummary.percent}%` }}
                 className={`h-full ${
@@ -398,7 +411,7 @@ export const ProjectTile: React.FC<ProjectTileProps> = ({
                 }`}
               />
             </div>
-          </div>
+          </button>
         )}
 
         {/* Task counts stats */}

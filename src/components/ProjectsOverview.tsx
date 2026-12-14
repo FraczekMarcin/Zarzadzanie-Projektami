@@ -36,7 +36,6 @@ import { getTodayIso } from '../utils/today';
 import { getTodayIsoInTimezone } from '../utils/deadlines';
 import {
   copyTemplateDeliverablesToProject,
-  DELIVERABLE_LIMITS,
   getDefaultProjectPriorityId,
   getDefaultProjectStatusId,
   getDeliverablesSummary,
@@ -62,8 +61,12 @@ import { FormError } from './FormError';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { DiscardChangesModal } from './DiscardChangesModal';
+import { ScrollRegion } from './ScrollRegion';
+import { DeliverablesEditor } from './projects/DeliverablesEditor';
+import { ProjectDeliverablesModal } from './projects/ProjectDeliverablesModal';
 import { ProjectTile } from './projects/ProjectTile';
 import { ProjectRow } from './projects/ProjectRow';
+import { normalizeDeliverablesList } from '../utils/deliverables';
 import {
   loadProjectsViewPref,
   saveProjectsViewPref,
@@ -98,8 +101,6 @@ import {
   ArrowDown,
   Search,
   Download,
-  Plus,
-  PackageCheck,
 } from 'lucide-react';
 
 const getTodayIsoDate = (): string => {
@@ -143,13 +144,6 @@ function escapeCsvCell(value: unknown): string {
   return safe;
 }
 
-function createClientDeliverableId(): string {
-  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function') {
-    return `del-${globalThis.crypto.randomUUID()}`;
-  }
-  return `del-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
 interface ProjectsOverviewProps {
   projects: Project[];
   companies?: Company[];
@@ -178,6 +172,13 @@ interface ProjectsOverviewProps {
     deliverables: ProjectDeliverable[],
     expectedRevision?: number
   ) => Promise<FormSubmitResult<Project> | void> | void;
+  onQuickProjectDeliverableProgress?: (
+    projectId: string,
+    deliverableId: string,
+    doneCopies: number,
+    subitemId?: string,
+    expectedRevision?: number
+  ) => Promise<FormSubmitResult<Project> | void> | void;
   onUpdateProjectFinance?: (projectId: string, patch: Partial<Project>, expectedRevision?: number) => Promise<FinancePatchSaveResult>;
   onApplyFreshProject?: (freshProject: Project) => void;
   onDeleteProject?: (projectId: string) => void;
@@ -202,6 +203,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   onAddProject,
   onUpdateProject,
   onUpdateProjectDeliverables,
+  onQuickProjectDeliverableProgress,
   onUpdateProjectFinance,
   onApplyFreshProject,
   onDeleteProject,
@@ -292,8 +294,9 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   const [sortKey, setSortKey] = useState<ProjectListSortKey | null>(null);
   const [sortDir, setSortDir] = useState<ProjectListSortDirection>('asc');
 
-  // Read-only project details viewer
+  // Read-only project details viewer & quick deliverables modal
   const [viewingProject, setViewingProject] = useState<Project | null>(null);
+  const [deliverablesModalProject, setDeliverablesModalProject] = useState<Project | null>(null);
 
   useEffect(() => {
     if (!pendingDetailProjectId) return;
@@ -334,11 +337,6 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>(['usr-1', 'usr-2']);
   const [deliverables, setDeliverables] = useState<ProjectDeliverable[]>([]);
   const [deliverablesEditedManually, setDeliverablesEditedManually] = useState(false);
-  const [newDelName, setNewDelName] = useState('');
-  const [newDelCopies, setNewDelCopies] = useState<number>(DELIVERABLE_LIMITS.defaultCopies);
-  const [newDelUnit, setNewDelUnit] = useState<string>(DELIVERABLE_LIMITS.defaultUnit);
-  const [newDelNotes, setNewDelNotes] = useState('');
-  const [delDraftError, setDelDraftError] = useState<string | null>(null);
 
   // Client info fields
   const [clientId, setClientId] = useState('');
@@ -674,11 +672,6 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     setProjectVatRate(initVat);
     setDeliverables(initDeliverables);
     setDeliverablesEditedManually(false);
-    setNewDelName('');
-    setNewDelCopies(DELIVERABLE_LIMITS.defaultCopies);
-    setNewDelUnit(DELIVERABLE_LIMITS.defaultUnit);
-    setNewDelNotes('');
-    setDelDraftError(null);
     setClientId('');
     setClientName('');
     setClientContactPerson('');
@@ -849,9 +842,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     const initShortName = project.shortName || '';
     const initTypeId = project.typeId || '';
     const initSubtypeId = project.subtypeId || '';
-    const initDeliverables = Array.isArray(project.deliverables)
-      ? project.deliverables.map((d) => ({ ...d }))
-      : [];
+    const initDeliverables = normalizeDeliverablesList(project.deliverables);
     const initClientId = project.clientId || '';
     const initClientName = project.clientName || '';
     const initClientContact = project.clientContactPerson || '';
@@ -880,11 +871,6 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     setSelectedMemberIds(initMembers);
     setDeliverables(initDeliverables);
     setDeliverablesEditedManually(false);
-    setNewDelName('');
-    setNewDelCopies(DELIVERABLE_LIMITS.defaultCopies);
-    setNewDelUnit(DELIVERABLE_LIMITS.defaultUnit);
-    setNewDelNotes('');
-    setDelDraftError(null);
     setClientId(initClientId);
     setClientName(initClientName);
     setClientContactPerson(initClientContact);
@@ -938,72 +924,6 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     parsedProjectValue !== null &&
     Number.isFinite(parsedProjectValue) &&
     parsedProjectValue >= 0;
-
-  const handleAddFormDeliverable = () => {
-    const trimmedName = newDelName.trim();
-    if (!trimmedName) {
-      setDelDraftError('Podaj nazwę elementu do odbioru.');
-      return;
-    }
-    if (trimmedName.length > DELIVERABLE_LIMITS.nameMax) {
-      setDelDraftError(`Nazwa elementu nie może przekraczać ${DELIVERABLE_LIMITS.nameMax} znaków.`);
-      return;
-    }
-    if (deliverables.length >= DELIVERABLE_LIMITS.maxItems) {
-      setDelDraftError(`Maksymalnie ${DELIVERABLE_LIMITS.maxItems} elementów do odbioru.`);
-      return;
-    }
-    const copiesInt = Number(newDelCopies);
-    if (
-      !Number.isInteger(copiesInt) ||
-      copiesInt < DELIVERABLE_LIMITS.copiesMin ||
-      copiesInt > DELIVERABLE_LIMITS.copiesMax
-    ) {
-      setDelDraftError(
-        `Liczba egzemplarzy musi być liczbą całkowitą z zakresu ${DELIVERABLE_LIMITS.copiesMin}–${DELIVERABLE_LIMITS.copiesMax}.`
-      );
-      return;
-    }
-    const unitTrimmed = newDelUnit.trim() || DELIVERABLE_LIMITS.defaultUnit;
-    if (unitTrimmed.length > DELIVERABLE_LIMITS.unitMax) {
-      setDelDraftError(`Jednostka nie może przekraczać ${DELIVERABLE_LIMITS.unitMax} znaków.`);
-      return;
-    }
-    const notesTrimmed = newDelNotes.trim();
-    if (notesTrimmed.length > DELIVERABLE_LIMITS.notesMax) {
-      setDelDraftError(`Notatka nie może przekraczać ${DELIVERABLE_LIMITS.notesMax} znaków.`);
-      return;
-    }
-    setDelDraftError(null);
-    setDeliverablesEditedManually(true);
-    setDeliverables((prev) => [
-      ...prev,
-      {
-        id: createClientDeliverableId(),
-        name: trimmedName,
-        copies: copiesInt,
-        unit: unitTrimmed,
-        isDone: false,
-        ...(notesTrimmed ? { notes: notesTrimmed } : {}),
-      },
-    ]);
-    setNewDelName('');
-    setNewDelCopies(DELIVERABLE_LIMITS.defaultCopies);
-    setNewDelUnit(DELIVERABLE_LIMITS.defaultUnit);
-    setNewDelNotes('');
-  };
-
-  const handleMoveFormDeliverable = (index: number, delta: -1 | 1) => {
-    const target = index + delta;
-    if (target < 0 || target >= deliverables.length) return;
-    setDeliverablesEditedManually(true);
-    setDeliverables((prev) => {
-      const next = [...prev];
-      const [moved] = next.splice(index, 1);
-      next.splice(target, 0, moved);
-      return next;
-    });
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1491,7 +1411,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   return (
     <>
       <ViewShell
-        label={viewMode === 'list' ? 'Tabela projektów' : 'Lista kafelków projektów'}
+        label={viewMode === 'list' ? 'Lista projektów' : 'Lista kafelków projektów'}
         activeFiltersCount={activeProjectsFiltersCount}
         header={
           <div className="space-y-2.5">
@@ -1890,6 +1810,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                   onOpen={onSelectProject}
                   onViewDetails={setViewingProject}
                   onOpenFinancials={setFinancialsProject}
+                  onOpenDeliverables={setDeliverablesModalProject}
                   onEdit={openEditModal}
                   onDownloadIcs={handleDownloadProjectIcs}
                   onArchive={handleRequestArchive}
@@ -1900,7 +1821,10 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
             })}
           </div>
         ) : (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs">
+          <ScrollRegion
+            label="Tabela projektów"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-x-auto"
+          >
             <table className="w-full text-left border-collapse text-xs">
               <caption className="sr-only">
                 Lista projektów ({sortedListProjects.length})
@@ -2042,6 +1966,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                     onOpen={onSelectProject}
                     onViewDetails={setViewingProject}
                     onOpenFinancials={setFinancialsProject}
+                    onOpenDeliverables={setDeliverablesModalProject}
                     onEdit={openEditModal}
                     onDownloadIcs={handleDownloadProjectIcs}
                     onArchive={handleRequestArchive}
@@ -2051,7 +1976,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
         )}
       </ViewShell>
 
@@ -2115,6 +2040,23 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                 }
               : undefined
           }
+          onQuickProgress={
+            onQuickProjectDeliverableProgress
+              ? async (proj, deliverableId, doneCopies, subitemId) => {
+                  const res = await onQuickProjectDeliverableProgress(
+                    proj.id,
+                    deliverableId,
+                    doneCopies,
+                    subitemId,
+                    proj.revision
+                  );
+                  if (res && 'data' in res && res.data) {
+                    setViewingProject(res.data);
+                  }
+                  return res;
+                }
+              : undefined
+          }
           onEditProject={(p) => {
             setViewingProject(null);
             openEditModal(p);
@@ -2127,6 +2069,48 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
             setViewingProject(null);
             handleRequestArchive(p);
           }}
+        />
+      )}
+
+      {/* Okno elementów do odbioru z listy / kafelków projektów (Grupa A) */}
+      {deliverablesModalProject && (
+        <ProjectDeliverablesModal
+          isOpen={true}
+          onClose={() => setDeliverablesModalProject(null)}
+          project={projects.find((p) => p.id === deliverablesModalProject.id) || deliverablesModalProject}
+          currentUser={currentUser}
+          onUpdateDeliverables={
+            onUpdateProjectDeliverables
+              ? async (proj, nextDeliverables) => {
+                  const res = await onUpdateProjectDeliverables(
+                    proj.id,
+                    nextDeliverables,
+                    proj.revision
+                  );
+                  if (res && 'data' in res && res.data) {
+                    setDeliverablesModalProject(res.data);
+                  }
+                  return res;
+                }
+              : undefined
+          }
+          onQuickProgress={
+            onQuickProjectDeliverableProgress
+              ? async (proj, deliverableId, doneCopies, subitemId) => {
+                  const res = await onQuickProjectDeliverableProgress(
+                    proj.id,
+                    deliverableId,
+                    doneCopies,
+                    subitemId,
+                    proj.revision
+                  );
+                  if (res && 'data' in res && res.data) {
+                    setDeliverablesModalProject(res.data);
+                  }
+                  return res;
+                }
+              : undefined
+          }
         />
       )}
 
@@ -3042,221 +3026,18 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
               </div>
 
               {/* ELEMENTY DO ODBIORU */}
-              <div
-                id="project-deliverables-section"
-                className="p-3 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-800 dark:text-slate-200 text-[11px] uppercase tracking-wide flex items-center gap-1.5">
-                    <PackageCheck className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
-                    <span>Elementy do odbioru ({deliverables.length}/{DELIVERABLE_LIMITS.maxItems})</span>
-                  </span>
-                  {deliverables.length > 0 && (
-                    <span className="font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                      {getDeliverablesSummary(deliverables).label}
-                    </span>
-                  )}
-                </div>
-
-                {deliverables.length > 0 && (
-                  <ul className="space-y-2" aria-label="Lista elementów do odbioru">
-                    {deliverables.map((item, idx) => (
-                      <li
-                        key={item.id}
-                        className="p-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 space-y-1.5"
-                      >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <label className="inline-flex items-center gap-1.5 shrink-0 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={item.isDone}
-                              aria-label={`Wykonano: ${item.name}`}
-                              onChange={(e) => {
-                                const checked = e.target.checked;
-                                setDeliverablesEditedManually(true);
-                                setDeliverables((prev) =>
-                                  prev.map((d, i) =>
-                                    i === idx
-                                      ? {
-                                          ...d,
-                                          isDone: checked,
-                                          ...(checked
-                                            ? {
-                                                doneAt: d.doneAt || new Date().toISOString(),
-                                                doneBy: d.doneBy || currentUser.name,
-                                              }
-                                            : { doneAt: undefined, doneBy: undefined }),
-                                        }
-                                      : d
-                                  )
-                                );
-                              }}
-                              className="rounded border-slate-400 dark:border-slate-600 text-emerald-700 focus:ring-emerald-600"
-                            />
-                            <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                              Wykonano
-                            </span>
-                          </label>
-
-                          <input
-                            type="text"
-                            aria-label={`Nazwa elementu ${idx + 1}`}
-                            value={item.name}
-                            maxLength={DELIVERABLE_LIMITS.nameMax}
-                            onChange={(e) => {
-                              setDeliverablesEditedManually(true);
-                              const val = e.target.value;
-                              setDeliverables((prev) =>
-                                prev.map((d, i) => (i === idx ? { ...d, name: val } : d))
-                              );
-                            }}
-                            className={`flex-1 min-w-[160px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 rounded px-2 py-1 text-xs ${
-                              item.isDone
-                                ? 'line-through text-slate-500 dark:text-slate-400'
-                                : 'text-slate-900 dark:text-white'
-                            }`}
-                          />
-
-                          <input
-                            type="number"
-                            aria-label={`Liczba egzemplarzy dla ${item.name}`}
-                            min={DELIVERABLE_LIMITS.copiesMin}
-                            max={DELIVERABLE_LIMITS.copiesMax}
-                            value={item.copies}
-                            onChange={(e) => {
-                              setDeliverablesEditedManually(true);
-                              const parsed = Number(e.target.value);
-                              setDeliverables((prev) =>
-                                prev.map((d, i) =>
-                                  i === idx
-                                    ? {
-                                        ...d,
-                                        copies: Number.isInteger(parsed)
-                                          ? Math.min(
-                                              DELIVERABLE_LIMITS.copiesMax,
-                                              Math.max(DELIVERABLE_LIMITS.copiesMin, parsed)
-                                            )
-                                          : DELIVERABLE_LIMITS.defaultCopies,
-                                      }
-                                    : d
-                                )
-                              );
-                            }}
-                            className="w-16 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 rounded px-2 py-1 text-xs font-mono text-slate-900 dark:text-white"
-                          />
-
-                          <input
-                            type="text"
-                            aria-label={`Jednostka dla ${item.name}`}
-                            value={item.unit}
-                            maxLength={DELIVERABLE_LIMITS.unitMax}
-                            onChange={(e) => {
-                              setDeliverablesEditedManually(true);
-                              const val = e.target.value;
-                              setDeliverables((prev) =>
-                                prev.map((d, i) => (i === idx ? { ...d, unit: val } : d))
-                              );
-                            }}
-                            className="w-16 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 rounded px-2 py-1 text-xs text-slate-900 dark:text-white"
-                          />
-
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              disabled={idx === 0}
-                              onClick={() => handleMoveFormDeliverable(idx, -1)}
-                              aria-label={`Przesuń element "${item.name}" w górę`}
-                              className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
-                            >
-                              <ArrowUp className="w-3 h-3" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={idx === deliverables.length - 1}
-                              onClick={() => handleMoveFormDeliverable(idx, 1)}
-                              aria-label={`Przesuń element "${item.name}" w dół`}
-                              className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
-                            >
-                              <ArrowDown className="w-3 h-3" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDeliverablesEditedManually(true);
-                                setDeliverables((prev) => prev.filter((_, i) => i !== idx));
-                              }}
-                              aria-label={`Usuń element "${item.name}"`}
-                              className="p-1 rounded border border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50"
-                            >
-                              <Trash2 className="w-3 h-3" aria-hidden="true" />
-                            </button>
-                          </div>
-                        </div>
-
-                        {item.isDone && (item.doneAt || item.doneBy) && (
-                          <div className="text-[10px] text-emerald-700 dark:text-emerald-300 pl-1">
-                            Wykonano
-                            {item.doneAt ? `: ${new Date(item.doneAt).toLocaleString('pl-PL')}` : ''}
-                            {item.doneBy ? ` · ${item.doneBy}` : ''}
-                          </div>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1">
-                  <input
-                    id="new-deliverable-name"
-                    type="text"
-                    aria-label="Nazwa nowego elementu do odbioru"
-                    value={newDelName}
-                    maxLength={DELIVERABLE_LIMITS.nameMax}
-                    onChange={(e) => setNewDelName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddFormDeliverable();
-                      }
-                    }}
-                    placeholder="Nazwa elementu do odbioru (np. Projekt architektoniczno-budowlany)"
-                    className="sm:col-span-6 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
-                  />
-                  <input
-                    id="new-deliverable-copies"
-                    type="number"
-                    aria-label="Liczba egzemplarzy nowego elementu"
-                    min={DELIVERABLE_LIMITS.copiesMin}
-                    max={DELIVERABLE_LIMITS.copiesMax}
-                    value={newDelCopies}
-                    onChange={(e) => setNewDelCopies(Number(e.target.value))}
-                    className="sm:col-span-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1.5 text-xs font-mono text-slate-900 dark:text-white"
-                  />
-                  <input
-                    id="new-deliverable-unit"
-                    type="text"
-                    aria-label="Jednostka nowego elementu"
-                    value={newDelUnit}
-                    maxLength={DELIVERABLE_LIMITS.unitMax}
-                    onChange={(e) => setNewDelUnit(e.target.value)}
-                    placeholder="egz."
-                    className="sm:col-span-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1.5 text-xs text-slate-900 dark:text-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddFormDeliverable}
-                    className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded bg-sky-700 hover:bg-sky-600 text-white font-semibold text-xs transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Dodaj</span>
-                  </button>
-                </div>
-                {delDraftError && (
-                  <p role="alert" className="text-[11px] font-semibold text-rose-700 dark:text-rose-400">
-                    {delDraftError}
-                  </p>
-                )}
-              </div>
+              <DeliverablesEditor
+                sectionId="project-deliverables-section"
+                inputIdPrefix="new-deliverable"
+                deliverables={deliverables}
+                canEdit={true}
+                mode="form"
+                currentUserName={currentUser.name}
+                onChange={(nextList) => {
+                  setDeliverablesEditedManually(true);
+                  setDeliverables(nextList);
+                }}
+              />
 
               {/* Members */}
               <div>

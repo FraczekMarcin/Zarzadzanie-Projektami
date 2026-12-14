@@ -464,7 +464,15 @@ export const CreateTemplateFromProjectModal: React.FC<CreateTemplateFromProjectM
                   />
                   <span>
                     Kopiuj elementy do odbioru projektu (
-                    {selectedProject?.deliverables?.length || 0})
+                    {selectedProject?.deliverables?.length || 0}
+                    {(() => {
+                      const subCount = (selectedProject?.deliverables || []).reduce(
+                        (sum, d) => sum + (Array.isArray(d?.subitems) ? d.subitems.length : 0),
+                        0
+                      );
+                      return subCount > 0 ? `, w tym ${subCount} podkat.` : '';
+                    })()}
+                    ; bez stanu wykonania)
                   </span>
                 </label>
               </div>

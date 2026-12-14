@@ -34,6 +34,7 @@ export interface ProjectRowProps {
   onOpen: (projectId: string) => void;
   onViewDetails: (project: Project) => void;
   onOpenFinancials: (project: Project) => void;
+  onOpenDeliverables?: (project: Project) => void;
   onEdit: (project: Project) => void;
   onDownloadIcs: (project: Project) => void;
   onArchive: (project: Project) => void;
@@ -52,6 +53,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
   onOpen,
   onViewDetails,
   onOpenFinancials,
+  onOpenDeliverables,
   onEdit,
   onDownloadIcs,
   onArchive,
@@ -285,7 +287,15 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
       {/* Elementy do odbioru */}
       <td className="px-2.5 py-2.5 whitespace-nowrap">
         {deliverablesSummary.total > 0 ? (
-          <div className="flex flex-col gap-1 min-w-[110px]">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenDeliverables?.(project);
+            }}
+            aria-label={`Elementy do odbioru: ${nameTooltip.displayName}, ${deliverablesSummary.label}`}
+            className="w-full text-left flex flex-col gap-1 min-w-[110px] rounded-md p-1 -m-1 hover:bg-slate-100/90 dark:hover:bg-slate-800/80 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400"
+          >
             <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-800 dark:text-slate-200">
               {deliverablesSummary.label}
             </span>
@@ -302,7 +312,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
                 }`}
               />
             </div>
-          </div>
+          </button>
         ) : (
           <span className="text-slate-500 dark:text-slate-400">—</span>
         )}

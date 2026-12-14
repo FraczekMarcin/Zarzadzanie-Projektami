@@ -17,6 +17,16 @@ import {
   getOrderedProjectTypes,
 } from '../../utils/projectMeta';
 import {
+  addTemplateDeliverableSubitem,
+  countTotalTemplateDeliverableEntries,
+  moveTemplateDeliverableSubitem,
+  removeTemplateDeliverableSubitem,
+  sanitizeTemplateDeliverablesForSave,
+  updateTemplateDeliverableSubitem,
+  validateNewDeliverableDraft,
+  validateNewSubitemDraft,
+} from '../../utils/deliverablesUi';
+import {
   MAX_TEMPLATE_DAYS,
   MAX_TEMPLATE_TASKS,
   validateTemplateWritePayload,
@@ -126,6 +136,15 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
   const [newDelCopies, setNewDelCopies] = useState<number>(1);
   const [newDelUnit, setNewDelUnit] = useState<string>(DELIVERABLE_LIMITS.defaultUnit);
   const [newDelNotes, setNewDelNotes] = useState<string>('');
+  const [addingSubitemParentId, setAddingSubitemParentId] = useState<string | null>(null);
+  const [subDelName, setSubDelName] = useState<string>('');
+  const [subDelCopies, setSubDelCopies] = useState<number>(1);
+  const [subDelUnit, setSubDelUnit] = useState<string>(DELIVERABLE_LIMITS.defaultUnit);
+  const [delFieldError, setDelFieldError] = useState<{
+    targetId: string;
+    field: string;
+    message: string;
+  } | null>(null);
   const saveSubmit = useFormSubmit();
   const errorAlertId = `${uid}-error`;
   const [conflictTemplate, setConflictTemplate] = useState<ProjectTemplate | null>(null);
@@ -147,6 +166,11 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
     setNewDelCopies(1);
     setNewDelUnit(DELIVERABLE_LIMITS.defaultUnit);
     setNewDelNotes('');
+    setAddingSubitemParentId(null);
+    setSubDelName('');
+    setSubDelCopies(1);
+    setSubDelUnit(DELIVERABLE_LIMITS.defaultUnit);
+    setDelFieldError(null);
     saveSubmit.clearError();
     setConflictTemplate(null);
     setDraggedKey(null);
@@ -358,30 +382,32 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
     };
   }, [draggedKey, draft.tasks]);
 
+  const totalTemplateDeliverableEntries = useMemo(
+    () => countTotalTemplateDeliverableEntries(draft.deliverables),
+    [draft.deliverables]
+  );
+
   const handleAddDeliverable = () => {
-    const cleanName = newDelName.trim();
-    if (!cleanName) {
-      saveSubmit.setValidationError('Podaj nazwę elementu do odbioru.');
+    const check = validateNewDeliverableDraft({
+      name: newDelName,
+      copies: newDelCopies,
+      unit: newDelUnit,
+      notes: newDelNotes,
+      currentItemsCount: draft.deliverables.length,
+      currentTotalEntries: totalTemplateDeliverableEntries,
+    });
+    if (!check.ok) {
+      setDelFieldError({ targetId: 'new-del', field: check.field, message: check.error });
+      saveSubmit.setValidationError(check.error);
       return;
     }
-    if (draft.deliverables.length >= DELIVERABLE_LIMITS.maxItems) {
-      saveSubmit.setValidationError(
-        `Szablon może zawierać maksymalnie ${DELIVERABLE_LIMITS.maxItems} elementów do odbioru.`
-      );
-      return;
-    }
-    const copies = Math.min(
-      DELIVERABLE_LIMITS.copiesMax,
-      Math.max(DELIVERABLE_LIMITS.copiesMin, Math.round(Number(newDelCopies) || 1))
-    );
-    const unit = newDelUnit.trim().slice(0, DELIVERABLE_LIMITS.unitMax) || DELIVERABLE_LIMITS.defaultUnit;
-    const notes = newDelNotes.trim().slice(0, DELIVERABLE_LIMITS.notesMax);
+    setDelFieldError(null);
     const nextItem: TemplateDeliverableBlueprint = {
       id: `tdel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: cleanName.slice(0, DELIVERABLE_LIMITS.nameMax),
-      copies,
-      unit,
-      ...(notes ? { notes } : {}),
+      name: check.name,
+      copies: check.copies,
+      unit: check.unit,
+      ...(check.notes ? { notes: check.notes } : {}),
     };
     commitDraft((curr) => ({
       ...curr,
@@ -397,6 +423,7 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
     id: string,
     patch: Partial<TemplateDeliverableBlueprint>
   ) => {
+    setDelFieldError(null);
     commitDraft((curr) => ({
       ...curr,
       deliverables: curr.deliverables.map((item) =>
@@ -417,9 +444,75 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
   };
 
   const handleDeleteDeliverable = (id: string) => {
+    if (addingSubitemParentId === id) {
+      setAddingSubitemParentId(null);
+    }
+    setDelFieldError(null);
     commitDraft((curr) => ({
       ...curr,
       deliverables: curr.deliverables.filter((d) => d.id !== id),
+    }));
+  };
+
+  const handleOpenAddSubitem = (del: TemplateDeliverableBlueprint) => {
+    setDelFieldError(null);
+    setAddingSubitemParentId(del.id);
+    setSubDelName('');
+    setSubDelCopies(1);
+    setSubDelUnit((del.unit || '').trim() || DELIVERABLE_LIMITS.defaultUnit);
+  };
+
+  const handleAddSubitem = (del: TemplateDeliverableBlueprint) => {
+    const existingSubCount = Array.isArray(del.subitems) ? del.subitems.length : 0;
+    const check = validateNewSubitemDraft({
+      name: subDelName,
+      copies: subDelCopies,
+      unit: subDelUnit,
+      currentSubitemsCount: existingSubCount,
+      currentTotalEntries: totalTemplateDeliverableEntries,
+    });
+    if (!check.ok) {
+      setDelFieldError({ targetId: del.id, field: check.field, message: check.error });
+      return;
+    }
+    setDelFieldError(null);
+    commitDraft((curr) => ({
+      ...curr,
+      deliverables: addTemplateDeliverableSubitem(curr.deliverables, del.id, {
+        name: check.name,
+        copies: check.copies,
+        unit: check.unit,
+      }),
+    }));
+    setAddingSubitemParentId(null);
+    setSubDelName('');
+    setSubDelCopies(1);
+  };
+
+  const handleUpdateSubitem = (
+    parentId: string,
+    subitemId: string,
+    patch: { name?: string; copies?: number; unit?: string }
+  ) => {
+    setDelFieldError(null);
+    commitDraft((curr) => ({
+      ...curr,
+      deliverables: updateTemplateDeliverableSubitem(curr.deliverables, parentId, subitemId, patch),
+    }));
+  };
+
+  const handleDeleteSubitem = (parentId: string, subitemId: string) => {
+    setDelFieldError(null);
+    commitDraft((curr) => ({
+      ...curr,
+      deliverables: removeTemplateDeliverableSubitem(curr.deliverables, parentId, subitemId),
+    }));
+  };
+
+  const handleMoveSubitem = (parentId: string, subIndex: number, delta: -1 | 1) => {
+    commitDraft((curr) => ({
+      ...curr,
+      deliverables: moveTemplateDeliverableSubitem(curr.deliverables, parentId, subIndex, delta),
     }));
   };
 
@@ -427,18 +520,9 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
     e.preventDefault();
     if (!template) return;
 
-    const cleanedDeliverables: TemplateDeliverableBlueprint[] = draft.deliverables
-      .filter((d) => d && typeof d.name === 'string' && d.name.trim())
-      .map((d) => ({
-        id: d.id,
-        name: d.name.trim(),
-        copies: Math.min(
-          DELIVERABLE_LIMITS.copiesMax,
-          Math.max(DELIVERABLE_LIMITS.copiesMin, Math.round(Number(d.copies) || 1))
-        ),
-        unit: (typeof d.unit === 'string' && d.unit.trim()) || DELIVERABLE_LIMITS.defaultUnit,
-        ...(typeof d.notes === 'string' && d.notes.trim() ? { notes: d.notes.trim() } : {}),
-      }));
+    const cleanedDeliverables: TemplateDeliverableBlueprint[] = sanitizeTemplateDeliverablesForSave(
+      draft.deliverables
+    );
 
     const payload = {
       name: draft.name.trim(),
@@ -1330,7 +1414,7 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
 
             {/* Domyślne elementy do odbioru szablonu */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 text-slate-900 dark:text-slate-100 overflow-hidden">
-              <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex items-center justify-between gap-2">
+              <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex flex-wrap items-center justify-between gap-2">
                 <span className="font-bold flex items-center gap-1.5 text-slate-900 dark:text-white">
                   <PackageCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
                   <span>
@@ -1349,96 +1433,323 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
                   </p>
                 ) : (
                   <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg">
-                    {draft.deliverables.map((del, delIdx) => (
-                      <div
-                        key={del.id}
-                        className="p-2 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
-                      >
-                        <div className="sm:col-span-5">
-                          <input
-                            type="text"
-                            aria-label={`Nazwa elementu ${delIdx + 1}`}
-                            maxLength={DELIVERABLE_LIMITS.nameMax}
-                            value={del.name}
-                            onChange={(e) =>
-                              handleUpdateDeliverable(del.id, { name: e.target.value })
-                            }
-                            className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-900 dark:text-white"
-                          />
+                    {draft.deliverables.map((del, delIdx) => {
+                      const subitems = Array.isArray(del.subitems) ? del.subitems : [];
+                      const hasSubitems = subitems.length > 0;
+                      const isAddingSub = addingSubitemParentId === del.id;
+                      const subError =
+                        delFieldError?.targetId === del.id ? delFieldError : null;
+                      const subErrorId = `${uid}-suberr-${del.id}`;
+
+                      return (
+                        <div
+                          key={del.id}
+                          data-testid="template-deliverable-row"
+                          className="p-2.5 space-y-2"
+                        >
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                            <div className="sm:col-span-5">
+                              <input
+                                type="text"
+                                aria-label={`Nazwa elementu ${delIdx + 1}`}
+                                maxLength={DELIVERABLE_LIMITS.nameMax}
+                                value={del.name}
+                                onChange={(e) =>
+                                  handleUpdateDeliverable(del.id, { name: e.target.value })
+                                }
+                                className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-900 dark:text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              {hasSubitems ? (
+                                <div
+                                  title="Suma egzemplarzy z podkategorii"
+                                  aria-label={`Suma egzemplarzy elementu ${delIdx + 1}: ${del.copies}`}
+                                  className="w-full rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/70 px-2 py-1 text-xs font-mono text-slate-800 dark:text-slate-200 flex items-center justify-between gap-1"
+                                >
+                                  <span>{del.copies}</span>
+                                  <span className="text-[10px] font-sans text-slate-600 dark:text-slate-300">
+                                    suma
+                                  </span>
+                                </div>
+                              ) : (
+                                <input
+                                  type="number"
+                                  aria-label={`Liczba egzemplarzy elementu ${delIdx + 1}`}
+                                  min={DELIVERABLE_LIMITS.copiesMin}
+                                  max={DELIVERABLE_LIMITS.copiesMax}
+                                  value={del.copies}
+                                  onChange={(e) =>
+                                    handleUpdateDeliverable(del.id, {
+                                      copies: Math.min(
+                                        DELIVERABLE_LIMITS.copiesMax,
+                                        Math.max(
+                                          DELIVERABLE_LIMITS.copiesMin,
+                                          Math.round(Number(e.target.value) || 1)
+                                        )
+                                      ),
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs font-mono text-slate-900 dark:text-white"
+                                />
+                              )}
+                            </div>
+                            <div className="sm:col-span-2">
+                              <input
+                                type="text"
+                                aria-label={`Jednostka elementu ${delIdx + 1}`}
+                                maxLength={DELIVERABLE_LIMITS.unitMax}
+                                value={del.unit}
+                                onChange={(e) =>
+                                  handleUpdateDeliverable(del.id, { unit: e.target.value })
+                                }
+                                className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-900 dark:text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-3 flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                disabled={
+                                  subitems.length >= DELIVERABLE_LIMITS.maxSubitemsPerItem ||
+                                  totalTemplateDeliverableEntries >= DELIVERABLE_LIMITS.maxTotalEntries
+                                }
+                                onClick={() => handleOpenAddSubitem(del)}
+                                aria-label={`Dodaj podkategorię do ${del.name}`}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition-colors"
+                              >
+                                <Plus className="w-3 h-3" aria-hidden="true" />
+                                <span>Podkat.</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={delIdx === 0}
+                                onClick={() => handleMoveDeliverable(delIdx, -1)}
+                                aria-label={`Przesuń element ${del.name} w górę`}
+                                className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={delIdx === draft.deliverables.length - 1}
+                                onClick={() => handleMoveDeliverable(delIdx, 1)}
+                                aria-label={`Przesuń element ${del.name} w dół`}
+                                className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteDeliverable(del.id)}
+                                aria-label={`Usuń element ${del.name}`}
+                                className="p-1 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                            <div className="sm:col-span-12">
+                              <input
+                                type="text"
+                                aria-label={`Uwagi do elementu ${delIdx + 1}`}
+                                maxLength={DELIVERABLE_LIMITS.notesMax}
+                                value={del.notes || ''}
+                                onChange={(e) =>
+                                  handleUpdateDeliverable(del.id, { notes: e.target.value })
+                                }
+                                placeholder="Uwagi (opcjonalnie)"
+                                className="w-full rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1 text-[11px] text-slate-700 dark:text-slate-300"
+                              />
+                            </div>
+                          </div>
+
+                          {hasSubitems && (
+                            <div className="pl-4 sm:pl-6 space-y-1.5 border-l-2 border-slate-200 dark:border-slate-700 ml-1.5">
+                              {subitems.map((sub, subIdx) => (
+                                <div
+                                  key={sub.id}
+                                  data-testid="template-deliverable-subitem-row"
+                                  className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-slate-50 dark:bg-slate-950/60 p-1.5 rounded border border-slate-200 dark:border-slate-800"
+                                >
+                                  <div className="sm:col-span-5">
+                                    <input
+                                      type="text"
+                                      aria-label={`Nazwa podkategorii ${subIdx + 1} elementu ${del.name}`}
+                                      maxLength={DELIVERABLE_LIMITS.nameMax}
+                                      value={sub.name}
+                                      onChange={(e) =>
+                                        handleUpdateSubitem(del.id, sub.id, {
+                                          name: e.target.value,
+                                        })
+                                      }
+                                      className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs text-slate-900 dark:text-white"
+                                    />
+                                  </div>
+                                  <div className="sm:col-span-2">
+                                    <input
+                                      type="number"
+                                      aria-label={`Liczba egzemplarzy podkategorii ${subIdx + 1} elementu ${del.name}`}
+                                      min={DELIVERABLE_LIMITS.copiesMin}
+                                      max={DELIVERABLE_LIMITS.copiesMax}
+                                      value={sub.copies}
+                                      onChange={(e) =>
+                                        handleUpdateSubitem(del.id, sub.id, {
+                                          copies: Number(e.target.value) || 1,
+                                        })
+                                      }
+                                      className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-mono text-slate-900 dark:text-white"
+                                    />
+                                  </div>
+                                  <div className="sm:col-span-2">
+                                    <input
+                                      type="text"
+                                      aria-label={`Jednostka podkategorii ${subIdx + 1} elementu ${del.name}`}
+                                      maxLength={DELIVERABLE_LIMITS.unitMax}
+                                      value={sub.unit}
+                                      onChange={(e) =>
+                                        handleUpdateSubitem(del.id, sub.id, {
+                                          unit: e.target.value,
+                                        })
+                                      }
+                                      className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs text-slate-900 dark:text-white"
+                                    />
+                                  </div>
+                                  <div className="sm:col-span-3 flex items-center justify-end gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={subIdx === 0}
+                                      onClick={() => handleMoveSubitem(del.id, subIdx, -1)}
+                                      aria-label={`Przesuń podkategorię ${sub.name} w górę`}
+                                      className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
+                                    >
+                                      <ArrowUp className="w-3 h-3" aria-hidden="true" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={subIdx === subitems.length - 1}
+                                      onClick={() => handleMoveSubitem(del.id, subIdx, 1)}
+                                      aria-label={`Przesuń podkategorię ${sub.name} w dół`}
+                                      className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
+                                    >
+                                      <ArrowDown className="w-3 h-3" aria-hidden="true" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteSubitem(del.id, sub.id)}
+                                      aria-label={`Usuń podkategorię ${sub.name}`}
+                                      className="p-1 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded"
+                                    >
+                                      <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {isAddingSub && (
+                            <div className="pl-4 sm:pl-6 ml-1.5 border-l-2 border-emerald-400 dark:border-emerald-700">
+                              <div className="p-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
+                                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                                  <div className="sm:col-span-5">
+                                    <label
+                                      htmlFor={`${uid}-sub-name-${del.id}`}
+                                      className="block text-[11px] text-slate-700 dark:text-slate-200 mb-0.5"
+                                    >
+                                      Nowa podkategoria
+                                    </label>
+                                    <input
+                                      id={`${uid}-sub-name-${del.id}`}
+                                      type="text"
+                                      maxLength={DELIVERABLE_LIMITS.nameMax}
+                                      value={subDelName}
+                                      onChange={(e) => {
+                                        setSubDelName(e.target.value);
+                                        if (subError) setDelFieldError(null);
+                                      }}
+                                      aria-invalid={subError?.field === 'name' ? true : undefined}
+                                      aria-describedby={subError ? subErrorId : undefined}
+                                      placeholder="np. Wydruk kolor"
+                                      className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs text-slate-900 dark:text-white"
+                                    />
+                                  </div>
+                                  <div className="sm:col-span-2">
+                                    <label
+                                      htmlFor={`${uid}-sub-copies-${del.id}`}
+                                      className="block text-[11px] text-slate-700 dark:text-slate-200 mb-0.5"
+                                    >
+                                      Ilość
+                                    </label>
+                                    <input
+                                      id={`${uid}-sub-copies-${del.id}`}
+                                      type="number"
+                                      min={DELIVERABLE_LIMITS.copiesMin}
+                                      max={DELIVERABLE_LIMITS.copiesMax}
+                                      value={subDelCopies}
+                                      onChange={(e) => {
+                                        setSubDelCopies(Number(e.target.value) || 0);
+                                        if (subError) setDelFieldError(null);
+                                      }}
+                                      aria-invalid={subError?.field === 'copies' ? true : undefined}
+                                      aria-describedby={subError ? subErrorId : undefined}
+                                      className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-mono text-slate-900 dark:text-white"
+                                    />
+                                  </div>
+                                  <div className="sm:col-span-2">
+                                    <label
+                                      htmlFor={`${uid}-sub-unit-${del.id}`}
+                                      className="block text-[11px] text-slate-700 dark:text-slate-200 mb-0.5"
+                                    >
+                                      Jednostka
+                                    </label>
+                                    <input
+                                      id={`${uid}-sub-unit-${del.id}`}
+                                      type="text"
+                                      maxLength={DELIVERABLE_LIMITS.unitMax}
+                                      value={subDelUnit}
+                                      onChange={(e) => {
+                                        setSubDelUnit(e.target.value);
+                                        if (subError) setDelFieldError(null);
+                                      }}
+                                      aria-invalid={subError?.field === 'unit' ? true : undefined}
+                                      aria-describedby={subError ? subErrorId : undefined}
+                                      className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs text-slate-900 dark:text-white"
+                                    />
+                                  </div>
+                                  <div className="sm:col-span-3 flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAddSubitem(del)}
+                                      className="flex-1 px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs transition-colors"
+                                    >
+                                      Dodaj podkategorię
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setAddingSubitemParentId(null);
+                                        setDelFieldError(null);
+                                      }}
+                                      className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium"
+                                    >
+                                      Anuluj
+                                    </button>
+                                  </div>
+                                </div>
+                                {subError && (
+                                  <p
+                                    id={subErrorId}
+                                    role="alert"
+                                    className="text-[11px] font-medium text-rose-700 dark:text-rose-300"
+                                  >
+                                    {subError.message}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          )}
                         </div>
-                        <div className="sm:col-span-2">
-                          <input
-                            type="number"
-                            aria-label={`Liczba egzemplarzy elementu ${delIdx + 1}`}
-                            min={DELIVERABLE_LIMITS.copiesMin}
-                            max={DELIVERABLE_LIMITS.copiesMax}
-                            value={del.copies}
-                            onChange={(e) =>
-                              handleUpdateDeliverable(del.id, {
-                                copies: Math.min(
-                                  DELIVERABLE_LIMITS.copiesMax,
-                                  Math.max(DELIVERABLE_LIMITS.copiesMin, Math.round(Number(e.target.value) || 1))
-                                ),
-                              })
-                            }
-                            className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs font-mono text-slate-900 dark:text-white"
-                          />
-                        </div>
-                        <div className="sm:col-span-2">
-                          <input
-                            type="text"
-                            aria-label={`Jednostka elementu ${delIdx + 1}`}
-                            maxLength={DELIVERABLE_LIMITS.unitMax}
-                            value={del.unit}
-                            onChange={(e) =>
-                              handleUpdateDeliverable(del.id, { unit: e.target.value })
-                            }
-                            className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-900 dark:text-white"
-                          />
-                        </div>
-                        <div className="sm:col-span-3 flex items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            disabled={delIdx === 0}
-                            onClick={() => handleMoveDeliverable(delIdx, -1)}
-                            aria-label={`Przesuń element ${del.name} w górę`}
-                            className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
-                          >
-                            <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={delIdx === draft.deliverables.length - 1}
-                            onClick={() => handleMoveDeliverable(delIdx, 1)}
-                            aria-label={`Przesuń element ${del.name} w dół`}
-                            className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
-                          >
-                            <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteDeliverable(del.id)}
-                            aria-label={`Usuń element ${del.name}`}
-                            className="p-1 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                        </div>
-                        <div className="sm:col-span-12">
-                          <input
-                            type="text"
-                            aria-label={`Uwagi do elementu ${delIdx + 1}`}
-                            maxLength={DELIVERABLE_LIMITS.notesMax}
-                            value={del.notes || ''}
-                            onChange={(e) =>
-                              handleUpdateDeliverable(del.id, { notes: e.target.value })
-                            }
-                            placeholder="Uwagi (opcjonalnie)"
-                            className="w-full rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1 text-[11px] text-slate-700 dark:text-slate-300"
-                          />
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
@@ -1452,7 +1763,12 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
                       type="text"
                       maxLength={DELIVERABLE_LIMITS.nameMax}
                       value={newDelName}
-                      onChange={(e) => setNewDelName(e.target.value)}
+                      onChange={(e) => {
+                        setNewDelName(e.target.value);
+                        if (delFieldError?.targetId === 'new-del') setDelFieldError(null);
+                      }}
+                      aria-invalid={delFieldError?.targetId === 'new-del' && delFieldError.field === 'name' ? true : undefined}
+                      aria-describedby={delFieldError?.targetId === 'new-del' ? `${uid}-new-del-err` : undefined}
                       placeholder="np. Projekt Zagospodarowania Terenu (PZT)"
                       className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs text-slate-900 dark:text-white"
                     />
@@ -1467,7 +1783,12 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
                       min={DELIVERABLE_LIMITS.copiesMin}
                       max={DELIVERABLE_LIMITS.copiesMax}
                       value={newDelCopies}
-                      onChange={(e) => setNewDelCopies(Number(e.target.value) || 1)}
+                      onChange={(e) => {
+                        setNewDelCopies(Number(e.target.value) || 0);
+                        if (delFieldError?.targetId === 'new-del') setDelFieldError(null);
+                      }}
+                      aria-invalid={delFieldError?.targetId === 'new-del' && delFieldError.field === 'copies' ? true : undefined}
+                      aria-describedby={delFieldError?.targetId === 'new-del' ? `${uid}-new-del-err` : undefined}
                       className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-mono text-slate-900 dark:text-white"
                     />
                   </div>
@@ -1480,14 +1801,22 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
                       type="text"
                       maxLength={DELIVERABLE_LIMITS.unitMax}
                       value={newDelUnit}
-                      onChange={(e) => setNewDelUnit(e.target.value)}
+                      onChange={(e) => {
+                        setNewDelUnit(e.target.value);
+                        if (delFieldError?.targetId === 'new-del') setDelFieldError(null);
+                      }}
+                      aria-invalid={delFieldError?.targetId === 'new-del' && delFieldError.field === 'unit' ? true : undefined}
+                      aria-describedby={delFieldError?.targetId === 'new-del' ? `${uid}-new-del-err` : undefined}
                       className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs text-slate-900 dark:text-white"
                     />
                   </div>
                   <div className="sm:col-span-3">
                     <button
                       type="button"
-                      disabled={draft.deliverables.length >= DELIVERABLE_LIMITS.maxItems}
+                      disabled={
+                        draft.deliverables.length >= DELIVERABLE_LIMITS.maxItems ||
+                        totalTemplateDeliverableEntries >= DELIVERABLE_LIMITS.maxTotalEntries
+                      }
                       onClick={handleAddDeliverable}
                       className="w-full inline-flex items-center justify-center gap-1 px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-semibold text-xs transition-colors"
                     >
@@ -1506,6 +1835,15 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
                       className="w-full rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] text-slate-700 dark:text-slate-300"
                     />
                   </div>
+                  {delFieldError?.targetId === 'new-del' && (
+                    <p
+                      id={`${uid}-new-del-err`}
+                      role="alert"
+                      className="sm:col-span-12 text-[11px] font-medium text-rose-700 dark:text-rose-300"
+                    >
+                      {delFieldError.message}
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
