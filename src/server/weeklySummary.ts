@@ -232,7 +232,8 @@ export function createWeeklySummaryService(deps: {
         currentMs,
         settings,
         appState.variables?.projectStatuses,
-        appState.permissionConfig
+        appState.permissionConfig,
+        appState.variables?.taskStatuses
       );
 
       const alreadySentSet = new Set(persisted.sentUserIdsThisWeek);
@@ -394,7 +395,8 @@ export function createWeeklySummaryService(deps: {
       currentMs,
       { ...settings, includeAdmins: true },
       appState.variables?.projectStatuses,
-      appState.permissionConfig
+      appState.permissionConfig,
+      appState.variables?.taskStatuses
     );
 
     const summary = summaries[0] || {

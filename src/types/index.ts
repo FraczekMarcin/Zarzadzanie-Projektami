@@ -8,7 +8,7 @@ export type TaskType =
   | 'task' | 'milestone' | 'bug' | 'feature' | 'phase' // Kompatybilność wsteczna
   | string;
 
-export type TaskStatus = 'to_do' | 'in_progress' | 'review' | 'done' | 'blocked';
+export type TaskStatus = 'to_do' | 'in_progress' | 'review' | 'done' | 'blocked' | 'waiting' | string;
 
 export type UserRole = 'admin' | 'project_manager' | 'developer' | 'tester' | 'viewer';
 
@@ -238,6 +238,16 @@ export type ProjectMetaColorKey =
   | 'slate';
 
 export interface ProjectStatusOption {
+  id: string;
+  label: string;
+  color: ProjectMetaColorKey;
+  order: number;
+  isDefault: boolean;
+  isClosed: boolean;
+  isSystem?: boolean;
+}
+
+export interface TaskStatusOption {
   id: string;
   label: string;
   color: ProjectMetaColorKey;
@@ -479,6 +489,7 @@ export interface Task {
   reporterId: string;
   startDate: string; // YYYY-MM-DD
   dueDate: string; // YYYY-MM-DD
+  startedAt?: string;
   durationDays: number; // Task duration in days
   isOfficialDeadline?: boolean; // Termin urzędowy (3-dniowe ostrzeżenie robocze)
   estimatedHours?: number;

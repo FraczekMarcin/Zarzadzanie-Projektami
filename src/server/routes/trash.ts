@@ -1,10 +1,12 @@
 import express from 'express';
 import crypto from 'crypto';
 import {
+  hasDirectSubtasks,
   reconcileLeafTasksConsistency,
   recomputeProjectProgress,
 } from '../../utils/progress.js';
 import { activateWaitingProject, getTodayIsoInTimezone } from '../../utils/deadlines.js';
+import { activateWaitingTask } from '../../utils/taskMeta.js';
 import { can, canUserUseCompanyPermission } from '../../utils/permissions.js';
 import { getClientIp } from '../security.js';
 import { SessionStore } from '../sessions.js';
@@ -64,17 +66,45 @@ export function registerTrashRoutes(
       const restoredProjectId =
         result.type === 'task' ? result.task?.projectId : result.project?.id;
       if (restoredProjectId) {
-        reconcileLeafTasksConsistency(appState.tasks, { projectId: restoredProjectId });
+        const taskStatuses = appState.variables?.taskStatuses;
+        const nowIso = new Date().toISOString();
+        const timezone = settingsService.getEffectiveReminderSettings().timezone;
+        const todayIso = getTodayIsoInTimezone(timezone);
+        for (const t of appState.tasks || []) {
+          if (
+            t &&
+            t.projectId === restoredProjectId &&
+            t.status === 'waiting' &&
+            Number(t.progress) > 1 &&
+            !hasDirectSubtasks(appState.tasks, t.id)
+          ) {
+            activateWaitingTask(t, todayIso, { nowIso });
+          }
+        }
+        reconcileLeafTasksConsistency(appState.tasks, {
+          projectId: restoredProjectId,
+          taskStatuses,
+          nowIso,
+        });
         recomputeProjectProgress(appState, restoredProjectId, {
           weighting: settingsService.getEffectiveProgressWeighting(),
+          taskStatuses,
         });
+        for (const t of appState.tasks || []) {
+          if (
+            t &&
+            t.projectId === restoredProjectId &&
+            t.status === 'waiting' &&
+            Number(t.progress) > 1 &&
+            hasDirectSubtasks(appState.tasks, t.id)
+          ) {
+            activateWaitingTask(t, todayIso, { nowIso });
+          }
+        }
         const restoredProject = (appState.projects || []).find(
           (p: any) => p && p.id === restoredProjectId
         );
         if (restoredProject) {
-          const nowIso = new Date().toISOString();
-          const timezone = settingsService.getEffectiveReminderSettings().timezone;
-          const todayIso = getTodayIsoInTimezone(timezone);
           const autoAct = activateWaitingProject(restoredProject, todayIso, { nowIso });
           if (autoAct.activated) {
             restoredProject.revision = (restoredProject.revision || 1) + 1;

@@ -18,9 +18,12 @@ import { logger } from '../logger.js';
 import { sanitizeImportedCompanies } from './companies.js';
 import {
   DEFAULT_PROGRESS_WEIGHTING,
+  hasDirectSubtasks,
   reconcileLeafTasksConsistency,
   recomputeAllProjectsProgress,
 } from '../../utils/progress.js';
+import { getTodayIsoInTimezone } from '../../utils/deadlines.js';
+import { activateWaitingTask } from '../../utils/taskMeta.js';
 
 interface UpdateCheckCache {
   data: {
@@ -212,12 +215,39 @@ export function registerSystemRoutes(
       stateStore.setAppState(nextState);
       stateStore.setUsers(nextUsers);
       const ensured = stateStore.ensureStateStructure();
-      reconcileLeafTasksConsistency(ensured.tasks);
+      const taskStatuses = ensured.variables?.taskStatuses;
+      const syncNowIso = new Date().toISOString();
+      const syncTimezone = settingsService
+        ? settingsService.getEffectiveReminderSettings().timezone
+        : 'Europe/Warsaw';
+      const syncTodayIso = getTodayIsoInTimezone(syncTimezone);
+      for (const task of ensured.tasks || []) {
+        if (
+          task &&
+          task.status === 'waiting' &&
+          Number(task.progress) > 1 &&
+          !hasDirectSubtasks(ensured.tasks, task.id)
+        ) {
+          activateWaitingTask(task, syncTodayIso, { nowIso: syncNowIso });
+        }
+      }
+      reconcileLeafTasksConsistency(ensured.tasks, { taskStatuses, nowIso: syncNowIso });
       recomputeAllProjectsProgress(ensured, {
         weighting: settingsService
           ? settingsService.getEffectiveProgressWeighting()
           : DEFAULT_PROGRESS_WEIGHTING,
+        taskStatuses,
       });
+      for (const task of ensured.tasks || []) {
+        if (
+          task &&
+          task.status === 'waiting' &&
+          Number(task.progress) > 1 &&
+          hasDirectSubtasks(ensured.tasks, task.id)
+        ) {
+          activateWaitingTask(task, syncTodayIso, { nowIso: syncNowIso });
+        }
+      }
 
       const newRev = stateStore.bumpStateRevision();
       await stateStore.saveStateAtomicAsync();

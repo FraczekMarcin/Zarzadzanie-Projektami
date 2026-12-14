@@ -15,6 +15,11 @@ import {
   reconcileLeafTaskConsistency,
   recomputeProjectProgress,
 } from '../../utils/progress.js';
+import {
+  activateWaitingTask,
+  getDefaultTaskStatusId,
+  isValidTaskStatus,
+} from '../../utils/taskMeta.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
 import { SessionStore } from '../sessions.js';
 import { SettingsService } from '../settings.js';
@@ -57,6 +62,47 @@ export function registerTaskRoutes(
       appState.activityLogs = appState.activityLogs.slice(0, 500);
     }
     return project;
+  };
+
+  const maybeActivateWaitingParentTasks = (
+    appState: any,
+    projectId: string | undefined | null,
+    todayIso: string,
+    nowIso: string,
+    caller: any,
+    affectedTaskIds: Set<string>
+  ) => {
+    if (!projectId) return;
+    const projectTasks = (appState.tasks || []).filter(
+      (t: any) => t && t.projectId === projectId
+    );
+    for (const candidate of projectTasks) {
+      if (!candidate || candidate.status !== 'waiting') continue;
+      const prog = Number(candidate.progress);
+      if (!Number.isFinite(prog) || prog <= 1) continue;
+      if (!hasDirectSubtasks(projectTasks, candidate.id)) continue;
+      const res = activateWaitingTask(candidate, todayIso, { nowIso });
+      if (res.activated) {
+        candidate.revision = (candidate.revision || 1) + 1;
+        candidate.updatedAt = nowIso;
+        affectedTaskIds.add(candidate.id);
+        if (!Array.isArray(appState.activityLogs)) {
+          appState.activityLogs = [];
+        }
+        const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+        appState.activityLogs.unshift({
+          id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+          projectId: candidate.projectId || undefined,
+          taskId: candidate.id,
+          userId: caller?.id,
+          action: `${actorName} uruchomił zadanie nadrzędne [${candidate.code || candidate.id}] po przekroczeniu 1% postępu (Oczekujący → W toku, termin ${res.startDate}–${res.dueDate})`,
+          timestamp: nowIso,
+        });
+        if (appState.activityLogs.length > 500) {
+          appState.activityLogs = appState.activityLogs.slice(0, 500);
+        }
+      }
+    }
   };
 
   // POST /api/tasks
@@ -110,6 +156,16 @@ export function registerTaskRoutes(
         }
       }
 
+      const taskStatuses = appState.variables?.taskStatuses;
+      if (
+        allowed.status !== undefined &&
+        !isValidTaskStatus(allowed.status, taskStatuses, { allowCancelled: true })
+      ) {
+        return res.status(400).json({
+          error: `Nieprawidłowy stan zadania: "${String(allowed.status)}".`,
+        });
+      }
+
       const projKey = targetProject?.key || 'ZAD';
       const existingCount = (appState.tasks || []).filter((t: any) => t.projectId === targetProject.id).length;
 
@@ -123,22 +179,50 @@ export function registerTaskRoutes(
           reporterId: caller.id,
           projectKey: projKey,
           existingCount,
+          defaultStatus: getDefaultTaskStatusId(taskStatuses),
+          taskStatuses,
         });
       } catch (err: any) {
         return res.status(400).json({ error: err.message });
       }
 
-      reconcileLeafTaskConsistency(newTask, { hasSubtasks: false });
+      const nowIso = newTask.createdAt || new Date().toISOString();
+      const timezone = settingsService.getEffectiveReminderSettings().timezone;
+      const todayIso = getTodayIsoInTimezone(timezone);
+      if (newTask.status === 'waiting' && Number(newTask.progress) > 1) {
+        activateWaitingTask(newTask, todayIso, { nowIso });
+      }
+
+      reconcileLeafTaskConsistency(newTask, {
+        previousStatus: '',
+        hasSubtasks: false,
+        taskStatuses,
+        nowIso,
+      });
       appState.tasks.unshift(newTask);
       recomputeProjectProgress(appState, targetProject.id, {
         weighting: settingsService.getEffectiveProgressWeighting(),
+        taskStatuses,
       });
+      const affectedTaskIds = new Set<string>();
+      maybeActivateWaitingParentTasks(
+        appState,
+        targetProject.id,
+        todayIso,
+        nowIso,
+        caller,
+        affectedTaskIds
+      );
       const activatedProject = maybeAutoActivateWaitingProject(
         appState,
         targetProject.id,
         caller,
-        newTask.createdAt || new Date().toISOString()
+        nowIso
       );
+      const affectedTasks =
+        affectedTaskIds.size > 0
+          ? (appState.tasks || []).filter((t: any) => affectedTaskIds.has(t.id))
+          : [];
       const newRev = stateStore.bumpStateRevision();
       await stateStore.saveStateAtomicAsync();
 
@@ -146,6 +230,7 @@ export function registerTaskRoutes(
         success: true,
         task: newTask,
         revision: newRev,
+        ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
         ...(activatedProject
           ? { activatedProjects: [filterProjectForUser(activatedProject, caller, permConfig)] }
           : {}),
@@ -215,6 +300,16 @@ export function registerTaskRoutes(
         return res.status(400).json({ error: err.message });
       }
 
+      const taskStatuses = appState.variables?.taskStatuses;
+      if (
+        allowedUpdates.status !== undefined &&
+        !isValidTaskStatus(allowedUpdates.status, taskStatuses, { allowCancelled: true })
+      ) {
+        return res.status(400).json({
+          error: `Nieprawidłowy stan zadania: "${String(allowedUpdates.status)}".`,
+        });
+      }
+
       if (
         Object.prototype.hasOwnProperty.call(allowedUpdates, 'progress') &&
         allowedUpdates.progress !== undefined &&
@@ -260,6 +355,11 @@ export function registerTaskRoutes(
       const oldProjectId = task.projectId;
       const oldParentId = typeof task.parentId === 'string' && task.parentId.trim() ? task.parentId.trim() : null;
       const previousStatus = task.status;
+      const hasExplicitStartDate =
+        typeof allowedUpdates.startDate === 'string' && allowedUpdates.startDate.trim().length > 0;
+      const hasExplicitDueDate =
+        typeof allowedUpdates.dueDate === 'string' && allowedUpdates.dueDate.trim().length > 0;
+
       for (const [key, value] of Object.entries(allowedUpdates)) {
         if (key === 'parentId' && value === undefined) {
           delete task.parentId;
@@ -269,10 +369,32 @@ export function registerTaskRoutes(
       }
 
       const nowIso = new Date().toISOString();
+      const timezone = settingsService.getEffectiveReminderSettings().timezone;
+      const todayIso = getTodayIsoInTimezone(timezone);
+      const isManualWaitingToInProgress =
+        previousStatus === 'waiting' && allowedUpdates.status === 'in_progress';
+      const isManualMoveIntoWaiting =
+        previousStatus !== 'waiting' && allowedUpdates.status === 'waiting';
+
+      if (isManualWaitingToInProgress) {
+        activateWaitingTask(task, todayIso, {
+          nowIso,
+          forceManual: true,
+          preserveExplicitDates: hasExplicitStartDate || hasExplicitDueDate,
+        });
+      } else if (!isManualMoveIntoWaiting && task.status === 'waiting' && Number(task.progress) > 1) {
+        activateWaitingTask(task, todayIso, {
+          nowIso,
+          preserveExplicitDates: hasExplicitStartDate || hasExplicitDueDate,
+        });
+      }
+
       const isParentAfterPatch = hasDirectSubtasks(appState.tasks || [], task.id);
       const leafSync = reconcileLeafTaskConsistency(task, {
         previousStatus,
         hasSubtasks: isParentAfterPatch,
+        taskStatuses,
+        nowIso,
       });
 
       task.revision = (task.revision || 1) + 1;
@@ -307,7 +429,7 @@ export function registerTaskRoutes(
             oldParentId,
             newParentId: null,
             projectId: oldProjectId,
-            progressOptions: { weighting: progressWeighting },
+            progressOptions: { weighting: progressWeighting, taskStatuses },
             nowIso,
           });
           const statusSet = new Set(oldProjRec.changedStatusParentIds);
@@ -316,6 +438,11 @@ export function registerTaskRoutes(
             if (!target || target.id === task.id) continue;
             if (statusSet.has(target.id)) {
               target.status = updatedItem.status;
+              if ((updatedItem as any).completedAt) {
+                target.completedAt = (updatedItem as any).completedAt;
+              } else {
+                delete target.completedAt;
+              }
               target.updatedAt = nowIso;
               target.revision = (target.revision || 1) + 1;
               affectedTaskIds.add(target.id);
@@ -328,7 +455,7 @@ export function registerTaskRoutes(
           oldParentId: oldProjectId === task.projectId ? oldParentId : null,
           newParentId,
           projectId: task.projectId,
-          progressOptions: { weighting: progressWeighting },
+          progressOptions: { weighting: progressWeighting, taskStatuses },
           nowIso,
         });
         const statusSet = new Set(rec.changedStatusParentIds);
@@ -338,6 +465,11 @@ export function registerTaskRoutes(
           if (!target || target.id === task.id) continue;
           if (statusSet.has(target.id)) {
             target.status = updatedItem.status;
+            if ((updatedItem as any).completedAt) {
+              target.completedAt = (updatedItem as any).completedAt;
+            } else {
+              delete target.completedAt;
+            }
             target.updatedAt = nowIso;
             target.revision = (target.revision || 1) + 1;
             affectedTaskIds.add(target.id);
@@ -351,12 +483,34 @@ export function registerTaskRoutes(
 
       const activatedProjectsRaw: any[] = [];
       if (oldProjectId) {
-        recomputeProjectProgress(appState, oldProjectId, { weighting: progressWeighting });
+        recomputeProjectProgress(appState, oldProjectId, {
+          weighting: progressWeighting,
+          taskStatuses,
+        });
+        maybeActivateWaitingParentTasks(
+          appState,
+          oldProjectId,
+          todayIso,
+          nowIso,
+          caller,
+          affectedTaskIds
+        );
         const actOld = maybeAutoActivateWaitingProject(appState, oldProjectId, caller, nowIso);
         if (actOld) activatedProjectsRaw.push(actOld);
       }
       if (task.projectId && task.projectId !== oldProjectId) {
-        recomputeProjectProgress(appState, task.projectId, { weighting: progressWeighting });
+        recomputeProjectProgress(appState, task.projectId, {
+          weighting: progressWeighting,
+          taskStatuses,
+        });
+        maybeActivateWaitingParentTasks(
+          appState,
+          task.projectId,
+          todayIso,
+          nowIso,
+          caller,
+          affectedTaskIds
+        );
         const actNew = maybeAutoActivateWaitingProject(appState, task.projectId, caller, nowIso);
         if (actNew) activatedProjectsRaw.push(actNew);
       }
@@ -433,6 +587,7 @@ export function registerTaskRoutes(
       if (deletedProjectId) {
         recomputeProjectProgress(appState, deletedProjectId, {
           weighting: settingsService.getEffectiveProgressWeighting(),
+          taskStatuses: appState.variables?.taskStatuses,
         });
         maybeAutoActivateWaitingProject(
           appState,

@@ -7,6 +7,7 @@ export const PRIORITY_LABELS: Record<string, string> = {
 };
 
 export const STATUS_LABELS: Record<string, string> = {
+  waiting: 'Oczekujący',
   to_do: 'Do zrobienia',
   in_progress: 'W toku',
   review: 'Do weryfikacji',

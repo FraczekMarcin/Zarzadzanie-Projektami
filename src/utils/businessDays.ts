@@ -1,6 +1,7 @@
-import { Task } from '../types';
-import { getTodayIso } from './today';
-import { isPolishHoliday } from './polishHolidays';
+import type { Task, TaskStatusOption } from '../types/index.js';
+import { getTodayIso } from './today.js';
+import { isPolishHoliday } from './polishHolidays.js';
+import { isTaskStatusClosed } from './taskMeta.js';
 
 /**
  * Checks if a given Date is a working business day (not weekend and not a Polish statutory public holiday).
@@ -81,8 +82,17 @@ export function addBusinessDays(dateStr: string, n: number): string {
 /**
  * Returns true if a task has an official statutory deadline approaching within 3 business days or overdue.
  */
-export function isApproachingOfficialDeadline(task: Task, fromDateStr: string = getTodayIso()): boolean {
-  if (!task.isOfficialDeadline || task.status === 'done') {
+export function isApproachingOfficialDeadline(
+  task: Task,
+  fromDateStr: string = getTodayIso(),
+  taskStatuses?: readonly TaskStatusOption[] | null
+): boolean {
+  if (
+    !task.isOfficialDeadline ||
+    task.status === 'waiting' ||
+    (task.status as string) === 'cancelled' ||
+    isTaskStatusClosed(task.status, taskStatuses)
+  ) {
     return false;
   }
   const remaining = getBusinessDaysRemaining(task.dueDate, fromDateStr);

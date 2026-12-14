@@ -64,7 +64,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
   const bootState = stateStore.getAppState();
   if (bootState) {
     const ensuredBootState = stateStore.ensureStateStructure();
-    const { fixedCount } = reconcileLeafTasksConsistency(ensuredBootState.tasks);
+    const bootTaskStatuses = ensuredBootState.variables?.taskStatuses;
+    const { fixedCount } = reconcileLeafTasksConsistency(ensuredBootState.tasks, {
+      taskStatuses: bootTaskStatuses,
+    });
     if (fixedCount > 0) {
       logger.info(
         `[Server] Migracja spójności postępu i statusu zadań: naprawiono ${fixedCount} zadań liściowych.`
@@ -72,6 +75,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     }
     const { changed } = recomputeAllProjectsProgress(ensuredBootState, {
       weighting: settingsService.getEffectiveProgressWeighting(),
+      taskStatuses: bootTaskStatuses,
     });
     const clientMigration = migrateClientsOnStartup(ensuredBootState);
     if (clientMigration.changed) {

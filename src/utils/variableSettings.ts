@@ -5,6 +5,7 @@ import type {
   ProjectStatusOption,
   ProjectSubtypeOption,
   ProjectTypeOption,
+  TaskStatusOption,
 } from '../types';
 import {
   DEFAULT_DEADLINE_TIMEZONE,
@@ -20,6 +21,7 @@ import {
   DEFAULT_PROJECT_PRIORITIES,
   DEFAULT_PROJECT_STATUSES,
   DEFAULT_PROJECT_TYPES,
+  DEFAULT_TASK_STATUSES,
   DEFAULT_TASK_TYPES,
   DEFAULT_VAT_RATES,
   normalizeVariablesState,
@@ -40,6 +42,7 @@ export type {
   ProjectSubtypeOption,
   ProjectTypeOption,
   ServerVariablesState,
+  TaskStatusOption,
   TaskTypeColor,
   TaskTypeDefinition,
   VatRateOption,
@@ -53,6 +56,7 @@ export {
   DEFAULT_PROJECT_PRIORITIES,
   DEFAULT_PROJECT_STATUSES,
   DEFAULT_PROJECT_TYPES,
+  DEFAULT_TASK_STATUSES,
   DEFAULT_TASK_TYPES,
   DEFAULT_VAT_RATES,
   SYSTEM_CONTRACTOR_CATEGORY_ID,
@@ -113,6 +117,7 @@ export function setServerVariables(incoming: Partial<ServerVariablesState> | nul
     vatRates: normalized.vatRates,
     clients,
     taskTypes: normalized.taskTypes,
+    taskStatuses: normalized.taskStatuses,
     projectStatuses: normalized.projectStatuses,
     projectPriorities: normalized.projectPriorities,
     projectTypes: normalized.projectTypes,
@@ -144,6 +149,10 @@ export function getClients(): ClientRecord[] {
 
 export function getTaskTypes(): TaskTypeDefinition[] {
   return currentVariablesState.taskTypes;
+}
+
+export function getTaskStatuses(): TaskStatusOption[] {
+  return currentVariablesState.taskStatuses;
 }
 
 export function getProjectStatuses(): ProjectStatusOption[] {

@@ -1,9 +1,13 @@
+import type { TaskStatusOption } from '../types/index.js';
+import { isTaskStatusClosed } from './taskMeta.js';
+
 export type ProgressWeighting = 'estimate' | 'equal';
 
 export const DEFAULT_PROGRESS_WEIGHTING: ProgressWeighting = 'estimate';
 
 export interface ProgressOptions {
   weighting?: ProgressWeighting;
+  taskStatuses?: readonly TaskStatusOption[] | null;
 }
 
 export interface ProgressTaskLike {
@@ -79,19 +83,23 @@ export function getTaskWeight(
   return 1;
 }
 
-function clampLeafProgress(task: ProgressTaskLike): number {
-  if (task.status === 'done') return 100;
+function clampLeafProgress(
+  task: ProgressTaskLike,
+  taskStatuses?: readonly TaskStatusOption[] | null
+): number {
+  if (isTaskStatusClosed(task.status, taskStatuses)) return 100;
   const raw = Number(task.progress);
   if (!Number.isFinite(raw)) return 0;
   return Math.max(0, Math.min(100, Math.round(raw)));
 }
 
 function computeWeightedAverage(
-  entries: ReadonlyArray<{ progress: number; weight: number; status?: string }>
+  entries: ReadonlyArray<{ progress: number; weight: number; status?: string }>,
+  taskStatuses?: readonly TaskStatusOption[] | null
 ): number {
   if (entries.length === 0) return 0;
 
-  const allDone = entries.every((entry) => entry.status === 'done');
+  const allDone = entries.every((entry) => isTaskStatusClosed(entry.status, taskStatuses));
   if (allDone) return 100;
 
   let weightedSum = 0;
@@ -169,14 +177,14 @@ export function computeProgressMap(
 
     let result: number;
     if (directChildren.length === 0) {
-      result = clampLeafProgress(task);
+      result = clampLeafProgress(task, options.taskStatuses);
     } else {
       const childEntries = directChildren.map((child) => ({
         progress: evaluate(child.id),
         weight: getTaskWeight(child, weighting),
         status: child.status,
       }));
-      result = computeWeightedAverage(childEntries);
+      result = computeWeightedAverage(childEntries, options.taskStatuses);
     }
 
     visiting.delete(taskId);
@@ -211,7 +219,10 @@ export function computeProjectProgress(
   }
 
   const activeIds = new Set(activeTasks.map((t) => t.id));
-  const progressMap = computeProgressMap(activeTasks, { weighting });
+  const progressMap = computeProgressMap(activeTasks, {
+    weighting,
+    taskStatuses: options.taskStatuses,
+  });
 
   let topLevelTasks = activeTasks.filter((t) => {
     const rawParentId = typeof t.parentId === 'string' ? t.parentId.trim() : '';
@@ -224,12 +235,12 @@ export function computeProjectProgress(
   }
 
   const entries = topLevelTasks.map((task) => ({
-    progress: progressMap.get(task.id) ?? clampLeafProgress(task),
+    progress: progressMap.get(task.id) ?? clampLeafProgress(task, options.taskStatuses),
     weight: getTaskWeight(task, weighting),
     status: task.status,
   }));
 
-  return computeWeightedAverage(entries);
+  return computeWeightedAverage(entries, options.taskStatuses);
 }
 
 export function hasDirectSubtasks(
@@ -252,7 +263,8 @@ export function hasDirectSubtasks(
 export function getSubtaskProgressSummary(
   tasks: readonly ProgressTaskLike[],
   taskId: string,
-  weighting: ProgressWeighting = DEFAULT_PROGRESS_WEIGHTING
+  weighting: ProgressWeighting = DEFAULT_PROGRESS_WEIGHTING,
+  taskStatuses?: readonly TaskStatusOption[] | null
 ): SubtaskProgressSummary {
   const normalizedWeighting = normalizeProgressWeighting(weighting);
   const target = Array.isArray(tasks) ? tasks.find((t) => t && t.id === taskId) : undefined;
@@ -266,7 +278,7 @@ export function getSubtaskProgressSummary(
       (!target || sameProjectScope(t, target))
   );
 
-  const done = direct.filter((t) => t.status === 'done').length;
+  const done = direct.filter((t) => isTaskStatusClosed(t.status, taskStatuses)).length;
   const weightLabel = normalizedWeighting === 'equal' ? 'wagi: równe' : 'wagi: godziny';
   return {
     total: direct.length,
@@ -342,6 +354,8 @@ export function recomputeAllProjectsProgress(
 export interface ReconcileLeafOptions {
   previousStatus?: unknown;
   hasSubtasks?: boolean;
+  taskStatuses?: readonly TaskStatusOption[] | null;
+  nowIso?: string;
 }
 
 export interface ReconcileLeafResult {
@@ -352,12 +366,12 @@ export interface ReconcileLeafResult {
 /**
  * Zapewnia spójność statusu i postępu zadania liściowego (bez aktywnych podzadań):
  * - zadania cancelled oraz zadania nadrzędne (hasSubtasks=true) nie są zmieniane;
- * - zmiana statusu z 'done' na inny (nie 'cancelled') przy progress=100 ustawia progress na 99;
- * - status 'done' ustawia progress na 100;
- * - progress=100 i status inny niż 'done'/'cancelled' ustawia status na 'done'.
+ * - zmiana statusu z zamkniętego na niezamknięty (nie 'cancelled') przy progress=100 ustawia progress na 99;
+ * - status zamknięty ustawia progress na 100;
+ * - progress=100 i status niezamknięty (nie 'cancelled') ustawia status na 'done'.
  */
 export function reconcileLeafTaskConsistency(
-  task: { status?: unknown; progress?: unknown } | null | undefined,
+  task: { status?: unknown; progress?: unknown; completedAt?: unknown } | null | undefined,
   options: ReconcileLeafOptions = {}
 ): ReconcileLeafResult {
   if (!task || options.hasSubtasks || isCancelledTask(task)) {
@@ -369,28 +383,45 @@ export function reconcileLeafTaskConsistency(
     ? Math.max(0, Math.min(100, Math.round(rawNum)))
     : 0;
 
-  if (options.previousStatus === 'done' && task.status !== 'done') {
+  const taskStatuses = options.taskStatuses;
+  const prevStatusStr = typeof options.previousStatus === 'string' ? options.previousStatus : undefined;
+  const currStatusStr = typeof task.status === 'string' ? task.status : undefined;
+  const wasClosed = isTaskStatusClosed(prevStatusStr, taskStatuses);
+  const isClosedNow = isTaskStatusClosed(currStatusStr, taskStatuses);
+
+  if (wasClosed && !isClosedNow) {
+    let changed = false;
+    if (task.completedAt) {
+      delete task.completedAt;
+      changed = true;
+    }
     if (clamped === 100) {
-      const changed = task.progress !== 99;
+      if (task.progress !== 99) changed = true;
       task.progress = 99;
       return { changed, statusChangedToDone: false };
     }
     if (typeof task.progress === 'number' && task.progress !== clamped) {
       task.progress = clamped;
-      return { changed: true, statusChangedToDone: false };
+      changed = true;
     }
-    return { changed: false, statusChangedToDone: false };
+    return { changed, statusChangedToDone: false };
   }
 
-  if (task.status === 'done') {
+  if (isClosedNow) {
     const changed = task.progress !== 100;
     task.progress = 100;
+    if ((changed || (options.previousStatus !== undefined && !wasClosed)) && !task.completedAt) {
+      task.completedAt = options.nowIso || new Date().toISOString();
+    }
     return { changed, statusChangedToDone: false };
   }
 
   if (clamped === 100) {
     task.status = 'done';
     task.progress = 100;
+    if (!task.completedAt) {
+      task.completedAt = options.nowIso || new Date().toISOString();
+    }
     return { changed: true, statusChangedToDone: true };
   }
 
@@ -409,7 +440,7 @@ export function reconcileLeafTaskConsistency(
  */
 export function reconcileLeafTasksConsistency(
   tasks: any[] | null | undefined,
-  options: { projectId?: string } = {}
+  options: { projectId?: string; taskStatuses?: readonly TaskStatusOption[] | null; nowIso?: string } = {}
 ): { fixedCount: number; fixedTaskIds: string[] } {
   if (!Array.isArray(tasks) || tasks.length === 0) {
     return { fixedCount: 0, fixedTaskIds: [] };
@@ -440,7 +471,11 @@ export function reconcileLeafTasksConsistency(
     if (isCancelledTask(task)) continue;
     if (parentIdsWithActiveChildren.has(task.id)) continue;
 
-    const { changed } = reconcileLeafTaskConsistency(task, { hasSubtasks: false });
+    const { changed } = reconcileLeafTaskConsistency(task, {
+      hasSubtasks: false,
+      taskStatuses: options.taskStatuses,
+      nowIso: options.nowIso,
+    });
     if (changed) {
       fixedTaskIds.push(task.id);
     }

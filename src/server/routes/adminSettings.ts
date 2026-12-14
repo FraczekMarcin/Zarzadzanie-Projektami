@@ -7,6 +7,7 @@ import {
   findProjectTypeUsage,
   normalizeProjectTypes,
 } from '../../utils/projectMeta.js';
+import { findTaskStatusUsage } from '../../utils/taskMeta.js';
 import {
   findTaskTypeUsage,
   findVatRateUsage,
@@ -142,6 +143,7 @@ export function registerAdminSettingsRoutes(
           const appState = stateStore.ensureStateStructure();
           recomputeAllProjectsProgress(appState, {
             weighting: settingsService.getEffectiveProgressWeighting(),
+            taskStatuses: appState.variables?.taskStatuses,
           });
           stateStore.bumpStateRevision();
           await stateStore.saveStateAtomicAsync();
@@ -310,6 +312,32 @@ export function registerAdminSettingsRoutes(
                   key: p.key || '',
                   name: p.name || '',
                 })),
+              });
+            }
+          }
+        }
+      }
+
+      if (validation.patch.taskStatuses) {
+        const nextTaskStatusIds = new Set(validation.patch.taskStatuses.map((s) => s.id));
+        const prevTaskStatuses = Array.isArray(prevVariables.taskStatuses)
+          ? prevVariables.taskStatuses
+          : [];
+        const tasks = Array.isArray(appState.tasks) ? appState.tasks : [];
+        for (const prevStatus of prevTaskStatuses) {
+          if (!nextTaskStatusIds.has(prevStatus.id)) {
+            const usage = findTaskStatusUsage(prevStatus.id, { tasks });
+            if (usage.tasksCount > 0) {
+              const sample = usage.sampleTasks
+                .slice(0, 5)
+                .map((t) => `${t.code || t.id}${t.title ? ` (${t.title})` : ''}`)
+                .join(', ');
+              const suffix = usage.tasksCount > 5 ? ` i ${usage.tasksCount - 5} innych` : '';
+              return res.status(409).json({
+                error: `Nie można usunąć stanu zadania "${prevStatus.label}", ponieważ jest używany przez zadania (${usage.tasksCount}): ${sample}${suffix}.`,
+                field: 'taskStatuses',
+                tasksCount: usage.tasksCount,
+                inUseTasks: usage.sampleTasks,
               });
             }
           }
@@ -550,6 +578,7 @@ export function registerAdminSettingsRoutes(
         'clients',
         'contractorCategories',
         'taskTypes',
+        'taskStatuses',
         'projectStatuses',
         'projectPriorities',
         'projectTypes',

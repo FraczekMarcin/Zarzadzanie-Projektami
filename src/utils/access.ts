@@ -1,4 +1,12 @@
-import type { PermissionConfig, Project, Task, Comment, ActivityLog, User } from '../types/index.js';
+import type {
+  PermissionConfig,
+  Project,
+  Task,
+  TaskStatusOption,
+  Comment,
+  ActivityLog,
+  User,
+} from '../types/index.js';
 import {
   ALL_PERMISSIONS,
   can,
@@ -12,6 +20,7 @@ import {
 import { filterClientsForUser } from './clients.js';
 import { filterContractorsForUser } from './contractors.js';
 import { normalizeDeliverablesList } from './deliverables.js';
+import { getDefaultTaskStatusId } from './taskMeta.js';
 
 /**
  * Lista pól projektu o charakterze finansowym oraz danych klienta / zamawiającego,
@@ -796,6 +805,8 @@ export interface BuildNewTaskOptions {
   now?: string;
   id?: string;
   code?: string;
+  defaultStatus?: string;
+  taskStatuses?: readonly TaskStatusOption[] | null;
 }
 
 /**
@@ -831,6 +842,8 @@ export function buildNewTaskRecord(
   let customId: string | undefined;
   let customNow: string | undefined;
   let customCode: string | undefined;
+  let defaultStatus: string | undefined;
+  let taskStatuses: readonly TaskStatusOption[] | null | undefined;
 
   if (
     arg2 === undefined &&
@@ -849,6 +862,8 @@ export function buildNewTaskRecord(
     customId = opts.id;
     customNow = opts.now;
     customCode = opts.code;
+    defaultStatus = opts.defaultStatus;
+    taskStatuses = opts.taskStatuses;
   } else {
     body = arg1;
     if (arg2 && typeof arg2 === 'object' && 'id' in arg2) {
@@ -900,7 +915,7 @@ export function buildNewTaskRecord(
     reporterId: reporterId || caller?.id || '',
     type: allowed.type || 'task',
     priority: allowed.priority || 'normal',
-    status: allowed.status || 'to_do',
+    status: allowed.status || defaultStatus || getDefaultTaskStatusId(taskStatuses),
     progress: typeof allowed.progress === 'number' ? allowed.progress : 0,
     startDate: allowed.startDate || now.slice(0, 10),
     dueDate: allowed.dueDate || now.slice(0, 10),

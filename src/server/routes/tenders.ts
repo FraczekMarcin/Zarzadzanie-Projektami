@@ -717,6 +717,7 @@ export function registerTenderRoutes(
 
           recomputeProjectProgress(appState, buildResult.project.id, {
             weighting: normalizeProgressWeighting(appState.progressWeighting),
+            taskStatuses: appState.variables?.taskStatuses,
           });
 
           const timezone = settingsService?.getEffectiveReminderSettings().timezone;

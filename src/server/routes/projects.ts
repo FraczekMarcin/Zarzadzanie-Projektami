@@ -707,6 +707,7 @@ export function registerProjectRoutes(
 
         recomputeProjectProgress(appState, newProject.id, {
           weighting: settingsService.getEffectiveProgressWeighting(),
+          taskStatuses: appState.variables?.taskStatuses,
         });
 
         const timezone = settingsService.getEffectiveReminderSettings().timezone;
@@ -1315,6 +1316,7 @@ export function registerProjectRoutes(
 
       recomputeProjectProgress(appState, project.id, {
         weighting: settingsService.getEffectiveProgressWeighting(),
+        taskStatuses: appState.variables?.taskStatuses,
       });
 
       const patchNowIso = new Date().toISOString();

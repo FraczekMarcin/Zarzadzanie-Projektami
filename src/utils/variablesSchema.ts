@@ -5,6 +5,7 @@ import type {
   ProjectStatusOption,
   ProjectSubtypeOption,
   ProjectTypeOption,
+  TaskStatusOption,
 } from '../types/index.js';
 import { hasForbiddenKeys } from './access.js';
 import {
@@ -30,12 +31,18 @@ import {
   normalizeProjectStatuses,
   normalizeProjectTypes,
 } from './projectMeta.js';
+import {
+  DEFAULT_TASK_STATUSES,
+  SYSTEM_TASK_STATUS_IDS,
+  normalizeTaskStatuses,
+} from './taskMeta.js';
 
 export {
   DEFAULT_PROJECT_DEADLINE_SETTINGS,
   DEFAULT_PROJECT_PRIORITIES,
   DEFAULT_PROJECT_STATUSES,
   DEFAULT_PROJECT_TYPES,
+  DEFAULT_TASK_STATUSES,
   PROJECT_DEADLINE_LIMITS,
 };
 
@@ -77,6 +84,7 @@ export interface ServerVariablesState {
   vatRates: VatRateOption[];
   clients: ClientRecord[];
   taskTypes: TaskTypeDefinition[];
+  taskStatuses: TaskStatusOption[];
   projectStatuses: ProjectStatusOption[];
   projectPriorities: ProjectPriorityOption[];
   projectTypes: ProjectTypeOption[];
@@ -194,6 +202,7 @@ export const VARIABLES_LIMITS = {
   contractorCategoryIdMax: 50,
   contractorCategoryLabelMax: 80,
   projectStatusesMax: PROJECT_META_MAX_ITEMS,
+  taskStatusesMax: PROJECT_META_MAX_ITEMS,
   projectPrioritiesMax: PROJECT_META_MAX_ITEMS,
   projectMetaLabelMax: PROJECT_META_LABEL_MAX,
   projectMetaIdMax: PROJECT_META_ID_MAX,
@@ -251,6 +260,7 @@ export function createDefaultVariablesState(): ServerVariablesState {
     vatRates: DEFAULT_VAT_RATES.map((v) => ({ ...v })),
     clients: DEFAULT_CLIENTS.map((c) => ({ ...c })),
     taskTypes: DEFAULT_TASK_TYPES.map((t) => ({ ...t })),
+    taskStatuses: DEFAULT_TASK_STATUSES.map((s) => ({ ...s })),
     projectStatuses: DEFAULT_PROJECT_STATUSES.map((s) => ({ ...s })),
     projectPriorities: DEFAULT_PROJECT_PRIORITIES.map((p) => ({ ...p })),
     projectTypes: DEFAULT_PROJECT_TYPES.map((pt) => ({
@@ -306,6 +316,7 @@ export function normalizeVariablesState(raw: any): ServerVariablesState {
         })
     : defaults.taskTypes;
 
+  const taskStatuses = normalizeTaskStatuses(raw.taskStatuses);
   const projectStatuses = normalizeProjectStatuses(raw.projectStatuses);
   const projectPriorities = normalizeProjectPriorities(raw.projectPriorities);
   const projectTypes = normalizeProjectTypes(raw.projectTypes);
@@ -327,6 +338,7 @@ export function normalizeVariablesState(raw: any): ServerVariablesState {
     vatRates,
     clients,
     taskTypes,
+    taskStatuses,
     projectStatuses,
     projectPriorities,
     projectTypes,
@@ -358,6 +370,7 @@ export function validateVariablesUpdate(body: any): VariablesValidationResult {
   const hasVatRates = body.vatRates !== undefined;
   const hasClients = body.clients !== undefined;
   const hasTaskTypes = body.taskTypes !== undefined;
+  const hasTaskStatuses = body.taskStatuses !== undefined;
   const hasProjectStatuses = body.projectStatuses !== undefined;
   const hasProjectPriorities = body.projectPriorities !== undefined;
   const hasProjectTypes = body.projectTypes !== undefined;
@@ -369,6 +382,7 @@ export function validateVariablesUpdate(body: any): VariablesValidationResult {
     !hasVatRates &&
     !hasClients &&
     !hasTaskTypes &&
+    !hasTaskStatuses &&
     !hasProjectStatuses &&
     !hasProjectPriorities &&
     !hasProjectTypes &&
@@ -757,6 +771,121 @@ export function validateVariablesUpdate(body: any): VariablesValidationResult {
       }
       if (errors.length === 0) {
         patch.projectStatuses = normalizedStatuses.sort(
+          (a, b) => a.order - b.order || a.label.localeCompare(b.label, 'pl')
+        );
+      }
+    }
+  }
+
+  // 4b. Walidacja stanów zadań
+  if (hasTaskStatuses) {
+    if (!Array.isArray(body.taskStatuses)) {
+      errors.push('Pole taskStatuses musi być tablicą.');
+    } else if (body.taskStatuses.length === 0) {
+      errors.push('Lista stanów zadań nie może być pusta.');
+    } else if (body.taskStatuses.length > VARIABLES_LIMITS.taskStatusesMax) {
+      errors.push(
+        `Lista stanów zadań może zawierać maksymalnie ${VARIABLES_LIMITS.taskStatusesMax} pozycji.`
+      );
+    } else {
+      const normalizedTaskStatuses: TaskStatusOption[] = [];
+      const seenIds = new Set<string>();
+      const seenLabels = new Set<string>();
+      let defaultCount = 0;
+
+      for (let i = 0; i < body.taskStatuses.length; i++) {
+        const item = body.taskStatuses[i];
+        if (!item || typeof item !== 'object' || Array.isArray(item) || hasForbiddenKeys(item)) {
+          errors.push(`Nieprawidłowy format stanu zadania na pozycji ${i + 1}.`);
+          break;
+        }
+
+        const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+        if (!rawId) {
+          errors.push('Każdy stan zadania musi posiadać identyfikator (id).');
+          break;
+        }
+        if (rawId.length > VARIABLES_LIMITS.projectMetaIdMax) {
+          errors.push(
+            `Identyfikator stanu zadania nie może przekraczać ${VARIABLES_LIMITS.projectMetaIdMax} znaków.`
+          );
+          break;
+        }
+        if (seenIds.has(rawId)) {
+          errors.push(`Duplikat identyfikatora stanu zadania "${rawId}".`);
+          break;
+        }
+        seenIds.add(rawId);
+
+        if (typeof item.label !== 'string' || !item.label.trim()) {
+          errors.push('Etykieta stanu zadania nie może być pusta.');
+          break;
+        }
+        const label = item.label.trim();
+        if (label.length > VARIABLES_LIMITS.projectMetaLabelMax) {
+          errors.push(
+            `Etykieta stanu zadania nie może przekraczać ${VARIABLES_LIMITS.projectMetaLabelMax} znaków.`
+          );
+          break;
+        }
+        const labelKey = label.toLowerCase();
+        if (seenLabels.has(labelKey)) {
+          errors.push(`Etykieta stanu zadania "${label}" musi być unikalna.`);
+          break;
+        }
+        seenLabels.add(labelKey);
+
+        const color =
+          item.color === undefined || item.color === null ? 'slate' : item.color;
+        if (typeof color !== 'string' || !VALID_PROJECT_META_COLORS.has(color as any)) {
+          errors.push(`Nieprawidłowy kolor stanu zadania "${label}".`);
+          break;
+        }
+
+        const order = item.order === undefined ? i + 1 : item.order;
+        if (typeof order !== 'number' || !Number.isInteger(order)) {
+          errors.push(`Kolejność stanu zadania "${label}" musi być liczbą całkowitą.`);
+          break;
+        }
+
+        const isDefault = Boolean(item.isDefault);
+        if (isDefault) defaultCount += 1;
+
+        const isClosed = Boolean(item.isClosed);
+        if (rawId === 'done' && !isClosed) {
+          errors.push('Systemowy stan zadania "Ukończone" (done) musi mieć ustawione isClosed: true.');
+          break;
+        }
+
+        const isSystem = SYSTEM_TASK_STATUS_IDS.has(rawId);
+        const rec: TaskStatusOption = {
+          id: rawId,
+          label,
+          color: color as TaskStatusOption['color'],
+          order,
+          isDefault,
+          isClosed,
+          ...(isSystem ? { isSystem: true } : {}),
+        };
+        normalizedTaskStatuses.push(rec);
+      }
+
+      if (errors.length === 0) {
+        for (const sysId of SYSTEM_TASK_STATUS_IDS) {
+          if (!seenIds.has(sysId)) {
+            errors.push(`Nie można usunąć systemowego stanu zadania "${sysId}".`);
+            break;
+          }
+        }
+      }
+      if (errors.length === 0 && defaultCount !== 1) {
+        errors.push('Dokładnie jeden stan zadania musi być ustawiony jako domyślny.');
+      }
+      if (errors.length === 0 && !normalizedTaskStatuses.some((s) => !s.isClosed)) {
+        errors.push('Co najmniej jeden stan zadania musi być stanem otwartym (isClosed: false).');
+      }
+      if (errors.length === 0) {
+        patch.taskStatuses = normalizedTaskStatuses.sort(
           (a, b) => a.order - b.order || a.label.localeCompare(b.label, 'pl')
         );
       }

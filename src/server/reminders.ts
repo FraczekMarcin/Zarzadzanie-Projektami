@@ -219,7 +219,8 @@ export function createReminderService(deps: {
         users,
         currentMs,
         settings,
-        appState.variables?.projectStatuses
+        appState.variables?.projectStatuses,
+        appState.variables?.taskStatuses
       );
       const digestUserIds = new Set(digests.map((d) => d.user.id));
 
@@ -371,7 +372,8 @@ export function createReminderService(deps: {
       [previewUser],
       currentMs,
       settings,
-      appState.variables?.projectStatuses
+      appState.variables?.projectStatuses,
+      appState.variables?.taskStatuses
     );
     if (digests.length > 0) {
       const digest = digests[0];

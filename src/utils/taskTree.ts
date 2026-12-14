@@ -3,6 +3,7 @@ import {
   type ProgressOptions,
   type ProgressTaskLike,
 } from './progress.js';
+import { isTaskStatusClosed } from './taskMeta.js';
 
 export const MAX_TASK_DEPTH = 6;
 
@@ -293,20 +294,26 @@ export function reconcileParentCompletionOnReparent<
       continue;
     }
 
-    const allDone = directSubtasks.every((s) => s.status === 'done');
-    if (allDone && parent.status !== 'done') {
+    const allDone = directSubtasks.every((s) =>
+      isTaskStatusClosed(s.status, progressOptions.taskStatuses)
+    );
+    const parentIsClosed = isTaskStatusClosed(parent.status, progressOptions.taskStatuses);
+    if (allDone && !parentIsClosed) {
       working[idx] = {
         ...parent,
         status: 'done',
+        completedAt: (parent as any).completedAt || nowIso,
         updatedAt: nowIso,
-      };
+      } as T;
       changedStatusParentIds.push(pid);
-    } else if (!allDone && parent.status === 'done') {
-      working[idx] = {
+    } else if (!allDone && parentIsClosed) {
+      const reopened = {
         ...parent,
         status: 'in_progress',
         updatedAt: nowIso,
-      };
+      } as T & { completedAt?: string };
+      delete reopened.completedAt;
+      working[idx] = reopened;
       changedStatusParentIds.push(pid);
     }
   }

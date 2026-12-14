@@ -1,8 +1,16 @@
-import type { PermissionConfig, Project, ProjectStatusOption, Task, User } from '../types/index.js';
+import type {
+  PermissionConfig,
+  Project,
+  ProjectStatusOption,
+  Task,
+  TaskStatusOption,
+  User,
+} from '../types/index.js';
 import { PRIORITY_LABELS, STATUS_LABELS } from './labels.js';
 import { can } from './permissions.js';
 import { getProjectDisplayName, isProjectStatusClosed } from './projectMeta.js';
 import { escapeHtml, isValidIanaTimezone, localDateString } from './reminders.js';
+import { isTaskStatusClosed } from './taskMeta.js';
 
 export interface WeeklySummarySettings {
   enabled: boolean;
@@ -448,7 +456,8 @@ export function buildWeeklySummary(
   now: Date | number,
   settings: WeeklySummarySettings,
   projectStatuses?: ProjectStatusOption[] | null,
-  permissionConfig?: PermissionConfig | null
+  permissionConfig?: PermissionConfig | null,
+  taskStatuses?: TaskStatusOption[] | null
 ): UserWeeklySummary[] {
   const norm = normalizeWeeklySettings(settings);
   const todayStr = localDateString(now, norm.timezone);
@@ -498,7 +507,13 @@ export function buildWeeklySummary(
 
   for (const t of tasks || []) {
     if (!t || !t.id) continue;
-    if ((t.status as string) === 'done' || (t.status as string) === 'cancelled') continue;
+    if (
+      (t.status as string) === 'waiting' ||
+      (t.status as string) === 'cancelled' ||
+      isTaskStatusClosed(t.status, taskStatuses)
+    ) {
+      continue;
+    }
     const bucket = tasksByProject.get(t.projectId);
     if (!bucket) continue;
     if (parseDateOnlyUtcMs(t.dueDate) === null) continue;

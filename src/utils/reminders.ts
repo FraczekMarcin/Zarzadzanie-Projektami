@@ -1,6 +1,7 @@
-import type { Project, ProjectStatusOption, Task, User } from '../types/index.js';
+import type { Project, ProjectStatusOption, Task, TaskStatusOption, User } from '../types/index.js';
 import { PRIORITY_LABELS, STATUS_LABELS } from './labels.js';
 import { getProjectDisplayName, isProjectStatusClosed } from './projectMeta.js';
+import { isTaskStatusClosed } from './taskMeta.js';
 
 export const ALLOWED_REMINDER_DAYS: readonly number[] = [0, 1, 2, 3, 7] as const;
 
@@ -184,7 +185,8 @@ export function buildDigests(
   users: User[],
   now: Date | number,
   settings: ReminderSettings,
-  projectStatuses?: ProjectStatusOption[] | null
+  projectStatuses?: ProjectStatusOption[] | null,
+  taskStatuses?: TaskStatusOption[] | null
 ): UserDigest[] {
   const safeTz = isValidIanaTimezone(settings.timezone) ? settings.timezone.trim() : 'Europe/Warsaw';
   const todayStr = localDateString(now, safeTz);
@@ -214,7 +216,13 @@ export function buildDigests(
   const tasksByUser = new Map<string, Task[]>();
   for (const t of tasks || []) {
     if (!t || !t.assigneeId) continue;
-    if ((t.status as string) === 'done' || (t.status as string) === 'cancelled') continue;
+    if (
+      (t.status as string) === 'waiting' ||
+      (t.status as string) === 'cancelled' ||
+      isTaskStatusClosed(t.status, taskStatuses)
+    ) {
+      continue;
+    }
     if (!projectMap.has(t.projectId)) continue;
     const dueMs = parseDateOnlyUtcMs(t.dueDate);
     if (dueMs === null) continue;
