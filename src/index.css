@@ -117,22 +117,18 @@ html.dark .task-blocked-style {
 @keyframes projectDeadlineBlink {
   0%, 100% {
     background-color: rgba(254, 226, 226, 0.85);
-    box-shadow: inset 0 0 0 2px #dc2626;
   }
   50% {
     background-color: rgba(254, 242, 242, 0.25);
-    box-shadow: inset 0 0 0 1px rgba(220, 38, 38, 0.35);
   }
 }
 
 @keyframes projectDeadlineBlinkDark {
   0%, 100% {
     background-color: rgba(127, 29, 29, 0.52);
-    box-shadow: inset 0 0 0 2px #f87171;
   }
   50% {
     background-color: rgba(127, 29, 29, 0.14);
-    box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.35);
   }
 }
 
@@ -141,16 +137,15 @@ html.dark .task-blocked-style {
 }
 
 .animate-project-deadline-row > td {
-  animation: projectDeadlineBlink 1.4s ease-in-out infinite;
   box-shadow: inset 0 2px 0 #dc2626, inset 0 -2px 0 #dc2626;
 }
 
 .animate-project-deadline-row > td:first-child {
-  box-shadow: inset 2px 2px 0 #dc2626, inset 0 -2px 0 #dc2626;
+  box-shadow: inset 2px 0 0 #dc2626, inset 0 2px 0 #dc2626, inset 0 -2px 0 #dc2626;
 }
 
 .animate-project-deadline-row > td:last-child {
-  box-shadow: inset -2px 2px 0 #dc2626, inset 0 -2px 0 #dc2626;
+  box-shadow: inset -2px 0 0 #dc2626, inset 0 2px 0 #dc2626, inset 0 -2px 0 #dc2626;
 }
 
 html.dark .animate-project-deadline-row {
@@ -158,16 +153,15 @@ html.dark .animate-project-deadline-row {
 }
 
 html.dark .animate-project-deadline-row > td {
-  animation: projectDeadlineBlinkDark 1.4s ease-in-out infinite;
   box-shadow: inset 0 2px 0 #f87171, inset 0 -2px 0 #f87171;
 }
 
 html.dark .animate-project-deadline-row > td:first-child {
-  box-shadow: inset 2px 2px 0 #f87171, inset 0 -2px 0 #f87171;
+  box-shadow: inset 2px 0 0 #f87171, inset 0 2px 0 #f87171, inset 0 -2px 0 #f87171;
 }
 
 html.dark .animate-project-deadline-row > td:last-child {
-  box-shadow: inset -2px 2px 0 #f87171, inset 0 -2px 0 #f87171;
+  box-shadow: inset -2px 0 0 #f87171, inset 0 2px 0 #f87171, inset 0 -2px 0 #f87171;
 }
 
 .animate-project-deadline-tile {
@@ -190,11 +184,11 @@ html.dark .animate-project-deadline-tile {
 }
 
 .project-deadline-static-row > td:first-child {
-  box-shadow: inset 2px 2px 0 #dc2626, inset 0 -2px 0 #dc2626;
+  box-shadow: inset 2px 0 0 #dc2626, inset 0 2px 0 #dc2626, inset 0 -2px 0 #dc2626;
 }
 
 .project-deadline-static-row > td:last-child {
-  box-shadow: inset -2px 2px 0 #dc2626, inset 0 -2px 0 #dc2626;
+  box-shadow: inset -2px 0 0 #dc2626, inset 0 2px 0 #dc2626, inset 0 -2px 0 #dc2626;
 }
 
 html.dark .project-deadline-static-row {
@@ -206,11 +200,11 @@ html.dark .project-deadline-static-row > td {
 }
 
 html.dark .project-deadline-static-row > td:first-child {
-  box-shadow: inset 2px 2px 0 #f87171, inset 0 -2px 0 #f87171;
+  box-shadow: inset 2px 0 0 #f87171, inset 0 2px 0 #f87171, inset 0 -2px 0 #f87171;
 }
 
 html.dark .project-deadline-static-row > td:last-child {
-  box-shadow: inset -2px 2px 0 #f87171, inset 0 -2px 0 #f87171;
+  box-shadow: inset -2px 0 0 #f87171, inset 0 2px 0 #f87171, inset 0 -2px 0 #f87171;
 }
 
 .project-deadline-static-tile {
@@ -293,7 +287,6 @@ html.dark :where(a, button, input, select, textarea, summary, [tabindex], [role=
 
   .animate-official-deadline,
   .animate-project-deadline-row,
-  .animate-project-deadline-row > td,
   .animate-project-deadline-tile,
   .animate-modal-flash,
   .animate-pulse,
