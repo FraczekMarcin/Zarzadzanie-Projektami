@@ -8,6 +8,7 @@ import type {
 import { canAccessProject, canWrite } from '../utils/access.js';
 import { can, sanitizePermissionArray } from '../utils/permissions.js';
 import { getProjectDisplayName } from '../utils/projectMeta.js';
+import { clearOrphanedDeliverableTrancheLinks } from '../utils/deliverables.js';
 import { logger } from './logger.js';
 import type { StateStore } from './state.js';
 
@@ -601,6 +602,22 @@ export function restoreTrashEntry(
   ]);
 
   const restoredProject = deepClone(projectTemplate);
+  if (
+    Array.isArray(restoredProject.deliverables) &&
+    restoredProject.deliverables.some(
+      (d: any) => d && typeof d.trancheId === 'string' && d.trancheId.trim()
+    )
+  ) {
+    const validTrancheIds = new Set(
+      (Array.isArray(restoredProject.paymentTranches) ? restoredProject.paymentTranches : [])
+        .filter((t: any) => t && typeof t.id === 'string' && Boolean(t.id.trim()))
+        .map((t: any) => t.id.trim())
+    );
+    restoredProject.deliverables = clearOrphanedDeliverableTrancheLinks(
+      restoredProject.deliverables,
+      validTrancheIds
+    );
+  }
   restoredProject.revision = (typeof restoredProject.revision === 'number' ? restoredProject.revision : 1) + 1;
   appState.projects.push(restoredProject);
 

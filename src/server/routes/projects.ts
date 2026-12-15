@@ -26,6 +26,7 @@ import { activateWaitingProject, getTodayIsoInTimezone } from '../../utils/deadl
 import {
   SHORT_NAME_MAX,
   applyQuickDeliverableProgress,
+  clearOrphanedDeliverableTrancheLinks,
   copyTemplateDeliverablesToProject,
   getDefaultProjectPriorityId,
   getDefaultProjectStatusId,
@@ -261,6 +262,93 @@ export function buildFinanceAuditDetails(
     ...(Object.keys(scalars).length > 0 ? { scalars } : {}),
     ...(items.length > 0 ? { items } : {}),
   };
+}
+
+function collectValidTrancheIdSet(tranches: unknown): Set<string> {
+  const set = new Set<string>();
+  if (!Array.isArray(tranches)) return set;
+  for (const t of tranches) {
+    if (t && typeof t === 'object' && typeof (t as any).id === 'string' && (t as any).id.trim()) {
+      set.add((t as any).id.trim());
+    }
+  }
+  return set;
+}
+
+function applyTrancheSkipTransitions(params: {
+  prevTranches?: unknown;
+  nextTranches: unknown[];
+  actorId: string;
+  nowIso: string;
+}): {
+  tranches: any[];
+  newlySkipped: any[];
+  unskipped: any[];
+} {
+  const prevById = new Map<string, any>();
+  if (Array.isArray(params.prevTranches)) {
+    for (const prev of params.prevTranches) {
+      if (prev && typeof prev === 'object' && typeof (prev as any).id === 'string') {
+        prevById.set((prev as any).id, prev);
+      }
+    }
+  }
+  const newlySkipped: any[] = [];
+  const unskipped: any[] = [];
+  const tranches = params.nextTranches.map((rawTranche) => {
+    if (!rawTranche || typeof rawTranche !== 'object') return rawTranche;
+    const next: Record<string, any> = { ...(rawTranche as Record<string, any>) };
+    const prev = typeof next.id === 'string' ? prevById.get(next.id) : undefined;
+    if (next.isSkipped === true) {
+      const trimmedReason = typeof next.skipReason === 'string' ? next.skipReason.trim() : '';
+      if (trimmedReason) {
+        next.skipReason = trimmedReason;
+      } else {
+        delete next.skipReason;
+      }
+      if (prev && prev.isSkipped === true) {
+        next.skippedAt = prev.skippedAt || params.nowIso;
+        next.skippedBy = prev.skippedBy || params.actorId;
+      } else {
+        next.skippedAt = params.nowIso;
+        next.skippedBy = params.actorId;
+        newlySkipped.push(next);
+      }
+    } else {
+      if (prev && prev.isSkipped === true) {
+        unskipped.push(next);
+      }
+      delete next.isSkipped;
+      delete next.skippedAt;
+      delete next.skippedBy;
+      delete next.skipReason;
+    }
+    return next;
+  });
+  return { tranches, newlySkipped, unskipped };
+}
+
+function collectSkippedTrancheWarnings(
+  newlySkipped: readonly any[],
+  deliverables: unknown
+): string[] {
+  if (!Array.isArray(newlySkipped) || newlySkipped.length === 0) return [];
+  const warnings: string[] = [];
+  const delList = Array.isArray(deliverables) ? deliverables : [];
+  for (const t of newlySkipped) {
+    if (!t || typeof t !== 'object') continue;
+    if (typeof t.scheduledTaskId === 'string' && t.scheduledTaskId.trim()) {
+      const msg = 'Pominięto transzę z powiązanym zadaniem w harmonogramie';
+      if (!warnings.includes(msg)) warnings.push(msg);
+    }
+    const linkedCount = delList.filter((d: any) => d && d.trancheId === t.id).length;
+    if (linkedCount > 0) {
+      warnings.push(
+        `Pominięto transzę "${t.title}" powiązaną z elementami do odbioru (${linkedCount}).`
+      );
+    }
+  }
+  return warnings;
 }
 
 export function registerProjectRoutes(
@@ -548,11 +636,13 @@ export function registerProjectRoutes(
       }
 
       const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+      const postValidTrancheIds = collectValidTrancheIdSet(allowed.paymentTranches);
       let resolvedDeliverables = undefined;
       if (body.deliverables !== undefined) {
         const delValidation = validateProjectDeliverables(body.deliverables, {
           actorName,
           nowIso: now,
+          validTrancheIds: postValidTrancheIds,
         });
         if (!delValidation.ok) {
           return res.status(400).json({
@@ -565,6 +655,22 @@ export function registerProjectRoutes(
         }
       } else if (resolvedTemplate?.deliverables && resolvedTemplate.deliverables.length > 0) {
         resolvedDeliverables = copyTemplateDeliverablesToProject(resolvedTemplate.deliverables);
+      }
+
+      let postSkipWarnings: string[] = [];
+      let postSkippedTranches: any[] = [];
+      if (Array.isArray(allowed.paymentTranches)) {
+        const skipRes = applyTrancheSkipTransitions({
+          nextTranches: allowed.paymentTranches,
+          actorId: caller.id,
+          nowIso: now,
+        });
+        allowed.paymentTranches = skipRes.tranches;
+        postSkippedTranches = skipRes.newlySkipped;
+        postSkipWarnings = collectSkippedTrancheWarnings(
+          skipRes.newlySkipped,
+          resolvedDeliverables
+        );
       }
 
       const newProject: Record<string, any> = {
@@ -751,6 +857,25 @@ export function registerProjectRoutes(
           }
         }
 
+        if (postSkippedTranches.length > 0) {
+          if (!Array.isArray(appState.activityLogs)) {
+            appState.activityLogs = [];
+          }
+          for (const st of postSkippedTranches) {
+            appState.activityLogs.unshift({
+              id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+              projectId: newProject.id,
+              userId: caller.id,
+              action: `${actorName} pominął transzę płatności "${st.title}" w projekcie [${newProject.key}] (${Number(st.amountNet || 0).toFixed(2)} zł netto)`,
+              timestamp: now,
+              ...(st.skipReason ? { details: `Powód: ${st.skipReason}` } : {}),
+            });
+          }
+          if (appState.activityLogs.length > 500) {
+            appState.activityLogs = appState.activityLogs.slice(0, 500);
+          }
+        }
+
         newRev = stateStore.bumpStateRevision();
         await stateStore.saveStateAtomicAsync();
       } catch (saveErr) {
@@ -788,6 +913,7 @@ export function registerProjectRoutes(
         success: true,
         project: filterProjectForUser(newProject, caller, permConfig),
         ...(resolvedTemplate ? { tasks: instantiatedTasks } : {}),
+        ...(postSkipWarnings.length > 0 ? { warnings: postSkipWarnings } : {}),
         revision: newRev,
       });
     } catch (err: any) {
@@ -1023,6 +1149,27 @@ export function registerProjectRoutes(
         }
       }
 
+      const contractorsList: Contractor[] = Array.isArray(appState.contractors)
+        ? appState.contractors
+        : [];
+      const financeValidation = validateProjectFinanceFields(allowedUpdates, project, {
+        company: targetCompany,
+        projectTypes: configuredTypes,
+        contractors: contractorsList,
+      });
+      if (!financeValidation.ok) {
+        return res.status(400).json({
+          error: financeValidation.error,
+          itemType: financeValidation.itemType,
+          itemId: financeValidation.itemId,
+          field: financeValidation.field,
+        });
+      }
+
+      const effectiveTrancheIds = Object.prototype.hasOwnProperty.call(allowedUpdates, 'paymentTranches')
+        ? collectValidTrancheIdSet(allowedUpdates.paymentTranches)
+        : collectValidTrancheIdSet(project.paymentTranches);
+
       let deliverablesChangedSummary: {
         prevDone: number;
         prevTotal: number;
@@ -1040,6 +1187,7 @@ export function registerProjectRoutes(
           existingDeliverables: Array.isArray(project.deliverables) ? project.deliverables : [],
           actorName,
           nowIso: new Date().toISOString(),
+          validTrancheIds: effectiveTrancheIds,
         });
         if (!delValidation.ok) {
           return res.status(400).json({
@@ -1067,23 +1215,24 @@ export function registerProjectRoutes(
         }
         allowedUpdates.deliverables =
           delValidation.deliverables.length > 0 ? delValidation.deliverables : undefined;
-      }
-
-      const contractorsList: Contractor[] = Array.isArray(appState.contractors)
-        ? appState.contractors
-        : [];
-      const financeValidation = validateProjectFinanceFields(allowedUpdates, project, {
-        company: targetCompany,
-        projectTypes: configuredTypes,
-        contractors: contractorsList,
-      });
-      if (!financeValidation.ok) {
-        return res.status(400).json({
-          error: financeValidation.error,
-          itemType: financeValidation.itemType,
-          itemId: financeValidation.itemId,
-          field: financeValidation.field,
-        });
+      } else if (
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'paymentTranches') &&
+        Array.isArray(project.deliverables) &&
+        project.deliverables.length > 0
+      ) {
+        const hasAnyTrancheLink = project.deliverables.some(
+          (d: any) => d && typeof d.trancheId === 'string' && d.trancheId.trim()
+        );
+        if (hasAnyTrancheLink) {
+          const cleanedDeliverables = clearOrphanedDeliverableTrancheLinks(
+            project.deliverables,
+            effectiveTrancheIds
+          );
+          if (!deepEqualJson(project.deliverables, cleanedDeliverables)) {
+            allowedUpdates.deliverables =
+              cleanedDeliverables.length > 0 ? cleanedDeliverables : undefined;
+          }
+        }
       }
 
       if (hasOwnerIdPatch) {
@@ -1314,12 +1463,58 @@ export function registerProjectRoutes(
         }
       }
 
+      const patchNowIso = new Date().toISOString();
+      let patchWarnings: string[] = [];
+      if (
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'paymentTranches') &&
+        Array.isArray(project.paymentTranches)
+      ) {
+        const skipRes = applyTrancheSkipTransitions({
+          prevTranches: beforeFinanceSnapshot.paymentTranches,
+          nextTranches: project.paymentTranches,
+          actorId: caller.id,
+          nowIso: patchNowIso,
+        });
+        project.paymentTranches = skipRes.tranches;
+        patchWarnings = collectSkippedTrancheWarnings(
+          skipRes.newlySkipped,
+          project.deliverables
+        );
+        if (skipRes.newlySkipped.length > 0 || skipRes.unskipped.length > 0) {
+          if (!Array.isArray(appState.activityLogs)) {
+            appState.activityLogs = [];
+          }
+          const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+          for (const st of skipRes.newlySkipped) {
+            appState.activityLogs.unshift({
+              id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+              projectId: project.id,
+              userId: caller.id,
+              action: `${actorName} pominął transzę płatności "${st.title}" w projekcie [${project.key}] (${Number(st.amountNet || 0).toFixed(2)} zł netto)`,
+              timestamp: patchNowIso,
+              ...(st.skipReason ? { details: `Powód: ${st.skipReason}` } : {}),
+            });
+          }
+          for (const ut of skipRes.unskipped) {
+            appState.activityLogs.unshift({
+              id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+              projectId: project.id,
+              userId: caller.id,
+              action: `${actorName} cofnął pominięcie transzy płatności "${ut.title}" w projekcie [${project.key}]`,
+              timestamp: patchNowIso,
+            });
+          }
+          if (appState.activityLogs.length > 500) {
+            appState.activityLogs = appState.activityLogs.slice(0, 500);
+          }
+        }
+      }
+
       recomputeProjectProgress(appState, project.id, {
         weighting: settingsService.getEffectiveProgressWeighting(),
         taskStatuses: appState.variables?.taskStatuses,
       });
 
-      const patchNowIso = new Date().toISOString();
       const timezone = settingsService.getEffectiveReminderSettings().timezone;
       const todayIsoForActivation = getTodayIsoInTimezone(timezone);
       if (prevStatus === 'waiting' && project.status === 'active') {
@@ -1385,6 +1580,7 @@ export function registerProjectRoutes(
       res.json({
         success: true,
         project: filterProjectForUser(project, caller, permConfig),
+        ...(patchWarnings.length > 0 ? { warnings: patchWarnings } : {}),
         revision: newRev,
       });
     } catch (err: any) {

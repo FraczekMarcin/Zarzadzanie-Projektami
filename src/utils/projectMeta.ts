@@ -12,6 +12,10 @@ export {
   normalizeDeliverableSubitem,
   normalizeDeliverable,
   normalizeDeliverablesList,
+  suggestSubitemCopies,
+  clearOrphanedDeliverableTrancheLinks,
+  getTrancheDeliverableStatus,
+  getUnassignedDeliverables,
   getDeliverablesSummary,
   flattenDeliverables,
   validateProjectDeliverables,
@@ -23,6 +27,7 @@ export type {
   DeliverablesSummary,
   FlattenedDeliverableRow,
   QuickDeliverableUpdateResult,
+  TrancheDeliverableStatus,
 } from './deliverables.js';
 
 export const PROJECT_META_LABEL_MAX = 40;

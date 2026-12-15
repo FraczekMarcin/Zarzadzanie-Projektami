@@ -44,6 +44,11 @@ export interface ProjectFinanceSummary {
   totalRevenueNet: number;
   totalRevenueGross: number;
   nominalTotalRevenueGross: number;
+  skippedTranchesNet: number;
+  skippedTranchesGross: number;
+  skippedTranchesCount: number;
+  effectiveRevenueNet: number;
+  effectiveRevenueGross: number;
   directCostsNet: number;
   directCostsGross: number;
   nominalDirectCostsNet: number;
@@ -90,9 +95,10 @@ const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export function isPaymentOverdue(
   dueDate?: string | null,
   isPaid?: boolean,
-  todayIso: string = getTodayIso()
+  todayIso: string = getTodayIso(),
+  isSkipped?: boolean
 ): boolean {
-  if (isPaid) return false;
+  if (isPaid || isSkipped) return false;
   const trimmed = typeof dueDate === 'string' ? dueDate.trim() : '';
   if (!trimmed || !ISO_DATE_RE.test(trimmed)) return false;
   return trimmed < todayIso;
@@ -207,6 +213,25 @@ export function computeProjectFinance(
   const nominalTotalRevenueGross = addMoney(nominalBaseProjectValueGross, nominalTotalQuotationGross);
   const totalRevenueGross = isVatExempt ? totalRevenueNet : nominalTotalRevenueGross;
 
+  const skippedTranches = tranches.filter((t) => Boolean(t?.isSkipped));
+  const activeTranches = tranches.filter((t) => !t?.isSkipped);
+  const skippedTranchesCount = skippedTranches.length;
+  const skippedTranchesNet = addMoney(...skippedTranches.map((t) => t.amountNet || 0));
+  const skippedTranchesGross = isVatExempt
+    ? skippedTranchesNet
+    : addMoney(
+        ...skippedTranches.map((t) =>
+          t.amountGross !== undefined
+            ? t.amountGross
+            : calcGrossFromNet(t.amountNet || 0, rawProjectVatRate)
+        )
+      );
+
+  const effectiveRevenueNet = subtractMoney(totalRevenueNet, skippedTranchesNet);
+  const effectiveRevenueGross = isVatExempt
+    ? effectiveRevenueNet
+    : subtractMoney(totalRevenueGross, skippedTranchesGross);
+
   const directCostSums = sumProjectCostItems(costs);
   const nominalDirectCostsNet = directCostSums.totalNet;
   const nominalDirectCostsGross = directCostSums.totalGross;
@@ -226,17 +251,23 @@ export function computeProjectFinance(
 
   const economicTotalCosts = isVatExempt ? totalCostsGross : totalCostsNet;
 
-  const profitNet = subtractMoney(totalRevenueNet, economicTotalCosts);
-  const profitGross = subtractMoney(totalRevenueGross, totalCostsGross);
-  const marginPercent = calcMarginPercent(totalRevenueNet, profitNet);
+  const profitNet = subtractMoney(effectiveRevenueNet, economicTotalCosts);
+  const profitGross = subtractMoney(effectiveRevenueGross, totalCostsGross);
+  const marginPercent = calcMarginPercent(effectiveRevenueNet, profitNet);
 
-  // Transze płatności od zamawiającego
-  const tranchesTotalNet = addMoney(...tranches.map((t) => t.amountNet || 0));
+  // Transze płatności od zamawiającego (z wyłączeniem pominiętych)
+  const tranchesTotalNet = addMoney(...activeTranches.map((t) => t.amountNet || 0));
   const tranchesTotalGross = isVatExempt
     ? tranchesTotalNet
-    : addMoney(...tranches.map((t) => t.amountGross || 0));
+    : addMoney(
+        ...activeTranches.map((t) =>
+          t.amountGross !== undefined
+            ? t.amountGross
+            : calcGrossFromNet(t.amountNet || 0, rawProjectVatRate)
+        )
+      );
   const tranchesPaidNet = addMoney(
-    ...tranches
+    ...activeTranches
       .filter((t) => t.isPaid)
       .map((t) => (t.paidAmount !== undefined ? t.paidAmount : t.amountNet || 0))
   );
@@ -255,14 +286,18 @@ export function computeProjectFinance(
       .filter((q) => q.isPaid)
       .map((q) => (q.paidAmount !== undefined ? q.paidAmount : q.totalNet || 0))
   );
+  const baseContractEffectiveNet =
+    tranches.length > 0
+      ? Math.max(0, subtractMoney(baseProjectValueNet, skippedTranchesNet))
+      : baseProjectValueNet;
   const baseOrTranchesPaidNet =
     tranches.length > 0
-      ? Math.max(isBasePaid ? baseProjectValueNet : 0, tranchesPaidNet)
+      ? Math.max(isBasePaid ? baseContractEffectiveNet : 0, tranchesPaidNet)
       : isBasePaid
         ? baseProjectValueNet
         : 0;
   const paidRevenueNet = addMoney(baseOrTranchesPaidNet, paidRevenueQuotesNet);
-  const unpaidRevenueNet = Math.max(0, subtractMoney(totalRevenueNet, paidRevenueNet));
+  const unpaidRevenueNet = Math.max(0, subtractMoney(effectiveRevenueNet, paidRevenueNet));
 
   const paidDirectCostsNet = addMoney(
     ...costs.filter((c) => c.isPaid || c.status === 'paid').map((c) => c.amountNet || 0)
@@ -298,7 +333,7 @@ export function computeProjectFinance(
     return '';
   };
 
-  const datedUnpaidTranches = tranches.filter(
+  const datedUnpaidTranches = activeTranches.filter(
     (t) => !t.isPaid && Boolean(resolveTrancheDueDate(t))
   );
   const datedUnpaidRevenueQuotes = revenueQuotes.filter(
@@ -422,6 +457,11 @@ export function computeProjectFinance(
     totalRevenueNet,
     totalRevenueGross,
     nominalTotalRevenueGross,
+    skippedTranchesNet,
+    skippedTranchesGross,
+    skippedTranchesCount,
+    effectiveRevenueNet,
+    effectiveRevenueGross,
     directCostsNet,
     directCostsGross,
     nominalDirectCostsNet,
@@ -494,7 +534,7 @@ export function computeMilestonePaymentSummaries(
       : m.amountGross !== undefined
         ? roundMoney(Number(m.amountGross))
         : calcGrossFromNet(valueNet, rawVatRate);
-    const linkedTranches = tranches.filter((t) => t && t.milestoneId === m.id);
+    const linkedTranches = tranches.filter((t) => t && t.milestoneId === m.id && !t.isSkipped);
     const paidNet = addMoney(
       ...linkedTranches
         .filter((t) => t.isPaid)
@@ -735,14 +775,14 @@ export function computeProjectTypeBreakdown(
       : [];
     const paidFromTranchesNet = addMoney(
       ...tranches
-        .filter((t) => t.isPaid)
+        .filter((t) => !t.isSkipped && t.isPaid)
         .map((t) => (t.paidAmount !== undefined ? t.paidAmount : t.amountNet || 0))
     );
     const paidFromTranchesGross = isVatExempt
       ? paidFromTranchesNet
       : addMoney(
           ...tranches
-            .filter((t) => t.isPaid)
+            .filter((t) => !t.isSkipped && t.isPaid)
             .map((t) => t.amountGross ?? calcGrossFromNet(t.amountNet || 0, rawVatRate))
         );
     const paidNet = project.isBaseContractPaid
@@ -852,6 +892,15 @@ function deepEqualJson(a: unknown, b: unknown): boolean {
   return false;
 }
 
+function sanitizePaymentTranchesForPatch(val: unknown): unknown {
+  if (!Array.isArray(val)) return val;
+  return val.map((t) => {
+    if (!t || typeof t !== 'object' || Array.isArray(t)) return t;
+    const { skippedAt: _skippedAt, skippedBy: _skippedBy, ...rest } = t as Record<string, unknown>;
+    return rest;
+  });
+}
+
 /**
  * Zwraca obiekt zawierający wyłącznie zmienione pola spośród sekcji finansowych/klienta/dat.
  */
@@ -863,8 +912,12 @@ export function buildFinancePatch(
 
   for (const field of FINANCE_MODAL_PATCH_FIELDS) {
     if (!(field in draft)) continue;
-    const origVal = (original as any)[field];
-    const nextVal = (draft as any)[field];
+    const rawOrigVal = (original as any)[field];
+    const rawNextVal = (draft as any)[field];
+    const origVal =
+      field === 'paymentTranches' ? sanitizePaymentTranchesForPatch(rawOrigVal) : rawOrigVal;
+    const nextVal =
+      field === 'paymentTranches' ? sanitizePaymentTranchesForPatch(rawNextVal) : rawNextVal;
 
     // Normalizuj undefined vs pusty ciąg/tablica przy porównaniu niezmienionych pól
     if (

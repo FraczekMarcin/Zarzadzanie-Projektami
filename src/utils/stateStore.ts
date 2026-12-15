@@ -13,6 +13,7 @@ import {
   sanitizeStringIdArray,
 } from './permissions.js';
 import { calcGrossFromNet, calcNetFromGross, roundMoney } from './money.js';
+import { clearOrphanedDeliverableTrancheLinks } from './deliverables.js';
 import { resolveTypeAndSubtypeBySubtypeId } from './projectMeta.js';
 
 import type {
@@ -228,6 +229,17 @@ export function normalizeStateStructure(raw?: any): AppState {
       delete p.valueComponents;
     } else if ('valueComponents' in p) {
       delete p.valueComponents;
+    }
+    if (
+      Array.isArray(p.deliverables) &&
+      p.deliverables.some((d: any) => d && typeof d.trancheId === 'string' && d.trancheId.trim())
+    ) {
+      const validTrancheIds = new Set<string>(
+        (Array.isArray(p.paymentTranches) ? p.paymentTranches : [])
+          .filter((t: any) => t && typeof t.id === 'string' && Boolean(t.id.trim()))
+          .map((t: any) => String(t.id).trim())
+      );
+      p.deliverables = clearOrphanedDeliverableTrancheLinks(p.deliverables, validTrancheIds);
     }
   }
   for (const td of state.tenders) {

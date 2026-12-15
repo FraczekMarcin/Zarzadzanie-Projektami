@@ -291,8 +291,8 @@ export function buildEconomyRows(
       summary,
       clientNameDisplay: project.clientName?.trim() || '—',
       hasProjectValue,
-      valueNet: summary.totalRevenueNet,
-      valueGross: summary.totalRevenueGross,
+      valueNet: summary.effectiveRevenueNet,
+      valueGross: summary.effectiveRevenueGross,
       costsNet: summary.economicTotalCosts,
       costsGross: summary.totalCostsGross,
       nominalCostsNet: summary.totalCostsNet,
@@ -908,6 +908,7 @@ export function getProjectPaymentCandidates(
   }
 
   for (const tranche of project.paymentTranches || []) {
+    if (tranche.isSkipped) continue;
     const linkedMs = tranche.milestoneId ? milestonesById.get(tranche.milestoneId) : undefined;
     const dueDate =
       tranche.dueDate?.trim() || linkedMs?.plannedAcceptanceDate?.trim() || '';

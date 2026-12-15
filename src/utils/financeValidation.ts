@@ -46,6 +46,7 @@ export const FINANCE_STRING_LIMITS = {
   milestoneId: 100,
   scheduledTaskId: 100,
   contractorId: 100,
+  skipReason: 200,
 } as const;
 
 const GROSS_TOLERANCE_GROSZE = 5; // 0,05 zł
@@ -131,6 +132,8 @@ const TRANCHE_ALLOWED_KEYS = new Set([
   'milestoneId',
   'scheduledTaskId',
   'notes',
+  'isSkipped',
+  'skipReason',
 ]);
 
 const MILESTONE_SOURCES = new Set(['manual', 'tender']);
@@ -1162,9 +1165,29 @@ export function validateProjectFinanceFields(
         };
       }
 
-      for (const strField of ['notes', 'milestoneId', 'scheduledTaskId'] as const) {
+      for (const strField of ['notes', 'milestoneId', 'scheduledTaskId', 'skipReason'] as const) {
         const strErr = validateOptionalStringField(t, strField, 'tranche', id);
         if (strErr) return strErr;
+      }
+
+      if (t.isSkipped !== undefined && t.isSkipped !== null && typeof t.isSkipped !== 'boolean') {
+        return {
+          ok: false,
+          error: `Pole "isSkipped" transzy "${t.title.trim()}" musi być wartością logiczną.`,
+          itemType: 'tranche',
+          itemId: id,
+          field: 'isSkipped',
+        };
+      }
+
+      if (t.isSkipped === true && t.isPaid === true) {
+        return {
+          ok: false,
+          error: `Nie można pominąć opłaconej transzy "${t.title.trim()}".`,
+          itemType: 'tranche',
+          itemId: id,
+          field: 'isSkipped',
+        };
       }
 
       if (typeof t.milestoneId === 'string' && t.milestoneId.trim() && knownMilestoneIds) {

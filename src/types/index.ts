@@ -183,6 +183,10 @@ export interface PaymentTranche {
   milestoneId?: string; // Powiązany odbiór częściowy projektu
   scheduledTaskId?: string; // ID zadania w harmonogramie utworzonego z terminu płatności
   notes?: string;
+  isSkipped?: boolean; // Pominięcie transzy (np. wycofana z realizacji)
+  skippedAt?: string; // Data/czas pominięcia ISO (ustawiane wyłącznie przez serwer)
+  skippedBy?: string; // ID użytkownika pomijającego (ustawiane wyłącznie przez serwer)
+  skipReason?: string; // Powód pominięcia transzy (maks. 200 znaków)
 }
 
 export type ProjectMilestoneSource = 'manual' | 'tender';
@@ -298,12 +302,14 @@ export interface ProjectDeliverable {
   id: string;
   name: string;
   copies: number;
+  baseCopies?: number;
   unit: string;
   doneCopies?: number;
   isDone: boolean;
   doneAt?: string;
   doneBy?: string;
   notes?: string;
+  trancheId?: string;
   subitems?: ProjectDeliverableSubitem[];
 }
 

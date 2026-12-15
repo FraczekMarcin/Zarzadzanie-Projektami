@@ -303,6 +303,8 @@ export function addDeliverableSubitem(
   return normalizeDeliverablesList(list).map((item) => {
     if (item.id !== parentId) return item;
     const existingSubs = Array.isArray(item.subitems) ? item.subitems : [];
+    const capturedBaseCopies =
+      existingSubs.length === 0 ? item.baseCopies ?? item.copies : item.baseCopies;
     const newSub: ProjectDeliverableSubitem = {
       id: createClientDeliverableId('dsub'),
       name: draft.name,
@@ -314,6 +316,7 @@ export function addDeliverableSubitem(
     };
     return normalizeDeliverable({
       ...item,
+      ...(capturedBaseCopies !== undefined ? { baseCopies: capturedBaseCopies } : {}),
       subitems: [...existingSubs, newSub],
     });
   });
@@ -336,6 +339,7 @@ export function removeDeliverableSubitem(
         doneCopies: 0,
         isDone: false,
         ...(item.notes ? { notes: item.notes } : {}),
+        ...(item.trancheId ? { trancheId: item.trancheId } : {}),
       });
     }
     return normalizeDeliverable({

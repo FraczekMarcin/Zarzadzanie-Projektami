@@ -1,4 +1,6 @@
 import type {
+  PaymentTranche,
+  Project,
   ProjectDeliverable,
   ProjectDeliverableSubitem,
   TemplateDeliverableBlueprint,
@@ -25,12 +27,14 @@ const ALLOWED_PROJECT_DELIVERABLE_KEYS = new Set([
   'id',
   'name',
   'copies',
+  'baseCopies',
   'unit',
   'doneCopies',
   'isDone',
   'doneAt',
   'doneBy',
   'notes',
+  'trancheId',
   'subitems',
 ]);
 
@@ -140,6 +144,8 @@ export function normalizeDeliverable(raw: ProjectDeliverable): ProjectDeliverabl
       : DELIVERABLE_LIMITS.defaultUnit;
   const notes =
     typeof raw?.notes === 'string' && raw.notes.trim() ? raw.notes.trim() : undefined;
+  const trancheId =
+    typeof raw?.trancheId === 'string' && raw.trancheId.trim() ? raw.trancheId.trim() : undefined;
 
   if (Array.isArray(raw?.subitems) && raw.subitems.length > 0) {
     const normalizedSubitems = raw.subitems
@@ -150,17 +156,28 @@ export function normalizeDeliverable(raw: ProjectDeliverable): ProjectDeliverabl
       const copies = normalizedSubitems.reduce((sum, s) => sum + s.copies, 0);
       const doneCopies = normalizedSubitems.reduce((sum, s) => sum + (s.doneCopies ?? 0), 0);
       const isDone = normalizedSubitems.every((s) => s.isDone);
+      const baseCopies =
+        typeof raw?.baseCopies === 'number' &&
+        Number.isFinite(raw.baseCopies) &&
+        raw.baseCopies >= DELIVERABLE_LIMITS.copiesMin
+          ? Math.min(
+              DELIVERABLE_LIMITS.copiesMax,
+              Math.max(DELIVERABLE_LIMITS.copiesMin, Math.round(raw.baseCopies))
+            )
+          : undefined;
 
       return {
         id: typeof raw?.id === 'string' && raw.id.trim() ? raw.id.trim() : generateDeliverableId(),
         name: typeof raw?.name === 'string' ? raw.name : '',
         copies,
+        ...(baseCopies !== undefined ? { baseCopies } : {}),
         unit,
         doneCopies,
         isDone,
         ...(isDone && typeof raw?.doneAt === 'string' && raw.doneAt ? { doneAt: raw.doneAt } : {}),
         ...(isDone && typeof raw?.doneBy === 'string' && raw.doneBy ? { doneBy: raw.doneBy } : {}),
         ...(notes ? { notes } : {}),
+        ...(trancheId ? { trancheId } : {}),
         subitems: normalizedSubitems,
       };
     }
@@ -190,6 +207,7 @@ export function normalizeDeliverable(raw: ProjectDeliverable): ProjectDeliverabl
     ...(isDone && typeof raw?.doneAt === 'string' && raw.doneAt ? { doneAt: raw.doneAt } : {}),
     ...(isDone && typeof raw?.doneBy === 'string' && raw.doneBy ? { doneBy: raw.doneBy } : {}),
     ...(notes ? { notes } : {}),
+    ...(trancheId ? { trancheId } : {}),
   };
 }
 
@@ -200,6 +218,145 @@ export function normalizeDeliverablesList(
   return deliverables
     .filter((d): d is ProjectDeliverable => Boolean(d && typeof d === 'object'))
     .map((d) => normalizeDeliverable(d));
+}
+
+function clampDeliverableCopies(val: number): number {
+  return Math.min(
+    DELIVERABLE_LIMITS.copiesMax,
+    Math.max(DELIVERABLE_LIMITS.copiesMin, Math.round(val))
+  );
+}
+
+/**
+ * Zwraca sugerowaną liczbę egzemplarzy dla nowej podkategorii:
+ * baseCopies -> ostatnia użyta ilość z istniejących podkategorii -> 1 (zawsze w zakresie copiesMin..copiesMax).
+ */
+export function suggestSubitemCopies(
+  deliverable?: Pick<ProjectDeliverable, 'baseCopies' | 'subitems'> | null
+): number {
+  if (
+    typeof deliverable?.baseCopies === 'number' &&
+    Number.isFinite(deliverable.baseCopies) &&
+    deliverable.baseCopies >= DELIVERABLE_LIMITS.copiesMin
+  ) {
+    return clampDeliverableCopies(deliverable.baseCopies);
+  }
+  const subs = Array.isArray(deliverable?.subitems) ? deliverable!.subitems! : [];
+  for (let i = subs.length - 1; i >= 0; i -= 1) {
+    const c = subs[i]?.copies;
+    if (typeof c === 'number' && Number.isFinite(c) && c >= DELIVERABLE_LIMITS.copiesMin) {
+      return clampDeliverableCopies(c);
+    }
+  }
+  return DELIVERABLE_LIMITS.defaultCopies;
+}
+
+export function clearOrphanedDeliverableTrancheLinks(
+  deliverables?: readonly ProjectDeliverable[] | null,
+  validTrancheIds?: ReadonlySet<string> | readonly string[] | null
+): ProjectDeliverable[] {
+  const normalized = normalizeDeliverablesList(deliverables);
+  if (normalized.length === 0) return [];
+  const validSet =
+    validTrancheIds instanceof Set
+      ? validTrancheIds
+      : Array.isArray(validTrancheIds)
+        ? new Set(
+            validTrancheIds
+              .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
+              .map((id) => id.trim())
+          )
+        : new Set<string>();
+
+  return normalized.map((item) => {
+    if (!item.trancheId || validSet.has(item.trancheId)) {
+      return item;
+    }
+    const { trancheId: _removed, ...rest } = item;
+    return rest;
+  });
+}
+
+export interface TrancheDeliverableStatus {
+  trancheId: string;
+  itemCount: number;
+  doneItemCount: number;
+  copiesTotal: number;
+  copiesDone: number;
+  percent: number;
+  allDone: boolean;
+  unfinishedNames: string[];
+}
+
+export function getTrancheDeliverableStatus(
+  project: Pick<Project, 'deliverables'> | null | undefined,
+  trancheId: string
+): TrancheDeliverableStatus {
+  const cleanTrancheId = typeof trancheId === 'string' ? trancheId.trim() : '';
+  const deliverables = normalizeDeliverablesList(project?.deliverables);
+  const linked = cleanTrancheId
+    ? deliverables.filter((d) => d.trancheId === cleanTrancheId)
+    : [];
+
+  if (linked.length === 0) {
+    return {
+      trancheId: cleanTrancheId,
+      itemCount: 0,
+      doneItemCount: 0,
+      copiesTotal: 0,
+      copiesDone: 0,
+      percent: 0,
+      allDone: false,
+      unfinishedNames: [],
+    };
+  }
+
+  let doneItemCount = 0;
+  let copiesTotal = 0;
+  let copiesDone = 0;
+  const unfinishedNames: string[] = [];
+
+  for (const item of linked) {
+    if (item.isDone) {
+      doneItemCount += 1;
+    } else {
+      unfinishedNames.push(item.name);
+    }
+    copiesTotal += item.copies;
+    copiesDone += item.doneCopies ?? 0;
+  }
+
+  const percent = copiesTotal > 0 ? Math.round((copiesDone / copiesTotal) * 100) : 0;
+
+  return {
+    trancheId: cleanTrancheId,
+    itemCount: linked.length,
+    doneItemCount,
+    copiesTotal,
+    copiesDone,
+    percent,
+    allDone: doneItemCount === linked.length,
+    unfinishedNames,
+  };
+}
+
+export function getUnassignedDeliverables(
+  project: {
+    deliverables?: readonly ProjectDeliverable[] | null;
+    paymentTranches?: readonly Pick<PaymentTranche, 'id'>[] | null;
+  } | null | undefined
+): ProjectDeliverable[] {
+  const deliverables = normalizeDeliverablesList(project?.deliverables);
+  if (deliverables.length === 0) return [];
+  if (Array.isArray(project?.paymentTranches)) {
+    const validIds = new Set(
+      project!.paymentTranches!
+        .filter((t) => t && typeof t.id === 'string' && Boolean(t.id.trim()))
+        .map((t) => t.id.trim())
+    );
+    return deliverables.filter((d) => !d.trancheId || !validIds.has(d.trancheId));
+  }
+  return deliverables.filter((d) => !d.trancheId);
 }
 
 export interface DeliverablesSummary {
@@ -430,6 +587,7 @@ export function validateProjectDeliverables(
     existingDeliverables?: readonly ProjectDeliverable[] | null;
     actorName?: string;
     nowIso?: string;
+    validTrancheIds?: ReadonlySet<string> | readonly string[] | null;
   }
 ):
   | { ok: true; deliverables: ProjectDeliverable[] }
@@ -464,6 +622,16 @@ export function validateProjectDeliverables(
 
   const nowIso = options?.nowIso || new Date().toISOString();
   const actorName = (options?.actorName || '').trim() || 'Użytkownik';
+  const validTrancheSet =
+    options?.validTrancheIds instanceof Set
+      ? options.validTrancheIds
+      : Array.isArray(options?.validTrancheIds)
+        ? new Set(
+            options.validTrancheIds
+              .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
+              .map((id) => id.trim())
+          )
+        : null;
   const seenIds = new Set<string>();
   const normalized: ProjectDeliverable[] = [];
   let totalEntries = 0;
@@ -595,6 +763,50 @@ export function validateProjectDeliverables(
         error: `Łączna liczba pozycji elementów do odbioru i podkategorii nie może przekraczać ${DELIVERABLE_LIMITS.maxTotalEntries}.`,
         field: 'deliverables',
       };
+    }
+
+    let trancheId: string | undefined;
+    if (obj.trancheId !== undefined && obj.trancheId !== null && obj.trancheId !== '') {
+      if (typeof obj.trancheId !== 'string' || !obj.trancheId.trim()) {
+        return {
+          ok: false,
+          error: `Identyfikator transzy elementu "${name}" musi być niepustym tekstem.`,
+          field: 'deliverables',
+        };
+      }
+      const trimmedTrancheId = obj.trancheId.trim();
+      if (trimmedTrancheId.length > DELIVERABLE_LIMITS.idMax) {
+        return {
+          ok: false,
+          error: `Identyfikator transzy elementu "${name}" nie może przekraczać ${DELIVERABLE_LIMITS.idMax} znaków.`,
+          field: 'deliverables',
+        };
+      }
+      if (validTrancheSet && !validTrancheSet.has(trimmedTrancheId)) {
+        return {
+          ok: false,
+          error: `Element "${name}" odwołuje się do nieistniejącej transzy płatności tego projektu.`,
+          field: 'deliverables',
+        };
+      }
+      trancheId = trimmedTrancheId;
+    }
+
+    let explicitBaseCopies: number | undefined;
+    if (obj.baseCopies !== undefined && obj.baseCopies !== null && obj.baseCopies !== '') {
+      if (
+        typeof obj.baseCopies !== 'number' ||
+        !Number.isInteger(obj.baseCopies) ||
+        obj.baseCopies < DELIVERABLE_LIMITS.copiesMin ||
+        obj.baseCopies > DELIVERABLE_LIMITS.copiesMax
+      ) {
+        return {
+          ok: false,
+          error: `Sugerowana liczba egzemplarzy (baseCopies) elementu "${name}" musi być liczbą całkowitą z zakresu ${DELIVERABLE_LIMITS.copiesMin}–${DELIVERABLE_LIMITS.copiesMax}.`,
+          field: 'deliverables',
+        };
+      }
+      explicitBaseCopies = obj.baseCopies;
     }
 
     const prevItem = prevById.get(id);
@@ -766,16 +978,30 @@ export function validateProjectDeliverables(
         }
       }
 
+      let resolvedBaseCopies: number | undefined = explicitBaseCopies;
+      if (
+        resolvedBaseCopies === undefined &&
+        obj.baseCopies === undefined &&
+        prevItem &&
+        (!prevItem.subitems || prevItem.subitems.length === 0) &&
+        typeof prevItem.copies === 'number' &&
+        prevItem.copies >= DELIVERABLE_LIMITS.copiesMin
+      ) {
+        resolvedBaseCopies = clampDeliverableCopies(prevItem.copies);
+      }
+
       normalized.push({
         id,
         name,
         copies: derivedCopies,
+        ...(resolvedBaseCopies !== undefined ? { baseCopies: resolvedBaseCopies } : {}),
         unit,
         doneCopies: derivedDoneCopies,
         isDone: derivedIsDone,
         ...(parentDoneAt ? { doneAt: parentDoneAt } : {}),
         ...(parentDoneBy ? { doneBy: parentDoneBy } : {}),
         ...(notes ? { notes } : {}),
+        ...(trancheId ? { trancheId } : {}),
         subitems: normalizedSubitems,
       });
       continue;
@@ -821,6 +1047,7 @@ export function validateProjectDeliverables(
       ...(progressRes.doneAt ? { doneAt: progressRes.doneAt } : {}),
       ...(progressRes.doneBy ? { doneBy: progressRes.doneBy } : {}),
       ...(notes ? { notes } : {}),
+      ...(trancheId ? { trancheId } : {}),
     });
   }
 
@@ -1305,6 +1532,7 @@ export function applyQuickDeliverableProgress(params: {
       id: targetItem.id,
       name: targetItem.name,
       copies: derivedCopies,
+      ...(targetItem.baseCopies !== undefined ? { baseCopies: targetItem.baseCopies } : {}),
       unit: targetItem.unit,
       doneCopies: derivedDoneCopies,
       isDone: derivedIsDone,
@@ -1315,6 +1543,7 @@ export function applyQuickDeliverableProgress(params: {
           }
         : {}),
       ...(targetItem.notes ? { notes: targetItem.notes } : {}),
+      ...(targetItem.trancheId ? { trancheId: targetItem.trancheId } : {}),
       subitems: nextSubitems,
     };
 
@@ -1363,6 +1592,7 @@ export function applyQuickDeliverableProgress(params: {
         }
       : {}),
     ...(targetItem.notes ? { notes: targetItem.notes } : {}),
+    ...(targetItem.trancheId ? { trancheId: targetItem.trancheId } : {}),
   };
 
   const nextDeliverables = normalized.map((d, i) => (i === idx ? nextItem : d));
