@@ -62,6 +62,7 @@ import { sortTasksByPriorityAndDueDate } from './utils/taskSorting';
 import { canViewFinance } from './utils/access';
 import { can, canUserUseCompanyPermission } from './utils/permissions';
 import { getProjectDisplayName, isProjectStatusClosed } from './utils/projectMeta';
+import { isTaskStatusClosed } from './utils/taskMeta';
 import { getCompanyBadgeColors } from './utils/colorContrast';
 import { useIsDarkTheme } from './hooks/useIsDarkTheme';
 import { evaluateProjectDeadline, formatWaitingProjectDeadlineText } from './utils/deadlines';
@@ -253,7 +254,7 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('theme');
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getThemePreference());
   const isDarkTheme = useIsDarkTheme();
-  const { projectStatuses, projectDeadline } = useVariables();
+  const { projectStatuses, projectDeadline, taskStatuses } = useVariables();
   const appTimezone = useAppTimezone();
   const [serverBackupStatus, setServerBackupStatus] = useState<{
     active: boolean;
@@ -1070,7 +1071,12 @@ export default function App() {
     if (!selectedTaskDetail) return null;
     return tasksWithProgress.find((t) => t.id === selectedTaskDetail.id) ?? selectedTaskDetail;
   }, [selectedTaskDetail, tasksWithProgress]);
-  const criticalTasksCount = activeTasks.filter((t) => t.priority === 'critical' && t.status !== 'done').length;
+  const criticalTasksCount = activeTasks.filter(
+    (t) =>
+      t.priority === 'critical' &&
+      !isTaskStatusClosed(t.status, taskStatuses) &&
+      (t.status as string) !== 'cancelled'
+  ).length;
   const blockedTasksCount = activeTasks.filter((t) => t.status === 'blocked').length;
   const pendingUsersCount = users.filter((u) => u.isApproved === false).length;
 

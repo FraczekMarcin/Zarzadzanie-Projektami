@@ -54,6 +54,7 @@ import {
   SHORT_NAME_MAX,
   validateProjectDeliverables,
 } from '../utils/projectMeta';
+import { isTaskStatusClosed } from '../utils/taskMeta';
 import { useAppTimezone, useVariables } from '../hooks/useVariables';
 import type { FinancePatchSaveResult } from '../hooks/useServerSync';
 import { useFormSubmit, type FormSubmitResult } from '../hooks/useFormSubmit';
@@ -217,6 +218,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     projectStatuses,
     projectPriorities,
     projectTypes,
+    taskStatuses,
   } = useVariables();
   const appTimezone = useAppTimezone();
   const orderedStatuses = useMemo(
@@ -1109,7 +1111,9 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   const handleRequestArchive = (project: Project) => {
     archiveSubmit.clearError();
     const projectTasks = tasks.filter((t) => t.projectId === project.id);
-    const incompleteCount = projectTasks.filter((t) => t.status !== 'done').length;
+    const incompleteCount = projectTasks.filter(
+      (t) => !isTaskStatusClosed(t.status, taskStatuses) && (t.status as string) !== 'cancelled'
+    ).length;
     setProjectToArchive({ project, incompleteCount });
   };
 
@@ -1162,9 +1166,17 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   const criticalProjectsCount = useMemo(() => {
     return activeProjects.filter((p) => {
       const pTasks = tasks.filter((t) => t.projectId === p.id);
-      return p.priority === 'critical' || pTasks.some((t) => t.priority === 'critical' && t.status !== 'done');
+      return (
+        p.priority === 'critical' ||
+        pTasks.some(
+          (t) =>
+            t.priority === 'critical' &&
+            !isTaskStatusClosed(t.status, taskStatuses) &&
+            (t.status as string) !== 'cancelled'
+        )
+      );
     }).length;
-  }, [activeProjects, tasks]);
+  }, [activeProjects, tasks, taskStatuses]);
 
   const blockedProjectsCount = useMemo(() => {
     return activeProjects.filter((p) => {
@@ -1185,10 +1197,10 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
       const pTasks = tasks.filter((t) => t.projectId === p.id);
       return (
         isProjectStatusClosed(p.status, projectStatuses) ||
-        (pTasks.length > 0 && pTasks.every((t) => t.status === 'done'))
+        (pTasks.length > 0 && pTasks.every((t) => isTaskStatusClosed(t.status, taskStatuses)))
       );
     }).length;
-  }, [activeProjects, tasks, projectStatuses]);
+  }, [activeProjects, tasks, projectStatuses, taskStatuses]);
 
   const filterSelectedTypeObj = useMemo(
     () => (typeFilter !== 'all' && typeFilter !== 'none' ? orderedProjectTypes.find((t) => t.id === typeFilter) : undefined),
@@ -1206,7 +1218,15 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
       if (projectStatusFilter === 'critical') {
         list = list.filter((p) => {
           const pTasks = tasks.filter((t) => t.projectId === p.id);
-          return p.priority === 'critical' || pTasks.some((t) => t.priority === 'critical' && t.status !== 'done');
+          return (
+            p.priority === 'critical' ||
+            pTasks.some(
+              (t) =>
+                t.priority === 'critical' &&
+                !isTaskStatusClosed(t.status, taskStatuses) &&
+                (t.status as string) !== 'cancelled'
+            )
+          );
         });
       } else if (projectStatusFilter === 'blocked') {
         list = list.filter((p) => {
@@ -1223,7 +1243,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
           const pTasks = tasks.filter((t) => t.projectId === p.id);
           return (
             isProjectStatusClosed(p.status, projectStatuses) ||
-            (pTasks.length > 0 && pTasks.every((t) => t.status === 'done'))
+            (pTasks.length > 0 && pTasks.every((t) => isTaskStatusClosed(t.status, taskStatuses)))
           );
         });
       }
@@ -1264,6 +1284,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     searchQuery,
     tasks,
     projectStatuses,
+    taskStatuses,
     currentUser,
   ]);
 
@@ -1282,6 +1303,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
         projectStatuses,
         projectPriorities,
         projectTypes,
+        taskStatuses,
       }),
     [
       displayedProjects,
@@ -1295,6 +1317,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
       projectStatuses,
       projectPriorities,
       projectTypes,
+      taskStatuses,
     ]
   );
 
@@ -2184,7 +2207,9 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
       {/* Delete Confirmation Modal */}
       {projectToDelete && (() => {
         const projTasks = tasks.filter((t) => t.projectId === projectToDelete.id);
-        const incompleteCount = projTasks.filter((t) => t.status !== 'done').length;
+        const incompleteCount = projTasks.filter(
+          (t) => !isTaskStatusClosed(t.status, taskStatuses) && (t.status as string) !== 'cancelled'
+        ).length;
 
         return (
           <div

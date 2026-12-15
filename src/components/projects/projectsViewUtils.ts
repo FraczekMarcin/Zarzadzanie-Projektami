@@ -6,6 +6,7 @@ import type {
   ProjectStatusOption,
   ProjectTypeOption,
   Task,
+  TaskStatusOption,
   User,
 } from '../../types';
 import { canViewFinance } from '../../utils/access';
@@ -16,6 +17,7 @@ import {
   resolveProjectSubtype,
   resolveProjectType,
 } from '../../utils/projectMeta';
+import { isTaskStatusClosed } from '../../utils/taskMeta';
 
 export const PROJECTS_VIEW_PREF_KEY = 'oph_pref_projects_view';
 
@@ -99,7 +101,8 @@ export interface ProjectTaskMetrics {
 export function getProjectTaskMetrics(
   tasks: Task[],
   projectId: string,
-  todayIso: string
+  todayIso: string,
+  taskStatuses?: TaskStatusOption[] | null
 ): ProjectTaskMetrics {
   const projectTasks = tasks.filter((t) => t.projectId === projectId);
   let completedCount = 0;
@@ -108,11 +111,11 @@ export function getProjectTaskMetrics(
   let criticalOpenCount = 0;
 
   for (const t of projectTasks) {
-    if (t.status === 'done') {
+    if (isTaskStatusClosed(t.status, taskStatuses)) {
       completedCount += 1;
-    } else {
+    } else if ((t.status as string) !== 'cancelled') {
       openCount += 1;
-      if (t.dueDate && t.dueDate < todayIso) {
+      if (t.status !== 'waiting' && t.dueDate && t.dueDate < todayIso) {
         overdueCount += 1;
       }
       if (t.priority === 'critical') {
@@ -142,6 +145,7 @@ export interface SortProjectsListOptions {
   projectStatuses?: ProjectStatusOption[] | null;
   projectPriorities?: ProjectPriorityOption[] | null;
   projectTypes?: ProjectTypeOption[] | null;
+  taskStatuses?: TaskStatusOption[] | null;
 }
 
 export function sortProjectsList(
@@ -159,6 +163,7 @@ export function sortProjectsList(
     projectStatuses,
     projectPriorities,
     projectTypes,
+    taskStatuses,
   } = options;
   if (!sortKey) return [...projects];
 
@@ -169,7 +174,7 @@ export function sortProjectsList(
   const getMetrics = (projectId: string): ProjectTaskMetrics => {
     let cached = metricsByProjectId.get(projectId);
     if (!cached) {
-      cached = getProjectTaskMetrics(tasks, projectId, todayIso);
+      cached = getProjectTaskMetrics(tasks, projectId, todayIso, taskStatuses);
       metricsByProjectId.set(projectId, cached);
     }
     return cached;

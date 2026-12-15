@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useId } from 'react';
+import React, { useState, useEffect, useRef, useId, useMemo } from 'react';
 import { ScrollRegion } from './ScrollRegion';
 import { Task, Project, User, Priority, TaskType, TaskStatus } from '../types';
 import { X, Calendar, UserCheck, AlertTriangle, Layers, Clock, Lock, GitMerge } from 'lucide-react';
@@ -7,6 +7,12 @@ import { useVariables } from '../hooks/useVariables';
 import { FIELD_LIMITS } from '../utils/access';
 import { hasDirectSubtasks } from '../utils/progress';
 import { getProjectDisplayName } from '../utils/projectMeta';
+import {
+  getDefaultTaskStatusId,
+  getOrderedTaskStatuses,
+  getTaskStatusMeta,
+  isTaskStatusClosed,
+} from '../utils/taskMeta';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { useFormSubmit, type FormSubmitResult } from '../hooks/useFormSubmit';
@@ -49,13 +55,21 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   defaultParentId,
   initialTask,
 }) => {
-  const { taskTypes } = useVariables();
+  const { taskTypes, taskStatuses: rawTaskStatuses } = useVariables();
+  const orderedStatuses = useMemo(
+    () => getOrderedTaskStatuses(rawTaskStatuses),
+    [rawTaskStatuses]
+  );
+  const defaultStatusId = useMemo(
+    () => getDefaultTaskStatusId(orderedStatuses),
+    [orderedStatuses]
+  );
   const [projectId, setProjectId] = useState(defaultProjectId || (projects[0]?.id ?? ''));
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [type, setType] = useState<TaskType>('rysunek');
   const [priority, setPriority] = useState<Priority>('normal'); // Default Normalny as requested!
-  const [status, setStatus] = useState<TaskStatus>('to_do');
+  const [status, setStatus] = useState<TaskStatus>(defaultStatusId);
   const [assigneeId, setAssigneeId] = useState<string>(users[0]?.id || '');
   const [startDate, setStartDate] = useState(defaultDate || getTodayIsoDate());
   const [durationDays, setDurationDays] = useState<number>(7);
@@ -244,7 +258,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       setDescription('');
       setType(initType);
       setPriority('normal'); // Default Normalny
-      setStatus('to_do');
+      setStatus(defaultStatusId);
       setAssigneeId(initAssignee);
       setStartDate(sDate);
       setDurationDays(7);
@@ -262,7 +276,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
           description: '',
           type: initType,
           priority: 'normal',
-          status: 'to_do',
+          status: defaultStatusId,
           assigneeId: initAssignee,
           startDate: sDate,
           durationDays: 7,
@@ -276,7 +290,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
         })
       );
     }
-  }, [isOpen, initialTask, defaultProjectId, defaultDate, defaultParentId, projects, users]);
+  }, [isOpen, initialTask, defaultProjectId, defaultDate, defaultParentId, projects, users, defaultStatusId]);
 
   // When start date changes, recompute due date from duration
   const handleStartDateChange = (newStart: string) => {
@@ -309,12 +323,12 @@ export const TaskModal: React.FC<TaskModalProps> = ({
     // Zgodnie z wymaganiem: jeśli zadanie jest blokowane przez inne zmień status wykonania na zablokowane
     const hasUnfinished = nextBlocking.some((id) => {
       const b = allTasks.find((t) => t.id === id);
-      return b && b.status !== 'done';
+      return b && !isTaskStatusClosed(b.status, orderedStatuses);
     });
-    if (hasUnfinished && status !== 'done') {
+    if (hasUnfinished && !isTaskStatusClosed(status, orderedStatuses)) {
       setStatus('blocked');
     } else if (!hasUnfinished && status === 'blocked') {
-      setStatus('to_do');
+      setStatus(defaultStatusId);
     }
     setStatusError(null);
 
@@ -363,14 +377,14 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       .map((t) => t.trim())
       .filter(Boolean);
 
-    // If there are blocking tasks that are NOT done yet, status should be blocked
+    // If there are blocking tasks that are NOT closed yet, status should be blocked
     let finalStatus = status;
     const hasUnfinishedBlockers = blockingTaskIds.some((id) => {
       const blocker = allTasks.find((t) => t.id === id);
-      return blocker && blocker.status !== 'done';
+      return blocker && !isTaskStatusClosed(blocker.status, orderedStatuses);
     });
 
-    if (hasUnfinishedBlockers && finalStatus !== 'done') {
+    if (hasUnfinishedBlockers && !isTaskStatusClosed(finalStatus, orderedStatuses)) {
       finalStatus = 'blocked';
     }
 
@@ -546,9 +560,9 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                   const val = e.target.value as TaskStatus;
                   const hasUnfinished = blockingTaskIds.some((id) => {
                     const b = allTasks.find((t) => t.id === id);
-                    return b && b.status !== 'done';
+                    return b && !isTaskStatusClosed(b.status, orderedStatuses);
                   });
-                  if (hasUnfinished && val !== 'blocked' && val !== 'done') {
+                  if (hasUnfinished && val !== 'blocked' && !isTaskStatusClosed(val, orderedStatuses)) {
                     setStatusError('To zadanie ma nieukończone zadania blokujące. Status wykonania musi pozostać: "Zablokowane", dopóki poprzedzające zadania nie zostaną zakończone.');
                     setStatus('blocked');
                     return;
@@ -558,12 +572,20 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                 }}
                 className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 rounded px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-sky-500"
               >
-                <option value="to_do">Do zrobienia</option>
-                <option value="in_progress">W toku</option>
-                <option value="review">Do weryfikacji</option>
-                <option value="blocked">Zablokowane (Oczekuje na inne zadanie)</option>
-                <option value="done">Ukończone</option>
+                {orderedStatuses.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.label}
+                  </option>
+                ))}
+                {status && !orderedStatuses.some((s) => s.id === status) && (
+                  <option value={status}>{getTaskStatusMeta(status, orderedStatuses).label}</option>
+                )}
               </select>
+              {status === 'waiting' && (
+                <p className="mt-1 text-[11px] text-purple-700 dark:text-purple-300 font-medium">
+                  Czas zadania zacznie biec po przekroczeniu 1% postępu
+                </p>
+              )}
             </div>
           </div>
 
@@ -681,7 +703,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
               ) : (
                 availableBlockers.map((bTask) => {
                   const isChecked = blockingTaskIds.includes(bTask.id);
-                  const isDone = bTask.status === 'done';
+                  const isDone = isTaskStatusClosed(bTask.status, orderedStatuses);
+                  const statusLabel = getTaskStatusMeta(bTask.status, orderedStatuses).label;
 
                   return (
                     <label
@@ -712,7 +735,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                             : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                         }`}
                       >
-                        {isDone ? 'Ukończone ✓' : bTask.status}
+                        {isDone ? `${statusLabel} ✓` : statusLabel}
                       </span>
                     </label>
                   );

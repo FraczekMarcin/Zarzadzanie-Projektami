@@ -14,6 +14,7 @@ import {
   resolveProjectSubtype,
   resolveProjectType,
 } from '../utils/projectMeta';
+import { isTaskStatusClosed } from '../utils/taskMeta';
 import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
 import { evaluateProjectDeadline, formatWaitingProjectDeadlineText } from '../utils/deadlines';
@@ -96,7 +97,8 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
   const modalRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
 
-  const { projectStatuses, projectPriorities, projectTypes, projectDeadline } = useVariables();
+  const { projectStatuses, projectPriorities, projectTypes, projectDeadline, taskStatuses } =
+    useVariables();
   const appTimezone = useAppTimezone();
   const isDark = useIsDarkTheme();
   const { backdropProps, requestClose } = useDismissOnOutsideClick({
@@ -117,10 +119,17 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
   const deliverables = Array.isArray(project.deliverables) ? project.deliverables : EMPTY_DELIVERABLES;
 
   const projectTasks = tasks.filter((t) => t.projectId === project.id);
-  const completedTasksCount = projectTasks.filter((t) => t.status === 'done').length;
+  const completedTasksCount = projectTasks.filter((t) =>
+    isTaskStatusClosed(t.status, taskStatuses)
+  ).length;
   const inProgressTasksCount = projectTasks.filter((t) => t.status === 'in_progress').length;
   const blockedTasksCount = projectTasks.filter((t) => t.status === 'blocked').length;
-  const criticalTasksCount = projectTasks.filter((t) => t.priority === 'critical' && t.status !== 'done').length;
+  const criticalTasksCount = projectTasks.filter(
+    (t) =>
+      t.priority === 'critical' &&
+      !isTaskStatusClosed(t.status, taskStatuses) &&
+      (t.status as string) !== 'cancelled'
+  ).length;
   const allTasksDone = projectTasks.length > 0 && completedTasksCount === projectTasks.length;
 
   const assignedMembers = users.filter((u) => project.memberIds?.includes(u.id));

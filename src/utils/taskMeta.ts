@@ -203,6 +203,28 @@ export function getTaskStatusMeta(
   };
 }
 
+export function getTaskStatusBorderClass(color: ProjectMetaColorKey): string {
+  switch (color) {
+    case 'sky':
+      return 'border-sky-500';
+    case 'emerald':
+      return 'border-emerald-500';
+    case 'amber':
+      return 'border-amber-500';
+    case 'orange':
+      return 'border-orange-500';
+    case 'rose':
+      return 'border-rose-500';
+    case 'indigo':
+      return 'border-indigo-500';
+    case 'purple':
+      return 'border-purple-500';
+    case 'slate':
+    default:
+      return 'border-slate-400 dark:border-slate-600';
+  }
+}
+
 export const resolveTaskStatus = getTaskStatusMeta;
 
 export function isTaskStatusClosed(

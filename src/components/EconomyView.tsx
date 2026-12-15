@@ -40,6 +40,7 @@ import {
   normalizeProjectTypes,
   resolveProjectStatus,
 } from '../utils/projectMeta';
+import { isTaskStatusClosed } from '../utils/taskMeta';
 import { ProjectNameLabel, useProjectNameTooltip } from './ProjectNameLabel';
 import { ClientCombobox } from './ClientCombobox';
 import { useFocusTrap } from '../utils/useFocusTrap';
@@ -196,7 +197,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   onOpenTask,
   onNotify,
 }) => {
-  const { taskTypes, projectStatuses, projectTypes, projectDeadline } = useVariables();
+  const { taskTypes, projectStatuses, projectTypes, projectDeadline, taskStatuses } = useVariables();
   const appTimezone = useAppTimezone();
   const isDark = useIsDarkTheme();
   const orderedProjectStatuses = useMemo(
@@ -731,7 +732,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
 
         if (linkedTaskId) {
           const linkedTask = tasksById.get(linkedTaskId);
-          if (linkedTask && linkedTask.status !== 'done') {
+          if (linkedTask && !isTaskStatusClosed(linkedTask.status, taskStatuses)) {
             setCloseTaskPromptTasks([linkedTask]);
           }
         }
@@ -745,7 +746,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   const handlePromptCloseTasksFromModal = (linkedTaskIds: string[]) => {
     const openTasks = linkedTaskIds
       .map((id) => tasksById.get(id))
-      .filter((t): t is Task => Boolean(t && t.status !== 'done'));
+      .filter((t): t is Task => Boolean(t && !isTaskStatusClosed(t.status, taskStatuses)));
     if (openTasks.length > 0) {
       setCloseTaskPromptTasks(openTasks);
     }

@@ -12,6 +12,8 @@ import {
 import { canAccessProject, generateTaskCode } from '../utils/access';
 import { can } from '../utils/permissions';
 import { canReparent, reconcileParentCompletionOnReparent } from '../utils/taskTree';
+import { getTaskStatuses } from '../utils/variableSettings';
+import { getTaskStatusMeta, isTaskStatusClosed } from '../utils/taskMeta';
 import {
   normalizeSubmitError,
   parseApiErrorResponse,
@@ -161,11 +163,29 @@ export function useTaskActions({
         if (typeof data.revision === 'number') {
           applyRevision(data.revision);
         }
-        if (data.task) {
-          setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...data.task } : t)));
-          setSelectedTaskDetail((prev) =>
-            prev && prev.id === taskId ? { ...prev, ...data.task } : prev
+        const serverUpdates = new Map<string, Task>();
+        if (data.task && data.task.id) {
+          serverUpdates.set(data.task.id, data.task);
+        }
+        if (Array.isArray(data.affectedTasks)) {
+          for (const at of data.affectedTasks) {
+            if (at && at.id) {
+              serverUpdates.set(at.id, at);
+            }
+          }
+        }
+        if (serverUpdates.size > 0) {
+          setTasks((prev) =>
+            prev.map((t) => {
+              const srv = serverUpdates.get(t.id);
+              return srv ? { ...t, ...srv } : t;
+            })
           );
+          setSelectedTaskDetail((prev) => {
+            if (!prev) return prev;
+            const srv = serverUpdates.get(prev.id);
+            return srv ? { ...prev, ...srv } : prev;
+          });
         }
         if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
           await fetchFreshState(false);
@@ -259,13 +279,33 @@ export function useTaskActions({
           applyRevision(data.revision);
         }
         if (data.task) {
-          setTasks((prev) =>
-            prev.some((t) => t.id === task.id || t.id === data.task.id)
+          const affectedMap = new Map<string, Task>();
+          if (Array.isArray(data.affectedTasks)) {
+            for (const at of data.affectedTasks) {
+              if (at && at.id) affectedMap.set(at.id, at);
+            }
+          }
+          setTasks((prev) => {
+            const exists = prev.some((t) => t.id === task.id || t.id === data.task.id);
+            const nextList = exists
               ? prev.map((t) =>
                   t.id === task.id || t.id === data.task.id ? { ...t, ...data.task } : t
                 )
-              : [data.task, ...prev]
-          );
+              : [data.task, ...prev];
+            return affectedMap.size > 0
+              ? nextList.map((t) => {
+                  const srv = affectedMap.get(t.id);
+                  return srv ? { ...t, ...srv } : t;
+                })
+              : nextList;
+          });
+          if (affectedMap.size > 0) {
+            setSelectedTaskDetail((prev) => {
+              if (!prev) return prev;
+              const srv = affectedMap.get(prev.id);
+              return srv ? { ...prev, ...srv } : prev;
+            });
+          }
           if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
             await fetchFreshState(false);
           }
@@ -462,6 +502,7 @@ export function useTaskActions({
    * DEPENDENCY & TREE HIERARCHY ENGINE
    */
   const processDependencyRules = (currentTasks: Task[]): { updatedTasks: Task[]; triggeredEvents: string[] } => {
+    const taskStatuses = getTaskStatuses();
     // Krok 0: Kaskadowe dostosowanie dat kolejnych etapów (w dzień zakończenia poprzedzającego zadania)
     const { updatedTasks: cascadedTasks, cascadedEvents } = cascadeScheduleDates(currentTasks);
     let tasksCopy = [...cascadedTasks];
@@ -473,7 +514,8 @@ export function useTaskActions({
       if (blockerIds.length === 0) return task;
 
       const blockers = tasksCopy.filter((t) => blockerIds.includes(t.id));
-      const allBlockersDone = blockers.length > 0 && blockers.every((b) => b.status === 'done');
+      const allBlockersDone =
+        blockers.length > 0 && blockers.every((b) => isTaskStatusClosed(b.status, taskStatuses));
 
       // Rule: If all blockers are done, unlock task (transition from 'blocked' to 'in_progress')
       // and adjust start date to the latest finish date of blockers!
@@ -502,8 +544,8 @@ export function useTaskActions({
         };
       }
 
-      // Rule: If any blocker is NOT done and task was not marked as done, ensure it stays blocked
-      if (!allBlockersDone && task.status !== 'done') {
+      // Rule: If any blocker is NOT closed and task is not closed, ensure it stays blocked
+      if (!allBlockersDone && !isTaskStatusClosed(task.status, taskStatuses)) {
         return {
           ...task,
           status: 'blocked',
@@ -521,10 +563,11 @@ export function useTaskActions({
       const subtasks = tasksCopy.filter(
         (t) => t.parentId === parentId && (t.status as string) !== 'cancelled'
       );
-      const allSubtasksDone = subtasks.length > 0 && subtasks.every((s) => s.status === 'done');
+      const allSubtasksDone =
+        subtasks.length > 0 && subtasks.every((s) => isTaskStatusClosed(s.status, taskStatuses));
       const parentTask = tasksCopy.find((t) => t.id === parentId);
 
-      if (parentTask && allSubtasksDone && parentTask.status !== 'done') {
+      if (parentTask && allSubtasksDone && !isTaskStatusClosed(parentTask.status, taskStatuses)) {
         tasksCopy = tasksCopy.map((t) =>
           t.id === parentId
             ? {
@@ -686,10 +729,16 @@ export function useTaskActions({
     const task = tasks.find((t) => t.id === taskId);
     if (!task) return;
 
+    const taskStatuses = getTaskStatuses();
     const blockerIds = task.blockingTaskIds || task.dependencies || [];
-    const unfinishedBlockers = tasks.filter((t) => blockerIds.includes(t.id) && t.status !== 'done');
+    const unfinishedBlockers = tasks.filter(
+      (t) => blockerIds.includes(t.id) && !isTaskStatusClosed(t.status, taskStatuses)
+    );
 
-    if (unfinishedBlockers.length > 0 && (newStatus === 'in_progress' || newStatus === 'done')) {
+    if (
+      unfinishedBlockers.length > 0 &&
+      (newStatus === 'in_progress' || isTaskStatusClosed(newStatus, taskStatuses))
+    ) {
       setNotificationToast({
         message:
           `Nie można przenieść zadania [${task.code}] przed ukończeniem zadań blokujących: ` +
@@ -700,12 +749,13 @@ export function useTaskActions({
     }
 
     const isParentTask = hasDirectSubtasks(tasks, taskId);
-    const progress =
-      newStatus === 'done'
-        ? 100
-        : task.status === 'done' && task.progress === 100 && (newStatus as string) !== 'cancelled'
-          ? 99
-          : task.progress;
+    const nextIsClosed = isTaskStatusClosed(newStatus, taskStatuses);
+    const prevIsClosed = isTaskStatusClosed(task.status, taskStatuses);
+    const progress = nextIsClosed
+      ? 100
+      : prevIsClosed && task.progress === 100 && (newStatus as string) !== 'cancelled'
+        ? 99
+        : task.progress;
     const updated: Task = {
       ...task,
       status: newStatus,
@@ -721,7 +771,7 @@ export function useTaskActions({
       ? { status: newStatus }
       : { status: newStatus, progress };
 
-    if (immediate) {
+    if (immediate || task.status === 'waiting') {
       const existing = taskPatchDebounceTimers.current.get(taskId);
       if (existing) {
         clearTimeout(existing.timer);
@@ -735,7 +785,8 @@ export function useTaskActions({
     } else {
       queueTaskPatch(taskId, statusPatch, task.revision || 1);
     }
-    logActivity(`${currentUser.name} zmienił status [${task.code}] na "${newStatus}"`, taskId);
+    const statusLabel = getTaskStatusMeta(newStatus, taskStatuses).label;
+    logActivity(`${currentUser.name} zmienił status [${task.code}] na "${statusLabel}"`, taskId);
 
     if (triggeredEvents.length > 0) {
       triggeredEvents.forEach((evt) => logActivity(evt));
@@ -753,8 +804,16 @@ export function useTaskActions({
     if (!task) return;
     if (hasDirectSubtasks(tasks, taskId)) return;
 
+    const taskStatuses = getTaskStatuses();
+    const isActivatingWaiting = task.status === 'waiting' && progress > 1;
     const status: TaskStatus =
-      progress === 100 && (task.status as string) !== 'cancelled' ? 'done' : task.status;
+      progress === 100 && (task.status as string) !== 'cancelled'
+        ? isTaskStatusClosed(task.status, taskStatuses)
+          ? task.status
+          : 'done'
+        : isActivatingWaiting
+          ? 'in_progress'
+          : task.status;
     const updated: Task = {
       ...task,
       progress,
@@ -766,7 +825,20 @@ export function useTaskActions({
     const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList);
     setTasks(updatedTasks);
 
-    queueTaskPatch(taskId, { progress, status }, task.revision || 1);
+    if (isActivatingWaiting) {
+      const existing = taskPatchDebounceTimers.current.get(taskId);
+      if (existing) {
+        clearTimeout(existing.timer);
+        taskPatchDebounceTimers.current.delete(taskId);
+      }
+      void saveTaskPatchToServer(
+        taskId,
+        { ...(existing?.patch || {}), progress, status },
+        task.revision || 1
+      );
+    } else {
+      queueTaskPatch(taskId, { progress, status }, task.revision || 1);
+    }
 
     if (triggeredEvents.length > 0) {
       triggeredEvents.forEach((evt) => logActivity(evt));

@@ -28,6 +28,13 @@ import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
 import { ProjectNameLabel } from './ProjectNameLabel';
 import { can, canUserUseCompanyPermission } from '../utils/permissions';
+import { useVariables } from '../hooks/useVariables';
+import {
+  formatWaitingTaskDeadlineText,
+  getOrderedTaskStatuses,
+  getTaskStatusMeta,
+  isTaskStatusClosed,
+} from '../utils/taskMeta';
 
 interface TaskListViewProps {
   tasks: Task[];
@@ -55,6 +62,11 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
   onUpdateStatus,
 }) => {
   const isDark = useIsDarkTheme();
+  const { taskStatuses: rawTaskStatuses } = useVariables();
+  const orderedStatuses = useMemo(
+    () => getOrderedTaskStatuses(rawTaskStatuses),
+    [rawTaskStatuses]
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [viewFilter, setViewFilter] = useState<'active' | 'completed' | 'all'>('active');
   const [statusFilter, setStatusFilter] = useState<TaskStatus | 'all'>('all');
@@ -82,16 +94,23 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
     return tasks.filter((t) => !selectedProjectId || t.projectId === selectedProjectId);
   }, [tasks, selectedProjectId]);
 
-  const activeCount = useMemo(() => projectTasks.filter((t) => t.status !== 'done').length, [projectTasks]);
-  const completedCount = useMemo(() => projectTasks.filter((t) => t.status === 'done').length, [projectTasks]);
+  const activeCount = useMemo(
+    () => projectTasks.filter((t) => !isTaskStatusClosed(t.status, orderedStatuses)).length,
+    [projectTasks, orderedStatuses]
+  );
+  const completedCount = useMemo(
+    () => projectTasks.filter((t) => isTaskStatusClosed(t.status, orderedStatuses)).length,
+    [projectTasks, orderedStatuses]
+  );
 
   // Filter tasks
   const filteredTasks = useMemo(() => {
     return projectTasks
       .filter((t) => {
+        const closed = isTaskStatusClosed(t.status, orderedStatuses);
         // Separation of completed tasks:
-        if (viewFilter === 'active' && t.status === 'done') return false;
-        if (viewFilter === 'completed' && t.status !== 'done') return false;
+        if (viewFilter === 'active' && closed) return false;
+        if (viewFilter === 'completed' && !closed) return false;
 
         if (statusFilter !== 'all' && t.status !== statusFilter) return false;
         if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
@@ -131,7 +150,7 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
         if (pA !== pB) return pB - pA;
         return (a.dueDate || '').localeCompare(b.dueDate || '');
       });
-  }, [projectTasks, viewFilter, statusFilter, priorityFilter, searchQuery, sortBy, sortOrder]);
+  }, [projectTasks, viewFilter, statusFilter, priorityFilter, searchQuery, sortBy, sortOrder, orderedStatuses]);
 
   const toggleSort = (field: 'dueDate' | 'priority' | 'progress' | 'code' | 'durationDays') => {
     if (sortBy === field) {
@@ -186,18 +205,12 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
   };
 
   const getStatusBadge = (status: TaskStatus) => {
-    switch (status) {
-      case 'to_do':
-        return <span className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded text-[11px] font-medium border border-slate-200 dark:border-slate-700">Do zrobienia</span>;
-      case 'in_progress':
-        return <span className="bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 px-2 py-0.5 rounded text-[11px] font-medium border border-sky-200 dark:border-sky-800">W toku</span>;
-      case 'review':
-        return <span className="bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 px-2 py-0.5 rounded text-[11px] font-medium border border-purple-200 dark:border-purple-800">Do weryfikacji</span>;
-      case 'done':
-        return <span className="bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 rounded text-[11px] font-medium border border-emerald-200 dark:border-emerald-800">Ukończone</span>;
-      case 'blocked':
-        return <span className="bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 px-2 py-0.5 rounded text-[11px] font-medium border border-rose-200 dark:border-rose-800">Zablokowane</span>;
-    }
+    const meta = getTaskStatusMeta(status, orderedStatuses);
+    return (
+      <span className={`px-2 py-0.5 rounded text-[11px] font-medium border ${meta.badgeClass}`}>
+        {meta.label}
+      </span>
+    );
   };
 
   const activeFiltersCount =
@@ -309,11 +322,11 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                 className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-200"
               >
                 <option value="all">Wszystkie statusy</option>
-                <option value="to_do">Do zrobienia</option>
-                <option value="in_progress">W toku</option>
-                <option value="review">Do weryfikacji</option>
-                <option value="blocked">Zablokowane</option>
-                <option value="done">Ukończone</option>
+                {orderedStatuses.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.label}
+                  </option>
+                ))}
               </select>
             )}
 
@@ -429,9 +442,19 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                 const assignee = users.find((u) => u.id === task.assigneeId);
                 const project = projects.find((p) => p.id === task.projectId);
                 const priorityMeta = getPriorityStyle(task.priority);
-                const isOverdue = task.dueDate < getTodayIso() && task.status !== 'done';
+                const isWaiting = task.status === 'waiting';
+                const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
+                const isOverdue =
+                  !isWaiting &&
+                  !isClosed &&
+                  (task.status as string) !== 'cancelled' &&
+                  task.dueDate < getTodayIso();
                 const isBlocked = task.status === 'blocked';
-                const isOfficialWarning = isApproachingOfficialDeadline(task);
+                const isOfficialWarning = isApproachingOfficialDeadline(
+                  task,
+                  undefined,
+                  orderedStatuses
+                );
                 const businessDaysRemaining = getBusinessDaysRemaining(task.dueDate);
                 const gCalUrl = generateGoogleCalendarUrl(task, project);
 
@@ -473,9 +496,13 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                                 ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-800'
                                 : 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
                             }`}
-                            title={`Termin urzędowy. Pozostało ${businessDaysRemaining} dni roboczych`}
+                            title={
+                              isWaiting || isClosed
+                                ? 'Termin urzędowy'
+                                : `Termin urzędowy. Pozostało ${businessDaysRemaining} dni roboczych`
+                            }
                           >
-                            Urzędowy ({businessDaysRemaining}d)
+                            {isWaiting || isClosed ? 'Urzędowy' : `Urzędowy (${businessDaysRemaining}d)`}
                           </span>
                         )}
                         {isBlocked && (
@@ -544,12 +571,21 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                     </td>
 
                     <td className={`py-2.5 px-3 font-mono ${isOverdue ? 'text-rose-700 dark:text-rose-400 font-bold' : 'text-slate-600 dark:text-slate-400'}`}>
-                      <div className="flex items-center gap-1.5">
-                        <span>{task.dueDate}</span>
-                        {isOverdue && (
-                          <span className="text-[9px] font-sans font-bold text-rose-700 dark:text-rose-400">(!)</span>
-                        )}
-                      </div>
+                      {isWaiting ? (
+                        <span
+                          data-testid="task-waiting-deadline"
+                          className="text-[11px] font-sans font-medium text-purple-700 dark:text-purple-300"
+                        >
+                          {formatWaitingTaskDeadlineText(task.durationDays)}
+                        </span>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <span>{task.dueDate}</span>
+                          {isOverdue && (
+                            <span className="text-[9px] font-sans font-bold text-rose-700 dark:text-rose-400">(!)</span>
+                          )}
+                        </div>
+                      )}
                     </td>
 
                     <td className="py-2.5 px-3 text-right">
@@ -559,10 +595,12 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                           <div
                             style={{ width: `${task.progress}%` }}
                             className={`h-full ${
-                              task.status === 'done'
+                              isClosed
                                 ? 'bg-emerald-500'
                                 : isBlocked
                                 ? 'bg-rose-500'
+                                : isWaiting
+                                ? 'bg-purple-500'
                                 : 'bg-sky-500'
                             }`}
                           />
@@ -578,7 +616,7 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                         const missingTaskPermMsg = 'Brak uprawnienia: tasks.edit. Poproś administratora.';
                         return (
                           <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
-                            {task.status === 'done' ? (
+                            {isClosed ? (
                               <button
                                 type="button"
                                 disabled={!canEditRowTask}

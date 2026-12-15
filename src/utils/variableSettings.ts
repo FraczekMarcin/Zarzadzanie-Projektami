@@ -189,6 +189,9 @@ export async function saveVariablesToServer(
   ok: boolean;
   status?: number;
   error?: string;
+  field?: string;
+  tasksCount?: number;
+  inUseTasks?: Array<{ id: string; code: string; title: string }>;
   inUseProjects?: Array<{ id: string; key: string; name: string }>;
   inUseTemplates?: Array<{ id: string; name: string }>;
   revision?: number;
@@ -207,6 +210,9 @@ export async function saveVariablesToServer(
         ok: false,
         status: res.status,
         error: data?.error || 'Nie udało się zapisać zmiennych systemowych na serwerze.',
+        ...(typeof data?.field === 'string' ? { field: data.field } : {}),
+        ...(typeof data?.tasksCount === 'number' ? { tasksCount: data.tasksCount } : {}),
+        ...(Array.isArray(data?.inUseTasks) ? { inUseTasks: data.inUseTasks } : {}),
         ...(Array.isArray(data?.inUseProjects) ? { inUseProjects: data.inUseProjects } : {}),
         ...(Array.isArray(data?.inUseTemplates) ? { inUseTemplates: data.inUseTemplates } : {}),
       };

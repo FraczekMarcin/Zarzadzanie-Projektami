@@ -60,7 +60,8 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
   onRestore,
   onDelete,
 }) => {
-  const { projectStatuses, projectPriorities, projectTypes, projectDeadline } = useVariables();
+  const { projectStatuses, projectPriorities, projectTypes, projectDeadline, taskStatuses } =
+    useVariables();
   const appTimezone = useAppTimezone();
   const isDark = useIsDarkTheme();
   const [userBlinkEnabled] = useDeadlineBlinkPreference();
@@ -72,7 +73,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
   const subtypeMeta = resolveProjectSubtype(project.typeId, project.subtypeId, projectTypes);
   const deliverablesSummary = getDeliverablesSummary(project.deliverables);
   const nameTooltip = useProjectNameTooltip(project);
-  const metrics = getProjectTaskMetrics(tasks, project.id, todayIso);
+  const metrics = getProjectTaskMetrics(tasks, project.id, todayIso, taskStatuses);
   const canSeeClient = canViewFinance(currentUser, project);
   const deadlineEval = evaluateProjectDeadline(project.dueDate, projectDeadline, {
     isClosed: statusMeta.isClosed,

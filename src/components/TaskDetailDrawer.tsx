@@ -1,4 +1,4 @@
-import React, { useState, useRef, useId, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useId, useEffect, useCallback, useMemo } from 'react';
 import { ScrollRegion } from './ScrollRegion';
 import { Task, Project, User, Priority, TaskStatus, Comment } from '../types';
 import { useFocusTrap } from '../utils/useFocusTrap';
@@ -10,6 +10,13 @@ import { can } from '../utils/permissions';
 import { getProjectDisplayName } from '../utils/projectMeta';
 import { generateGoogleCalendarUrl, downloadIcsFile } from '../utils/calendar';
 import { ProjectNameLabel } from './ProjectNameLabel';
+import { useVariables } from '../hooks/useVariables';
+import {
+  formatWaitingTaskDeadlineText,
+  getOrderedTaskStatuses,
+  getTaskStatusMeta,
+  isTaskStatusClosed,
+} from '../utils/taskMeta';
 import { 
   X, 
   Calendar, 
@@ -78,6 +85,11 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   onAddComment,
   comments = [],
 }) => {
+  const { taskStatuses: rawTaskStatuses } = useVariables();
+  const orderedStatuses = useMemo(
+    () => getOrderedTaskStatuses(rawTaskStatuses),
+    [rawTaskStatuses]
+  );
   const [commentText, setCommentText] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [titleError, setTitleError] = useState<string | null>(null);
@@ -221,10 +233,16 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   const taskComments = safeComments.filter((c) => c && c.taskId === task.id);
   const gCalUrl = generateGoogleCalendarUrl(task, project);
 
+  const isWaiting = task.status === 'waiting';
+  const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
+  const isOfficialApproaching = isApproachingOfficialDeadline(task, undefined, orderedStatuses);
+
   // Blocker dependencies analysis
   const blockerIds = task.blockingTaskIds || task.dependencies || [];
   const blockingTasks = safeAllTasks.filter((t) => blockerIds.includes(t.id));
-  const unfinishedBlockers = blockingTasks.filter((t) => t.status !== 'done');
+  const unfinishedBlockers = blockingTasks.filter(
+    (t) => !isTaskStatusClosed(t.status, orderedStatuses)
+  );
   const isBlockedByDependencies = unfinishedBlockers.length > 0;
 
   // Tasks that this task blocks
@@ -241,9 +259,15 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
 
   const handleStatusChange = (newStatus: TaskStatus) => {
     setErrorMessage(null);
-    if ((newStatus === 'in_progress' || newStatus === 'done' || newStatus === 'review') && isBlockedByDependencies) {
+    if (
+      (newStatus === 'in_progress' ||
+        newStatus === 'review' ||
+        isTaskStatusClosed(newStatus, orderedStatuses)) &&
+      isBlockedByDependencies
+    ) {
+      const targetLabel = getTaskStatusMeta(newStatus, orderedStatuses).label;
       setErrorMessage(
-        `Nie można zmienić statusu na "${newStatus}". To zadanie jest zablokowane przez: ${unfinishedBlockers
+        `Nie można zmienić statusu na "${targetLabel}". To zadanie jest zablokowane przez: ${unfinishedBlockers
           .map((b) => b.code)
           .join(', ')}. Ukończ najpierw zadania blokujące!`
       );
@@ -425,7 +449,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
           {/* OFFICIAL STATUTORY DEADLINE WARNING BANNER */}
           {task.isOfficialDeadline && (
             <div className={`p-3.5 rounded-lg border flex items-start gap-3 ${
-              isApproachingOfficialDeadline(task)
+              isOfficialApproaching
                 ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-800 text-rose-950 dark:text-rose-100 animate-official-deadline'
                 : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-950 dark:text-amber-100'
             }`}>
@@ -433,16 +457,20 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                 <Flame className="w-4 h-4" aria-hidden="true" />
               </div>
               <div className="flex-1">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="font-bold text-xs uppercase tracking-wide text-rose-900 dark:text-rose-200">
                     Termin urzędowy (rygor administracyjny / prawny)
                   </span>
-                  <span className="font-mono font-bold text-[11px] bg-rose-200/80 dark:bg-rose-900/70 px-2 py-0.5 rounded text-rose-950 dark:text-rose-100">
-                    Pozostało: {getBusinessDaysRemaining(dueDateDraft || task.dueDate)} dni roboczych
-                  </span>
+                  {!isWaiting && !isClosed && (
+                    <span className="font-mono font-bold text-[11px] bg-rose-200/80 dark:bg-rose-900/70 px-2 py-0.5 rounded text-rose-950 dark:text-rose-100">
+                      Pozostało: {getBusinessDaysRemaining(dueDateDraft || task.dueDate)} dni roboczych
+                    </span>
+                  )}
                 </div>
                 <p className="text-[11px] text-rose-900/90 dark:text-rose-200 mt-1 leading-relaxed">
-                  {isApproachingOfficialDeadline(task)
+                  {isWaiting
+                    ? 'Zadanie w stanie Oczekujący — odliczanie terminu urzędowego rozpocznie się po przekroczeniu 1% postępu.'
+                    : isOfficialApproaching
                     ? '⚠️ Uwaga! Do upływu terminu urzędowego pozostały 3 dni robocze lub mniej (z wyłączeniem sobót, niedziel i polskich świąt ustawowych). Całe zadanie mruga na listach i harmonogramie, aby zapobiec uchybieniu terminu!'
                     : `Zadanie oznaczone jako termin urzędowy. Mruganie rozpocznie się automatycznie na 3 dni robocze przed ${dueDateDraft || task.dueDate} (dni robocze z pominięciem świąt).`}
                 </p>
@@ -485,15 +513,21 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      <span
-                        className={`font-mono text-[10px] px-2 py-0.5 rounded font-medium ${
-                          b.status === 'done'
-                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-bold'
-                            : 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300'
-                        }`}
-                      >
-                        {b.status === 'done' ? 'Ukończone ✓' : `Status: ${b.status}`}
-                      </span>
+                      {(() => {
+                        const blockerClosed = isTaskStatusClosed(b.status, orderedStatuses);
+                        const blockerLabel = getTaskStatusMeta(b.status, orderedStatuses).label;
+                        return (
+                          <span
+                            className={`font-mono text-[10px] px-2 py-0.5 rounded font-medium ${
+                              blockerClosed
+                                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-bold'
+                                : 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300'
+                            }`}
+                          >
+                            {blockerClosed ? `${blockerLabel} ✓` : `Status: ${blockerLabel}`}
+                          </span>
+                        );
+                      })()}
 
                       {onNavigateToTask && (
                         <button
@@ -520,15 +554,32 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
 
           {/* GOOGLE CALENDAR & TIMELINE CARD */}
           <div className="bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 rounded-lg p-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sky-900 dark:text-sky-200 font-semibold">
                 <Calendar className="w-4 h-4 text-sky-700 dark:text-sky-400" aria-hidden="true" />
                 <span>Terminarz & Kalendarz Google</span>
               </div>
-              <div className="text-[11px] font-mono text-sky-800 dark:text-sky-300 tabular-nums font-semibold">
-                Czas trwania: {task.durationDays || 1} dni ({startDateDraft || task.startDate || 'Brak daty'} → {dueDateDraft || task.dueDate || 'Brak daty'})
-              </div>
+              {isWaiting ? (
+                <div
+                  data-testid="task-waiting-deadline"
+                  className="text-[11px] font-semibold text-purple-700 dark:text-purple-300"
+                >
+                  {formatWaitingTaskDeadlineText(task.durationDays)}
+                </div>
+              ) : (
+                <div className="text-[11px] font-mono text-sky-800 dark:text-sky-300 tabular-nums font-semibold">
+                  Czas trwania: {task.durationDays || 1} dni ({startDateDraft || task.startDate || 'Brak daty'} → {dueDateDraft || task.dueDate || 'Brak daty'})
+                </div>
+              )}
             </div>
+            {task.startedAt && (
+              <div
+                data-testid="task-started-at"
+                className="text-[11px] font-mono text-sky-800 dark:text-sky-300 font-semibold"
+              >
+                Rozpoczęte: {task.startedAt.slice(0, 10)}
+              </div>
+            )}
 
             <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
               Dodaj to zadanie do Kalendarza Google lub pobierz uniwersalny plik terminów .ics.
@@ -566,12 +617,25 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                 onChange={(e) => handleStatusChange(e.target.value as TaskStatus)}
                 className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 font-medium focus:ring-1 focus:ring-sky-500"
               >
-                <option value="to_do">Do zrobienia</option>
-                <option value="in_progress">W toku</option>
-                <option value="review">Do weryfikacji</option>
-                <option value="blocked">Zablokowane</option>
-                <option value="done">Ukończone</option>
+                {orderedStatuses.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.label}
+                  </option>
+                ))}
+                {task.status && !orderedStatuses.some((s) => s.id === task.status) && (
+                  <option value={task.status}>
+                    {getTaskStatusMeta(task.status, orderedStatuses).label}
+                  </option>
+                )}
               </select>
+              {isWaiting && (
+                <p
+                  data-testid="task-waiting-helper"
+                  className="mt-1.5 text-[11px] text-purple-700 dark:text-purple-300 font-medium"
+                >
+                  Czas zadania zacznie biec po przekroczeniu 1% postępu
+                </p>
+              )}
             </div>
 
             <div>
@@ -619,33 +683,37 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                   <span>Podzadania w drzewie zależności ({subtasks.length})</span>
                 </span>
                 <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400">
-                  {subtasks.filter((s) => s.status === 'done').length}/{subtasks.length} ukończone
+                  {subtasks.filter((s) => isTaskStatusClosed(s.status, orderedStatuses)).length}/{subtasks.length} ukończone
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 dark:text-slate-400">
                 Ukończenie wszystkich podzadań automatycznie zakończy to zadanie nadrzędne.
               </p>
               <div className="space-y-1">
-                {subtasks.map((st) => (
-                  <div
-                    key={st.id}
-                    className="flex items-center justify-between bg-white dark:bg-slate-900 px-3 py-1.5 rounded border border-slate-200 dark:border-slate-700"
-                  >
-                    <div className="flex items-center gap-2 truncate">
-                      <span className="font-mono text-slate-600 dark:text-slate-400 font-bold">{st.code}</span>
-                      <span className="truncate text-slate-900 dark:text-slate-100">{st.title}</span>
-                    </div>
-                    <span
-                      className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
-                        st.status === 'done'
-                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-bold'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                      }`}
+                {subtasks.map((st) => {
+                  const subClosed = isTaskStatusClosed(st.status, orderedStatuses);
+                  const subLabel = getTaskStatusMeta(st.status, orderedStatuses).label;
+                  return (
+                    <div
+                      key={st.id}
+                      className="flex items-center justify-between bg-white dark:bg-slate-900 px-3 py-1.5 rounded border border-slate-200 dark:border-slate-700"
                     >
-                      {st.status === 'done' ? 'Ukończone ✓' : st.status}
-                    </span>
-                  </div>
-                ))}
+                      <div className="flex items-center gap-2 truncate">
+                        <span className="font-mono text-slate-600 dark:text-slate-400 font-bold">{st.code}</span>
+                        <span className="truncate text-slate-900 dark:text-slate-100">{st.title}</span>
+                      </div>
+                      <span
+                        className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
+                          subClosed
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-bold'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {subClosed ? `${subLabel} ✓` : subLabel}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

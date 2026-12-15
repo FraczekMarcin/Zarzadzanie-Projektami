@@ -22,6 +22,12 @@ import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
 import { ProjectNameLabel } from './ProjectNameLabel';
 import { can, canUserUseCompanyPermission } from '../utils/permissions';
+import { useVariables } from '../hooks/useVariables';
+import {
+  getOrderedTaskStatuses,
+  getTaskStatusMeta,
+  isTaskStatusClosed,
+} from '../utils/taskMeta';
 
 interface CalendarViewProps {
   tasks: Task[];
@@ -52,6 +58,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onOpenNewTaskWithDate,
 }) => {
   const isDark = useIsDarkTheme();
+  const { taskStatuses: rawTaskStatuses } = useVariables();
+  const orderedStatuses = useMemo(
+    () => getOrderedTaskStatuses(rawTaskStatuses),
+    [rawTaskStatuses]
+  );
   // Current calendar view date: start from current month
   const [currentDate, setCurrentDate] = useState<Date>(() => new Date());
 
@@ -309,12 +320,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               {/* Tasks on this day */}
               <div className="space-y-1 flex-1 overflow-y-auto max-h-[85px]">
                 {dayTasks.map((task) => {
-                  const isDueToday = task.dueDate === day.dateStr;
-                  const isOverdue = task.dueDate < todayStr && task.status !== 'done';
+                  const isWaiting = task.status === 'waiting';
+                  const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
+                  const statusMeta = getTaskStatusMeta(task.status, orderedStatuses);
+                  const isOverdue =
+                    !isWaiting &&
+                    !isClosed &&
+                    (task.status as string) !== 'cancelled' &&
+                    task.dueDate < todayStr;
                   const isMilestone = task.type === 'milestone';
 
                   const isBlocked = task.status === 'blocked';
-                  const isOfficialWarning = isApproachingOfficialDeadline(task);
+                  const isOfficialWarning = isApproachingOfficialDeadline(task, undefined, orderedStatuses);
                   const businessDaysRemaining = getBusinessDaysRemaining(task.dueDate);
 
                   let badgeColor = 'bg-slate-100 text-slate-800 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700';
@@ -322,12 +339,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     badgeColor = 'task-blocked-style border-slate-300';
                   } else if (isOverdue) {
                     badgeColor = 'bg-rose-50/90 text-rose-900 border-rose-300 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-800';
+                  } else if (isWaiting) {
+                    badgeColor = 'bg-purple-50 text-purple-900 border-purple-200 dark:bg-purple-950/50 dark:text-purple-200 dark:border-purple-800';
+                  } else if (isClosed) {
+                    badgeColor = 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-200 dark:border-emerald-800';
                   } else if (task.priority === 'critical') {
                     badgeColor = 'bg-rose-50 text-rose-800 border-rose-200';
                   } else if (task.priority === 'high') {
                     badgeColor = 'bg-amber-50 text-amber-900 border-amber-200';
-                  } else if (task.status === 'done') {
-                    badgeColor = 'bg-emerald-50 text-emerald-800 border-emerald-200';
                   }
 
                       const taskProj = projects.find((p) => p.id === task.projectId);
@@ -352,10 +371,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                           className={`text-[11px] p-1.5 rounded border leading-tight cursor-pointer transition-all hover:scale-[1.01] ${badgeColor} ${
                             isMilestone ? 'font-semibold' : ''
                           } ${isOfficialWarning ? 'animate-official-deadline' : ''}`}
-                          title={`${task.code} - ${task.title} [${taskProj ? getProjectDisplayName(taskProj) : ''}] (${task.status})${
+                          title={`${task.code} - ${task.title} [${taskProj ? getProjectDisplayName(taskProj) : ''}] (${statusMeta.label})${
                             isOverdue ? ' [PRZETERMINOWANE]' : ''
                           }${
-                            task.isOfficialDeadline ? ` [Termin urzędowy: pozostało ${businessDaysRemaining} dni roboczych]` : ''
+                            task.isOfficialDeadline && !isWaiting && !isClosed
+                              ? ` [Termin urzędowy: pozostało ${businessDaysRemaining} dni roboczych]`
+                              : task.isOfficialDeadline
+                                ? ' [Termin urzędowy]'
+                                : ''
                           }`}
                         >
                           <div className="flex items-center gap-1 truncate">

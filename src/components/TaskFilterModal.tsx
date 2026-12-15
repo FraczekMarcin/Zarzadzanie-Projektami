@@ -15,6 +15,8 @@ import { isApproachingOfficialDeadline, getBusinessDaysRemaining } from '../util
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { ProjectNameLabel } from './ProjectNameLabel';
+import { useVariables } from '../hooks/useVariables';
+import { getOrderedTaskStatuses, isTaskStatusClosed } from '../utils/taskMeta';
 
 interface TaskFilterModalProps {
   isOpen: boolean;
@@ -49,10 +51,18 @@ export const TaskFilterModal: React.FC<TaskFilterModalProps> = ({
 
   useFocusTrap({ isOpen, onClose: requestClose, containerRef });
 
+  const { taskStatuses: rawTaskStatuses } = useVariables();
+  const orderedStatuses = getOrderedTaskStatuses(rawTaskStatuses);
+
   if (!isOpen) return null;
 
   const blockedTasks = tasks.filter((t) => t.status === 'blocked');
-  const criticalTasks = tasks.filter((t) => t.priority === 'critical' && t.status !== 'done');
+  const criticalTasks = tasks.filter(
+    (t) =>
+      t.priority === 'critical' &&
+      !isTaskStatusClosed(t.status, orderedStatuses) &&
+      (t.status as string) !== 'cancelled'
+  );
 
   const currentList = activeFilter === 'blocked' ? blockedTasks : criticalTasks;
 
@@ -149,9 +159,11 @@ export const TaskFilterModal: React.FC<TaskFilterModalProps> = ({
               const assignee = users.find((u) => u.id === task.assigneeId);
               const blockerIds = task.blockingTaskIds || task.dependencies || [];
               const unfinishedBlockers = tasks.filter(
-                (t) => blockerIds.includes(t.id) && t.status !== 'done'
+                (t) => blockerIds.includes(t.id) && !isTaskStatusClosed(t.status, orderedStatuses)
               );
-              const isOfficialWarning = isApproachingOfficialDeadline(task);
+              const isWaiting = task.status === 'waiting';
+              const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
+              const isOfficialWarning = isApproachingOfficialDeadline(task, undefined, orderedStatuses);
               const businessDaysRemaining = getBusinessDaysRemaining(task.dueDate);
 
               return (
@@ -194,7 +206,9 @@ export const TaskFilterModal: React.FC<TaskFilterModalProps> = ({
                             ? 'bg-rose-100 dark:bg-rose-950/70 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-700 animate-pulse'
                             : 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
                         }`}>
-                          Termin urzędowy ({businessDaysRemaining} dni rob.)
+                          {isWaiting || isClosed
+                            ? 'Termin urzędowy'
+                            : `Termin urzędowy (${businessDaysRemaining} dni rob.)`}
                         </span>
                       )}
                     </div>

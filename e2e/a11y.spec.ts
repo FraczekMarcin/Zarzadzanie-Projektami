@@ -390,6 +390,64 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
         });
         if (!doneTaskRes.ok) return { step: 'doneTask', status: doneTaskRes.status };
 
+        const stateBeforeRes = await fetch('/api/state', { credentials: 'same-origin' });
+        if (!stateBeforeRes.ok) return { step: 'stateBefore', status: stateBeforeRes.status };
+        const stateBeforeJson = await stateBeforeRes.json();
+        const existingTaskStatuses = Array.isArray(stateBeforeJson?.state?.variables?.taskStatuses)
+          ? stateBeforeJson.state.variables.taskStatuses
+          : [];
+        const varsRes = await fetch('/api/admin/variables', {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            taskStatuses: [
+              ...existingTaskStatuses,
+              {
+                id: 'custom_qa_a11y',
+                label: 'Kontrola A11y',
+                color: 'indigo',
+                order: existingTaskStatuses.length + 1,
+                isDefault: false,
+                isClosed: false,
+              },
+            ],
+          }),
+        });
+        if (!varsRes.ok) return { step: 'customTaskStatus', status: varsRes.status };
+
+        const waitingTaskRes = await fetch('/api/tasks', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            projectId,
+            title: 'Etap oczekujący A11y',
+            type: 'zadanie',
+            status: 'waiting',
+            priority: 'normal',
+            durationDays: 5,
+            progress: 0,
+          }),
+        });
+        if (!waitingTaskRes.ok) return { step: 'waitingTask', status: waitingTaskRes.status };
+
+        const customTaskRes = await fetch('/api/tasks', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            projectId,
+            title: 'Zadanie kontrolne A11y',
+            type: 'zadanie',
+            status: 'custom_qa_a11y',
+            priority: 'normal',
+            durationDays: 4,
+            progress: 20,
+          }),
+        });
+        if (!customTaskRes.ok) return { step: 'customTask', status: customTaskRes.status };
+
         return { step: 'ok', status: 201 };
       },
       { parentId: refTaskId, projectId: refProjectId }
@@ -957,6 +1015,26 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
     expect(
       contrastViolations,
       `Wykryto naruszenia kontrastu WCAG AA (color-contrast):\n${contrastViolations.join('\n')}`
+    ).toEqual([]);
+
+    const kanbanAndSettingsNestedInteractive = scanResults
+      .filter((entry) =>
+        ['kanban', 'kanban-move-menu', 'kanban-completed', 'settings-variables'].includes(entry.view)
+      )
+      .flatMap((entry) =>
+        entry.violations
+          .filter((v) => v.id === 'nested-interactive')
+          .map(
+            (v) =>
+              `[${entry.theme}][${entry.view}] nested-interactive (węzłów: ${v.nodesCount}): ${v.nodes
+                .map((n) => n.target.join(' '))
+                .join(' | ')}`
+          )
+      );
+
+    expect(
+      kanbanAndSettingsNestedInteractive,
+      `Wykryto naruszenia nested-interactive w Kanban/Ustawieniach:\n${kanbanAndSettingsNestedInteractive.join('\n')}`
     ).toEqual([]);
 
     const strict = process.env.A11Y_STRICT === 'true';

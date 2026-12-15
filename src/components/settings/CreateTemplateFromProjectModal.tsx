@@ -4,6 +4,7 @@ import type { Project, ProjectTemplate, Task } from '../../types';
 import { TEMPLATE_LIMITS } from '../../utils/templateValidation';
 import { createTemplateFromProjectOnServer } from '../../utils/projectTemplates';
 import { getOrderedProjectTypes, getProjectDisplayName } from '../../utils/projectMeta';
+import { isTaskStatusClosed } from '../../utils/taskMeta';
 import { useVariables } from '../../hooks/useVariables';
 import { useFocusTrap } from '../../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../../hooks/useDismissOnOutsideClick';
@@ -106,7 +107,7 @@ export const CreateTemplateFromProjectModal: React.FC<CreateTemplateFromProjectM
   const uid = useId();
   const titleId = `${uid}-title`;
 
-  const { projectTypes } = useVariables();
+  const { projectTypes, taskStatuses } = useVariables();
   const orderedProjectTypes = useMemo(() => getOrderedProjectTypes(projectTypes), [projectTypes]);
   const fallbackTypeId = useMemo(() => {
     if (orderedProjectTypes.some((t) => t.id === 'inne')) return 'inne';
@@ -257,7 +258,7 @@ export const CreateTemplateFromProjectModal: React.FC<CreateTemplateFromProjectM
     .filter((node) => {
       if (!selectedTaskIds.has(node.task.id)) return false;
       if (node.ancestorIds.some((aid) => !selectedTaskIds.has(aid))) return false;
-      if (skipCompleted && node.task.status === 'done') return false;
+      if (skipCompleted && isTaskStatusClosed(node.task.status, taskStatuses)) return false;
       return true;
     })
     .map((node) => node.task.id);
@@ -522,7 +523,8 @@ export const CreateTemplateFromProjectModal: React.FC<CreateTemplateFromProjectM
                       );
                       const isChecked =
                         !hasUncheckedAncestor && selectedTaskIds.has(node.task.id);
-                      const isSkippedByStatus = skipCompleted && node.task.status === 'done';
+                      const isSkippedByStatus =
+                        skipCompleted && isTaskStatusClosed(node.task.status, taskStatuses);
                       const indentCls = INDENT_CLASSES[node.depth] || 'pl-2';
                       const cbId = `${uid}-task-${node.task.id}`;
 

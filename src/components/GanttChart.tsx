@@ -24,6 +24,12 @@ import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
 import { ProjectNameLabel } from './ProjectNameLabel';
 import { can, canUserUseCompanyPermission } from '../utils/permissions';
+import { useVariables } from '../hooks/useVariables';
+import {
+  formatWaitingTaskDeadlineText,
+  getOrderedTaskStatuses,
+  isTaskStatusClosed,
+} from '../utils/taskMeta';
 
 const ROW_HEIGHT = 56;
 const HEADER_HEIGHT = 64;
@@ -51,6 +57,11 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   onOpenNewTask,
 }) => {
   const isDark = useIsDarkTheme();
+  const { taskStatuses: rawTaskStatuses } = useVariables();
+  const orderedStatuses = useMemo(
+    () => getOrderedTaskStatuses(rawTaskStatuses),
+    [rawTaskStatuses]
+  );
   const [priorityFilter, setPriorityFilter] = useState<Priority | 'all'>('all');
   const [zoomLevel, setZoomLevel] = useState<'days' | 'weeks'>('days');
 
@@ -510,9 +521,15 @@ export const GanttChart: React.FC<GanttChartProps> = ({
               filteredTasks.map((task) => {
                 const assignee = users.find((u) => u.id === task.assigneeId);
                 const taskProject = projects.find((p) => p.id === task.projectId);
+                const isWaiting = task.status === 'waiting';
+                const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
                 const isBlocked = task.status === 'blocked';
-                const isOverdue = task.dueDate < todayStr && task.status !== 'done';
-                const isOfficialWarning = isApproachingOfficialDeadline(task);
+                const isOverdue =
+                  !isWaiting &&
+                  !isClosed &&
+                  (task.status as string) !== 'cancelled' &&
+                  task.dueDate < todayStr;
+                const isOfficialWarning = isApproachingOfficialDeadline(task, undefined, orderedStatuses);
                 const businessDaysRemaining = getBusinessDaysRemaining(task.dueDate);
 
                 const sIdx = daysList.findIndex((d) => d.dateStr === task.startDate);
@@ -613,13 +630,17 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                                     ? 'bg-rose-100 text-rose-800 border-rose-300 animate-pulse'
                                     : 'bg-indigo-50 text-indigo-700 border-indigo-200'
                                 }`}
-                                title={`Termin urzędowy. Dni robocze: ${businessDaysRemaining}`}
+                                title={
+                                  isWaiting || isClosed
+                                    ? 'Termin urzędowy'
+                                    : `Termin urzędowy. Dni robocze: ${businessDaysRemaining}`
+                                }
                               >
                                 <ShieldAlert
                                   className="w-2.5 h-2.5 text-rose-700 dark:text-rose-400"
                                   aria-hidden="true"
                                 />
-                                <span>{businessDaysRemaining}d</span>
+                                <span>{isWaiting || isClosed ? 'Urz.' : `${businessDaysRemaining}d`}</span>
                               </span>
                             )}
                             {isBlocked && (
@@ -748,12 +769,17 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                             }
                           }}
                           aria-label={`Pasek zadania ${task.code}: ${task.title}`}
+                          title={
+                            isWaiting ? formatWaitingTaskDeadlineText(task.durationDays) : undefined
+                          }
                           className={`absolute h-9 rounded-md cursor-pointer transition-all hover:ring-2 hover:ring-sky-400 shadow-xs flex items-center overflow-hidden border text-white text-[11px] font-medium group/bar ${
                             isBlocked
                               ? 'task-blocked-style border-slate-400 !text-slate-800'
                               : isOverdue
                                 ? 'border-rose-500 ring-2 ring-rose-500/80 bg-slate-800'
-                                : 'border-slate-300/80 bg-slate-700'
+                                : isWaiting
+                                  ? 'border-purple-400 bg-purple-800'
+                                  : 'border-slate-300/80 bg-slate-700'
                           } ${isOfficialWarning ? 'animate-official-deadline' : ''}`}
                         >
                           {/* Completed Progress fill (if not blocked) */}
@@ -761,13 +787,15 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                             <div
                               style={{ width: `${task.progress}%` }}
                               className={`h-full absolute left-0 top-0 transition-all ${
-                                task.status === 'done'
+                                isClosed
                                   ? 'bg-emerald-700'
-                                  : isOverdue
-                                    ? 'bg-rose-700'
-                                    : task.priority === 'critical'
+                                  : isWaiting
+                                    ? 'bg-purple-700'
+                                    : isOverdue
                                       ? 'bg-rose-700'
-                                      : 'bg-sky-700'
+                                      : task.priority === 'critical'
+                                        ? 'bg-rose-700'
+                                        : 'bg-sky-700'
                               }`}
                             />
                           )}

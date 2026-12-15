@@ -31,6 +31,7 @@ import type {
   ProjectTemplateSummary,
   ProjectTypeOption,
   Task,
+  TaskStatusOption,
   User,
 } from '../../types';
 import {
@@ -58,6 +59,7 @@ import {
   getPaletteDef,
   slugifyProjectMetaId,
 } from '../../utils/projectMeta';
+import { getOrderedTaskStatuses } from '../../utils/taskMeta';
 import { findTaskTypeUsage, findVatRateUsage } from '../../utils/clients';
 import { DEFAULT_PROJECT_TEMPLATES } from '../../data/defaultTemplates';
 import { fetchTemplatesList } from '../../utils/projectTemplates';
@@ -147,6 +149,10 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
 
   const vatRates = serverVars.vatRates;
   const taskTypes = serverVars.taskTypes;
+  const taskStatuses = useMemo(
+    () => getOrderedTaskStatuses(serverVars.taskStatuses),
+    [serverVars.taskStatuses]
+  );
   const projectStatuses = useMemo(
     () => getOrderedProjectStatuses(serverVars.projectStatuses),
     [serverVars.projectStatuses]
@@ -191,6 +197,16 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
       cancelled = true;
     };
   }, [isOpen]);
+
+  const taskStatusUsageCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of tasks) {
+      if (t?.status) {
+        counts.set(t.status, (counts.get(t.status) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [tasks]);
 
   const statusUsageCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -240,6 +256,15 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
   const [editTaskTypeName, setEditTaskTypeName] = useState('');
   const [editTaskTypeDesc, setEditTaskTypeDesc] = useState('');
   const [editTaskTypeColor, setEditTaskTypeColor] = useState<TaskTypeColor>('sky');
+
+  // Task statuses form state
+  const [newTaskStatusLabel, setNewTaskStatusLabel] = useState('');
+  const [newTaskStatusColor, setNewTaskStatusColor] = useState<ProjectMetaColorKey>('sky');
+  const [newTaskStatusClosed, setNewTaskStatusClosed] = useState(false);
+  const [editingTaskStatusId, setEditingTaskStatusId] = useState<string | null>(null);
+  const [editTaskStatusLabel, setEditTaskStatusLabel] = useState('');
+  const [editTaskStatusColor, setEditTaskStatusColor] = useState<ProjectMetaColorKey>('sky');
+  const [editTaskStatusClosed, setEditTaskStatusClosed] = useState(false);
 
   // Project statuses form state
   const [newStatusLabel, setNewStatusLabel] = useState('');
@@ -296,6 +321,7 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
     if (!isOpen) {
       clearError();
       setSaveSuccess(null);
+      setEditingTaskStatusId(null);
       setEditingStatusId(null);
       setEditingPriorityId(null);
       setEditingTypeId(null);
@@ -322,10 +348,12 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
         newTaskTypeLabel.trim() ||
         newTaskTypeDesc.trim() ||
         newTaskTypeColor !== 'sky' ||
+        newTaskStatusLabel.trim() ||
         newStatusLabel.trim() ||
         newPriorityLabel.trim() ||
         newTypeLabel.trim() ||
         hasUnsavedSubtypeInput ||
+        editingTaskStatusId !== null ||
         editingStatusId !== null ||
         editingPriorityId !== null ||
         editingTypeId !== null ||
@@ -724,6 +752,122 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
       { taskTypes: DEFAULT_TASK_TYPES.map((t) => ({ ...t })) },
       'Przywrócono domyślne typy zadań.'
     );
+  };
+
+  // --- Handlers: Task Statuses ---
+  const reindexTaskStatusOrders = (list: TaskStatusOption[]): TaskStatusOption[] =>
+    list.map((item, idx) => ({ ...item, order: idx + 1 }));
+
+  const handleAddTaskStatus = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    const label = newTaskStatusLabel.trim();
+    if (!label) {
+      setValidationError('Nazwa stanu zadania nie może być pusta.');
+      return;
+    }
+    if (label.length > PROJECT_META_LABEL_MAX) {
+      setValidationError(`Nazwa stanu zadania może mieć maksymalnie ${PROJECT_META_LABEL_MAX} znaków.`);
+      return;
+    }
+    if (taskStatuses.length >= VARIABLES_LIMITS.taskStatusesMax) {
+      setValidationError(
+        `Osiągnięto maksymalną liczbę stanów zadań (${VARIABLES_LIMITS.taskStatusesMax}).`
+      );
+      return;
+    }
+    const baseId = slugifyProjectMetaId(label, 'zadanie');
+    let candidateId = baseId;
+    let suffix = 2;
+    const existingIds = new Set(taskStatuses.map((s) => s.id));
+    while (existingIds.has(candidateId)) {
+      candidateId = `${baseId.slice(0, 42)}_${suffix}`;
+      suffix += 1;
+    }
+
+    const updated = reindexTaskStatusOrders([
+      ...taskStatuses,
+      {
+        id: candidateId,
+        label,
+        color: newTaskStatusColor,
+        order: taskStatuses.length + 1,
+        isDefault: false,
+        isClosed: newTaskStatusClosed,
+      },
+    ]);
+
+    const ok = await persistPatch({ taskStatuses: updated }, 'Dodano nowy stan zadania.');
+    if (ok) {
+      setNewTaskStatusLabel('');
+      setNewTaskStatusColor('sky');
+      setNewTaskStatusClosed(false);
+    }
+  };
+
+  const handleStartEditTaskStatus = (item: TaskStatusOption) => {
+    clearError();
+    setEditingTaskStatusId(item.id);
+    setEditTaskStatusLabel(item.label);
+    setEditTaskStatusColor(item.color);
+    setEditTaskStatusClosed(item.id === 'done' ? true : Boolean(item.isClosed));
+  };
+
+  const handleSaveEditTaskStatus = async (id: string) => {
+    if (!isAdmin) return;
+    const label = editTaskStatusLabel.trim();
+    if (!label) {
+      setValidationError('Nazwa stanu zadania nie może być pusta.');
+      return;
+    }
+    const updated = taskStatuses.map((item) =>
+      item.id === id
+        ? {
+            ...item,
+            label,
+            color: editTaskStatusColor,
+            isClosed: id === 'done' ? true : editTaskStatusClosed,
+          }
+        : item
+    );
+    const ok = await persistPatch({ taskStatuses: updated }, 'Zapisano zmiany stanu zadania.');
+    if (ok) {
+      setEditingTaskStatusId(null);
+    }
+  };
+
+  const handleSetDefaultTaskStatus = async (id: string) => {
+    if (!isAdmin) return;
+    const updated = taskStatuses.map((item) => ({
+      ...item,
+      isDefault: item.id === id,
+    }));
+    await persistPatch({ taskStatuses: updated }, 'Zmieniono domyślny stan nowego zadania.');
+  };
+
+  const handleMoveTaskStatus = async (index: number, delta: -1 | 1) => {
+    if (!isAdmin) return;
+    const target = index + delta;
+    if (target < 0 || target >= taskStatuses.length) return;
+    const copy = [...taskStatuses];
+    const [moved] = copy.splice(index, 1);
+    copy.splice(target, 0, moved);
+    const updated = reindexTaskStatusOrders(copy);
+    await persistPatch({ taskStatuses: updated }, 'Zmieniono kolejność stanów zadań.');
+  };
+
+  const handleDeleteTaskStatus = async (item: TaskStatusOption) => {
+    if (!isAdmin) return;
+    if (item.isSystem) {
+      setValidationError(`Stan systemowy „${item.label}” nie może zostać usunięty.`);
+      return;
+    }
+    const remaining = taskStatuses.filter((s) => s.id !== item.id);
+    if (remaining.length > 0 && !remaining.some((s) => s.isDefault)) {
+      remaining[0] = { ...remaining[0], isDefault: true };
+    }
+    const updated = reindexTaskStatusOrders(remaining);
+    await persistPatch({ taskStatuses: updated }, `Usunięto stan zadania „${item.label}”.`);
   };
 
   // --- Handlers: Project Statuses ---
@@ -1706,6 +1850,296 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
               className="px-3.5 py-1.5 bg-sky-700 hover:bg-sky-800 disabled:opacity-50 text-white rounded font-semibold text-xs shadow-xs transition-colors"
             >
               + Dodaj stan
+            </button>
+          </form>
+        )}
+      </div>
+
+      {/* Section: Task Statuses */}
+      <div className="space-y-3 pt-3 border-t border-slate-200 dark:border-slate-800" data-testid="settings-task-statuses-section">
+        <div>
+          <h4 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-2">
+            <Layers className="w-4 h-4 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+            <span>
+              Stany zadań ({taskStatuses.length}/{VARIABLES_LIMITS.taskStatusesMax})
+            </span>
+          </h4>
+          <p className="text-slate-600 dark:text-slate-400 text-xs">
+            Słownik stanów dostępny na tablicy Kanban, w drzewie zadań, formularzu i filtrach. Stany oznaczone jako{' '}
+            <strong>Zamknięty</strong> kończą zadanie (postęp 100%) i wykluczają je z ostrzeżeń o terminach.
+          </p>
+        </div>
+
+        <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-clip">
+          <table className="w-full text-left text-xs">
+            <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+              <tr>
+                <th scope="col" className="py-2 px-3 font-semibold">Podgląd / Nazwa</th>
+                <th scope="col" className="py-2 px-3 font-semibold text-center">Domyślny</th>
+                <th scope="col" className="py-2 px-3 font-semibold text-center">Zamknięty</th>
+                <th scope="col" className="py-2 px-3 font-semibold text-center">Użycie</th>
+                {isAdmin && <th scope="col" className="py-2 px-3 font-semibold text-right">Akcje</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
+              {taskStatuses.map((st, idx) => {
+                const palette = getPaletteDef(st.color);
+                const usageCount = taskStatusUsageCounts.get(st.id) || 0;
+                const isEditing = editingTaskStatusId === st.id;
+                const deleteDisabled = isSaving || Boolean(st.isSystem);
+                const deleteHint = st.isSystem
+                  ? 'Pozycja systemowa nie może zostać usunięta'
+                  : usageCount > 0
+                  ? `Używany przez ${usageCount} zadań — próba usunięcia zostanie zablokowana przez serwer`
+                  : 'Usuń stan zadania';
+
+                return (
+                  <tr
+                    key={st.id}
+                    data-testid={`task-status-row-${st.id}`}
+                    className="hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                  >
+                    <td className="py-2 px-3">
+                      {isEditing ? (
+                        <div className="space-y-2">
+                          <input
+                            type="text"
+                            aria-label={`Nazwa stanu zadania ${st.label}`}
+                            maxLength={PROJECT_META_LABEL_MAX}
+                            value={editTaskStatusLabel}
+                            onChange={(e) => setEditTaskStatusLabel(e.target.value)}
+                            className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-900 dark:text-white"
+                          />
+                          <div className="flex flex-wrap gap-1" role="group" aria-label="Paleta kolorów stanu zadania">
+                            {PROJECT_META_PALETTE.map((c) => (
+                              <button
+                                key={c.key}
+                                type="button"
+                                aria-label={`Kolor ${c.label}`}
+                                aria-pressed={editTaskStatusColor === c.key}
+                                onClick={() => setEditTaskStatusColor(c.key)}
+                                className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
+                                  editTaskStatusColor === c.key
+                                    ? 'border-slate-900 dark:border-white scale-110'
+                                    : 'border-transparent'
+                                }`}
+                                style={{ backgroundColor: c.swatchHex }}
+                                title={c.label}
+                              >
+                                {editTaskStatusColor === c.key && (
+                                  <Check className="w-3 h-3 text-white drop-shadow" aria-hidden="true" />
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-semibold ${palette.badgeClass}`}
+                            >
+                              {st.label}
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-600 dark:text-slate-400">
+                              {st.id}
+                            </span>
+                            {st.isSystem && (
+                              <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                                Systemowy
+                              </span>
+                            )}
+                          </div>
+                          {st.id === 'waiting' && (
+                            <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                              Bez licznika dni i ostrzeżeń; po przekroczeniu 1% postępu przechodzi w W toku
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 text-center">
+                      <input
+                        type="radio"
+                        name="default-task-status"
+                        aria-label={`Ustaw stan zadania ${st.label} jako domyślny`}
+                        checked={Boolean(st.isDefault)}
+                        disabled={!isAdmin || isSaving}
+                        onChange={() => handleSetDefaultTaskStatus(st.id)}
+                      />
+                    </td>
+                    <td className="py-2 px-3 text-center">
+                      {isEditing ? (
+                        <label
+                          className={`inline-flex items-center gap-1 ${
+                            st.id === 'done' ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            aria-label={`Stan zamknięty dla ${st.label}`}
+                            checked={st.id === 'done' ? true : editTaskStatusClosed}
+                            disabled={st.id === 'done'}
+                            onChange={(e) => setEditTaskStatusClosed(e.target.checked)}
+                          />
+                          <span className="text-[11px] text-slate-700 dark:text-slate-300">Zamknięty</span>
+                        </label>
+                      ) : (
+                        <span
+                          className={`text-[11px] font-semibold ${
+                            st.isClosed
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {st.isClosed ? 'Tak' : 'Nie'}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 text-center font-mono text-slate-700 dark:text-slate-300">
+                      {usageCount}
+                    </td>
+                    {isAdmin && (
+                      <td className="py-2 px-3 text-right whitespace-nowrap">
+                        {isEditing ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => handleSaveEditTaskStatus(st.id)}
+                              className="px-2 py-1 rounded bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-semibold"
+                            >
+                              Zapisz
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => setEditingTaskStatusId(null)}
+                              aria-label="Anuluj edycję stanu zadania"
+                              className="p-1 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+                            >
+                              <X className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={isSaving || idx === 0}
+                              onClick={() => handleMoveTaskStatus(idx, -1)}
+                              aria-label={`Przesuń stan zadania ${st.label} w górę`}
+                              className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSaving || idx === taskStatuses.length - 1}
+                              onClick={() => handleMoveTaskStatus(idx, 1)}
+                              aria-label={`Przesuń stan zadania ${st.label} w dół`}
+                              className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => handleStartEditTaskStatus(st)}
+                              aria-label={`Edytuj stan zadania ${st.label}`}
+                              className="p-1 text-slate-600 dark:text-slate-400 hover:text-sky-700 dark:hover:text-sky-300"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deleteDisabled}
+                              onClick={() => handleDeleteTaskStatus(st)}
+                              aria-label={`Usuń stan zadania ${st.label}`}
+                              title={deleteHint}
+                              className="p-1 text-slate-600 dark:text-slate-400 hover:text-rose-700 dark:hover:text-rose-400 disabled:opacity-30 disabled:cursor-not-allowed"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {isAdmin && (
+          <form
+            onSubmit={handleAddTaskStatus}
+            className="p-3 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 rounded-lg flex flex-wrap gap-3 items-end"
+          >
+            <div className="flex-1 min-w-[180px]">
+              <label
+                htmlFor="settings-new-task-status-label"
+                className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1"
+              >
+                Nowy stan zadania *
+              </label>
+              <input
+                id="settings-new-task-status-label"
+                type="text"
+                maxLength={PROJECT_META_LABEL_MAX}
+                disabled={isSaving}
+                value={newTaskStatusLabel}
+                onChange={(e) => setNewTaskStatusLabel(e.target.value)}
+                placeholder="np. Do akceptacji"
+                className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
+              />
+            </div>
+
+            <div>
+              <span className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                Kolor
+              </span>
+              <div className="flex items-center gap-1" role="group" aria-label="Kolor nowego stanu zadania">
+                {PROJECT_META_PALETTE.map((c) => (
+                  <button
+                    key={c.key}
+                    type="button"
+                    aria-label={`Kolor ${c.label}`}
+                    aria-pressed={newTaskStatusColor === c.key}
+                    onClick={() => setNewTaskStatusColor(c.key)}
+                    className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
+                      newTaskStatusColor === c.key
+                        ? 'border-slate-900 dark:border-white scale-110'
+                        : 'border-transparent'
+                    }`}
+                    style={{ backgroundColor: c.swatchHex }}
+                    title={c.label}
+                  >
+                    {newTaskStatusColor === c.key && (
+                      <Check className="w-3 h-3 text-white drop-shadow" aria-hidden="true" />
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-700 dark:text-slate-300 pb-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newTaskStatusClosed}
+                disabled={isSaving}
+                onChange={(e) => setNewTaskStatusClosed(e.target.checked)}
+                className="rounded border-slate-300 dark:border-slate-700"
+              />
+              <span>Stan zamknięty</span>
+            </label>
+
+            <button
+              type="submit"
+              disabled={isSaving || taskStatuses.length >= VARIABLES_LIMITS.taskStatusesMax}
+              className="px-3.5 py-1.5 bg-sky-700 hover:bg-sky-800 disabled:opacity-50 text-white rounded font-semibold text-xs shadow-xs transition-colors"
+            >
+              + Dodaj stan zadania
             </button>
           </form>
         )}

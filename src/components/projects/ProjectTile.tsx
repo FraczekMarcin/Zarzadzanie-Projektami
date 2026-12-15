@@ -9,6 +9,7 @@ import {
   resolveProjectSubtype,
   resolveProjectType,
 } from '../../utils/projectMeta';
+import { isTaskStatusClosed } from '../../utils/taskMeta';
 import { getCompanyBadgeColors } from '../../utils/colorContrast';
 import { useIsDarkTheme } from '../../hooks/useIsDarkTheme';
 import { evaluateProjectDeadline, formatWaitingProjectDeadlineText } from '../../utils/deadlines';
@@ -60,7 +61,8 @@ export const ProjectTile: React.FC<ProjectTileProps> = ({
   onRestore,
   onDelete,
 }) => {
-  const { projectStatuses, projectPriorities, projectTypes, projectDeadline } = useVariables();
+  const { projectStatuses, projectPriorities, projectTypes, projectDeadline, taskStatuses } =
+    useVariables();
   const appTimezone = useAppTimezone();
   const isDark = useIsDarkTheme();
   const [userBlinkEnabled] = useDeadlineBlinkPreference();
@@ -83,9 +85,14 @@ export const ProjectTile: React.FC<ProjectTileProps> = ({
     reducedMotion: prefersReducedMotion,
   });
 
-  const completedTasks = projectTasks.filter((t) => t.status === 'done').length;
+  const completedTasks = projectTasks.filter((t) =>
+    isTaskStatusClosed(t.status, taskStatuses)
+  ).length;
   const criticalTasks = projectTasks.filter(
-    (t) => t.priority === 'critical' && t.status !== 'done'
+    (t) =>
+      t.priority === 'critical' &&
+      !isTaskStatusClosed(t.status, taskStatuses) &&
+      (t.status as string) !== 'cancelled'
   ).length;
 
   const comp = project.companyId

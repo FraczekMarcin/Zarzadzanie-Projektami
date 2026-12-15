@@ -29,6 +29,14 @@ import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
 import { ProjectNameLabel } from './ProjectNameLabel';
 import { can, canUserUseCompanyPermission } from '../utils/permissions';
+import { useVariables } from '../hooks/useVariables';
+import {
+  formatWaitingTaskDeadlineText,
+  getOrderedTaskStatuses,
+  getTaskStatusBorderClass,
+  getTaskStatusMeta,
+  isTaskStatusClosed,
+} from '../utils/taskMeta';
 
 interface KanbanViewProps {
   tasks: Task[];
@@ -42,14 +50,6 @@ interface KanbanViewProps {
   onUpdateStatus: (taskId: string, newStatus: TaskStatus) => void;
 }
 
-const ALL_COLUMNS: { id: TaskStatus; label: string; headerColor: string; isCompletedCol?: boolean }[] = [
-  { id: 'to_do', label: 'Do zrobienia', headerColor: 'border-slate-300 dark:border-slate-700' },
-  { id: 'in_progress', label: 'W toku', headerColor: 'border-sky-500' },
-  { id: 'review', label: 'Do weryfikacji', headerColor: 'border-purple-500' },
-  { id: 'blocked', label: 'Zablokowane', headerColor: 'border-rose-500' },
-  { id: 'done', label: 'Ukończone', headerColor: 'border-emerald-500', isCompletedCol: true },
-];
-
 export const KanbanView: React.FC<KanbanViewProps> = ({
   tasks,
   projects,
@@ -62,6 +62,28 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
   onUpdateStatus,
 }) => {
   const isDark = useIsDarkTheme();
+  const { taskStatuses: rawTaskStatuses } = useVariables();
+  const orderedStatuses = useMemo(
+    () => getOrderedTaskStatuses(rawTaskStatuses),
+    [rawTaskStatuses]
+  );
+
+  const allColumns = useMemo(
+    () =>
+      orderedStatuses.map((s) => ({
+        id: s.id as TaskStatus,
+        label: s.label,
+        headerColor: getTaskStatusBorderClass(s.color),
+        isCompletedCol: Boolean(s.isClosed),
+      })),
+    [orderedStatuses]
+  );
+
+  const flowStatusOrder = useMemo(
+    () => orderedStatuses.filter((s) => s.id !== 'blocked').map((s) => s.id as TaskStatus),
+    [orderedStatuses]
+  );
+
   const canCreateTask = useMemo(() => {
     if (!currentUser) return true;
     const selectedProj = selectedProjectId
@@ -76,7 +98,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
       projects.some((p) => can(currentUser, 'tasks.edit', p))
     );
   }, [currentUser, projects, selectedProjectId]);
-  // Mode: 'active' (completed tasks removed from board), 'completed' (view dedicated to done tasks), 'all_columns' (include column 5)
+  // Mode: 'active' (completed tasks removed from board), 'completed' (view dedicated to closed tasks), 'all_columns'
   const [viewTab, setViewTab] = useState<'active' | 'completed'>('active');
   const [showDoneColumnOnBoard, setShowDoneColumnOnBoard] = useState(false);
 
@@ -105,16 +127,22 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
     });
   }, [tasks, selectedProjectId]);
 
-  const activeTasks = useMemo(() => projectTasks.filter((t) => t.status !== 'done'), [projectTasks]);
-  const completedTasks = useMemo(() => projectTasks.filter((t) => t.status === 'done'), [projectTasks]);
+  const activeTasks = useMemo(
+    () => projectTasks.filter((t) => !isTaskStatusClosed(t.status, orderedStatuses)),
+    [projectTasks, orderedStatuses]
+  );
+  const completedTasks = useMemo(
+    () => projectTasks.filter((t) => isTaskStatusClosed(t.status, orderedStatuses)),
+    [projectTasks, orderedStatuses]
+  );
 
   // Which columns to display on the board
   const activeColumns = useMemo(() => {
     if (showDoneColumnOnBoard) {
-      return ALL_COLUMNS;
+      return allColumns;
     }
-    return ALL_COLUMNS.filter((c) => !c.isCompletedCol);
-  }, [showDoneColumnOnBoard]);
+    return allColumns.filter((c) => !c.isCompletedCol);
+  }, [showDoneColumnOnBoard, allColumns]);
 
   const getTypeIcon = (type: string) => {
     switch (type) {
@@ -153,32 +181,32 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
   };
 
   const getNextStatus = (current: TaskStatus): TaskStatus | null => {
-    const order: TaskStatus[] = ['to_do', 'in_progress', 'review', 'done'];
-    const idx = order.indexOf(current);
-    if (idx >= 0 && idx < order.length - 1) return order[idx + 1];
+    const idx = flowStatusOrder.indexOf(current);
+    if (idx >= 0 && idx < flowStatusOrder.length - 1) return flowStatusOrder[idx + 1];
     return null;
   };
 
   const getPrevStatus = (current: TaskStatus): TaskStatus | null => {
-    const order: TaskStatus[] = ['to_do', 'in_progress', 'review', 'done'];
-    const idx = order.indexOf(current);
-    if (idx > 0) return order[idx - 1];
+    const idx = flowStatusOrder.indexOf(current);
+    if (idx > 0) return flowStatusOrder[idx - 1];
     return null;
   };
 
   const announceStatusMove = (task: Task, targetStatus: TaskStatus) => {
-    const targetCol = ALL_COLUMNS.find((c) => c.id === targetStatus);
-    const colLabel = targetCol ? targetCol.label : targetStatus;
+    const colLabel = getTaskStatusMeta(targetStatus, orderedStatuses).label;
     setLiveAnnouncement(`Zadanie ${task.title} przeniesiono do ${colLabel}`);
   };
 
   const handleMoveStatus = (task: Task, targetStatus: TaskStatus): boolean => {
     const blockerIds = task.blockingTaskIds || task.dependencies || [];
     const unfinishedBlockers = tasks.filter(
-      (t) => blockerIds.includes(t.id) && t.status !== 'done'
+      (t) => blockerIds.includes(t.id) && !isTaskStatusClosed(t.status, orderedStatuses)
     );
 
-    if (unfinishedBlockers.length > 0 && (targetStatus === 'in_progress' || targetStatus === 'done')) {
+    if (
+      unfinishedBlockers.length > 0 &&
+      (targetStatus === 'in_progress' || isTaskStatusClosed(targetStatus, orderedStatuses))
+    ) {
       setMoveErrorBanner(
         `Nie można przesunąć zadania „${task.title}”. Jest ono zablokowane przez ${unfinishedBlockers.length} niezakończone zadania.`
       );
@@ -324,7 +352,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                 onChange={(e) => setShowDoneColumnOnBoard(e.target.checked)}
                 className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
               />
-              <span>Pokaż kolumnę "Ukończone" na tablicy</span>
+              <span>Pokaż stany zamknięte („Ukończone”) na tablicy</span>
             </label>
           </div>
         ) : undefined
@@ -335,12 +363,18 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
         <ScrollRegion
           label="Tablica Kanban"
           data-testid="kanban-board-scroll"
-          className="flex-1 min-h-0 overflow-y-auto md:overflow-hidden"
+          className={`flex-1 min-h-0 overflow-y-auto ${
+            activeColumns.length > 5 ? 'md:overflow-x-auto md:overflow-y-hidden' : 'md:overflow-hidden'
+          }`}
         >
           <div
-            className={`grid grid-cols-1 md:grid-cols-2 md:auto-rows-fr ${
-              activeColumns.length === 5 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
-            } gap-4 md:h-full md:min-h-0`}
+            className={
+              activeColumns.length > 5
+                ? 'flex flex-col md:flex-row gap-4 md:h-full md:min-h-0 md:w-max md:min-w-full'
+                : `grid grid-cols-1 md:grid-cols-2 md:auto-rows-fr ${
+                    activeColumns.length === 5 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
+                  } gap-4 md:h-full md:min-h-0`
+            }
           >
             {activeColumns.map((col) => {
               const colTasks = projectTasks.filter((t) => t.status === col.id);
@@ -348,8 +382,11 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
               return (
                 <section
                   key={col.id}
+                  data-testid={`kanban-column-${col.id}`}
                   aria-label={`Kolumna ${col.label} (${colTasks.length})`}
-                  className="bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200/90 dark:border-slate-800 rounded-lg p-3 flex flex-col md:h-full md:min-h-0"
+                  className={`bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200/90 dark:border-slate-800 rounded-lg p-3 flex flex-col md:h-full md:min-h-0 ${
+                    activeColumns.length > 5 ? 'md:w-[270px] md:shrink-0' : ''
+                  }`}
                 >
                   {/* Column Header */}
                   <div className={`shrink-0 flex items-center justify-between pb-2 mb-2 border-b-2 ${col.headerColor}`}>
@@ -395,16 +432,26 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                     colTasks.map((task) => {
                       const assignee = users.find((u) => u.id === task.assigneeId);
                       const project = projects.find((p) => p.id === task.projectId);
-                      const isOverdue = task.dueDate < getTodayIso() && task.status !== 'done';
+                      const isWaiting = task.status === 'waiting';
+                      const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
+                      const isOverdue =
+                        !isWaiting &&
+                        !isClosed &&
+                        (task.status as string) !== 'cancelled' &&
+                        task.dueDate < getTodayIso();
                       const isBlocked = task.status === 'blocked';
-                      const isOfficialWarning = isApproachingOfficialDeadline(task);
+                      const isOfficialWarning = isApproachingOfficialDeadline(
+                        task,
+                        undefined,
+                        orderedStatuses
+                      );
                       const businessDaysRemaining = getBusinessDaysRemaining(task.dueDate);
                       const gCalUrl = generateGoogleCalendarUrl(task, project);
 
                       const nextSt = getNextStatus(task.status);
                       const prevSt = getPrevStatus(task.status);
                       const isMenuOpen = openMoveMenuTaskId === task.id;
-                      const moveTargetColumns = ALL_COLUMNS.filter((c) => c.id !== task.status);
+                      const moveTargetColumns = allColumns.filter((c) => c.id !== task.status);
 
                       return (
                         <article
@@ -450,10 +497,25 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                                   ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-800 shadow-xs'
                                   : 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
                               }`}
-                              title={`Termin urzędowy. Pozostało dni roboczych: ${businessDaysRemaining}`}
+                              title={
+                                isWaiting || isClosed
+                                  ? 'Termin urzędowy'
+                                  : `Termin urzędowy. Pozostało dni roboczych: ${businessDaysRemaining}`
+                              }
                             >
-                              <ShieldAlert className={`w-3 h-3 ${isOfficialWarning ? 'text-rose-700 dark:text-rose-400 animate-bounce' : 'text-indigo-700 dark:text-indigo-300'}`} aria-hidden="true" />
-                              <span>Termin urzędowy ({businessDaysRemaining} dni rob.)</span>
+                              <ShieldAlert
+                                className={`w-3 h-3 ${
+                                  isOfficialWarning
+                                    ? 'text-rose-700 dark:text-rose-400 animate-bounce'
+                                    : 'text-indigo-700 dark:text-indigo-300'
+                                }`}
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {isWaiting || isClosed
+                                  ? 'Termin urzędowy'
+                                  : `Termin urzędowy (${businessDaysRemaining} dni rob.)`}
+                              </span>
                             </div>
                           )}
 
@@ -499,10 +561,12 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                             <div
                               style={{ width: `${task.progress}%` }}
                               className={`h-full ${
-                                task.status === 'done'
+                                isClosed
                                   ? 'bg-emerald-500'
                                   : isBlocked
                                   ? 'bg-rose-500'
+                                  : isWaiting
+                                  ? 'bg-purple-500'
                                   : task.priority === 'critical'
                                   ? 'bg-rose-500'
                                   : 'bg-sky-500'
@@ -514,18 +578,29 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                           <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800">
                             <div className="flex items-center gap-1">
                               <Clock className="w-3 h-3 text-slate-600 dark:text-slate-400" aria-hidden="true" />
-                              <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
-                                {task.durationDays || 1}d
-                              </span>
-                              <span className="text-slate-600 dark:text-slate-400" aria-hidden="true">·</span>
-                              <span className={`font-mono tabular-nums ${isOverdue ? 'text-rose-700 dark:text-rose-400 font-bold' : ''}`}>
-                                {task.dueDate.slice(5)}
-                              </span>
-                              {isOverdue && (
-                                <span title="Termin minął!">
-                                  <AlertCircle className="w-3 h-3 text-rose-700 dark:text-rose-400 ml-0.5" aria-hidden="true" />
-                                  <span className="sr-only">Po terminie</span>
+                              {isWaiting ? (
+                                <span
+                                  data-testid="task-waiting-deadline"
+                                  className="text-[11px] font-medium text-purple-700 dark:text-purple-300"
+                                >
+                                  {formatWaitingTaskDeadlineText(task.durationDays)}
                                 </span>
+                              ) : (
+                                <>
+                                  <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
+                                    {task.durationDays || 1}d
+                                  </span>
+                                  <span className="text-slate-600 dark:text-slate-400" aria-hidden="true">·</span>
+                                  <span className={`font-mono tabular-nums ${isOverdue ? 'text-rose-700 dark:text-rose-400 font-bold' : ''}`}>
+                                    {task.dueDate.slice(5)}
+                                  </span>
+                                  {isOverdue && (
+                                    <span title="Termin minął!">
+                                      <AlertCircle className="w-3 h-3 text-rose-700 dark:text-rose-400 ml-0.5" aria-hidden="true" />
+                                      <span className="sr-only">Po terminie</span>
+                                    </span>
+                                  )}
+                                </>
                               )}
                             </div>
 

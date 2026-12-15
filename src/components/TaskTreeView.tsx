@@ -35,6 +35,12 @@ import { getProjectDisplayName, isProjectStatusClosed } from '../utils/projectMe
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { ProjectNameLabel } from './ProjectNameLabel';
+import {
+  formatWaitingTaskDeadlineText,
+  getOrderedTaskStatuses,
+  getTaskStatusMeta,
+  isTaskStatusClosed,
+} from '../utils/taskMeta';
 
 interface TaskTreeViewProps {
   tasks: Task[];
@@ -71,7 +77,16 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
   onAddTask,
   onReparentTask,
 }) => {
-  const { deadlineWarningDays: warningDays, projectStatuses, projectDeadline } = useVariables();
+  const {
+    deadlineWarningDays: warningDays,
+    projectStatuses,
+    projectDeadline,
+    taskStatuses: rawTaskStatuses,
+  } = useVariables();
+  const orderedStatuses = useMemo(
+    () => getOrderedTaskStatuses(rawTaskStatuses),
+    [rawTaskStatuses]
+  );
   const appTimezone = useAppTimezone();
   const isDark = useIsDarkTheme();
   const [searchQuery, setSearchQuery] = useState('');
@@ -332,32 +347,12 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
   };
 
   const getStatusBadge = (status: TaskStatus) => {
-    switch (status) {
-      case 'done':
-        return (
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-            Ukończone
-          </span>
-        );
-      case 'in_progress':
-        return (
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300">
-            W toku
-          </span>
-        );
-      case 'blocked':
-        return (
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300">
-            Zablokowane
-          </span>
-        );
-      default:
-        return (
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-            Do zrobienia
-          </span>
-        );
-    }
+    const meta = getTaskStatusMeta(status, orderedStatuses);
+    return (
+      <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${meta.badgeClass}`}>
+        {meta.label}
+      </span>
+    );
   };
 
   const draggedTask = useMemo(
@@ -493,8 +488,20 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
     const nowTime = new Date(today + 'T00:00:00').getTime();
     const diffDays = Math.ceil((dueTime - nowTime) / (1000 * 60 * 60 * 24));
 
-    const isOverdue = task.status !== 'done' && (task.dueDate ? task.dueDate < today : false);
-    const isApproaching = task.status !== 'done' && !isOverdue && diffDays >= 0 && diffDays <= warningDays;
+    const isWaiting = task.status === 'waiting';
+    const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
+    const isOverdue =
+      !isWaiting &&
+      !isClosed &&
+      (task.status as string) !== 'cancelled' &&
+      (task.dueDate ? task.dueDate < today : false);
+    const isApproaching =
+      !isWaiting &&
+      !isClosed &&
+      (task.status as string) !== 'cancelled' &&
+      !isOverdue &&
+      diffDays >= 0 &&
+      diffDays <= warningDays;
 
     // Ocena czy ten wiersz jest prawidłowym celem podczas trwającego przeciągania
     const isDraggingThis = draggedTaskId === task.id;
@@ -730,15 +737,24 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
             <div>{getStatusBadge(task.status)}</div>
 
             {/* Dates & duration */}
-            <div className="hidden md:flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 font-mono">
-              <Calendar className="w-3 h-3 text-slate-600 dark:text-slate-400" aria-hidden="true" />
-              <span>
-                {task.startDate} · {task.dueDate}
-              </span>
-              <span className="font-bold text-slate-700 dark:text-slate-200">
-                ({task.durationDays || 7} dni)
-              </span>
-            </div>
+            {isWaiting ? (
+              <div className="hidden md:flex items-center gap-1 text-[11px] text-purple-700 dark:text-purple-300 font-medium">
+                <Calendar className="w-3 h-3 text-purple-700 dark:text-purple-300" aria-hidden="true" />
+                <span data-testid="task-waiting-deadline">
+                  {formatWaitingTaskDeadlineText(task.durationDays)}
+                </span>
+              </div>
+            ) : (
+              <div className="hidden md:flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 font-mono">
+                <Calendar className="w-3 h-3 text-slate-600 dark:text-slate-400" aria-hidden="true" />
+                <span>
+                  {task.startDate} · {task.dueDate}
+                </span>
+                <span className="font-bold text-slate-700 dark:text-slate-200">
+                  ({task.durationDays || 7} dni)
+                </span>
+              </div>
+            )}
 
             {/* Assignee Avatar */}
             {assignee && (
@@ -1058,10 +1074,11 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                     className="border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
                   >
                     <option value="all">Wszystkie statusy</option>
-                    <option value="to_do">Do zrobienia</option>
-                    <option value="in_progress">W toku</option>
-                    <option value="blocked">Zablokowane</option>
-                    <option value="done">Ukończone</option>
+                    {orderedStatuses.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
