@@ -15,6 +15,7 @@ import {
 import { calcGrossFromNet, calcNetFromGross, roundMoney } from './money.js';
 import { clearOrphanedDeliverableTrancheLinks } from './deliverables.js';
 import { resolveTypeAndSubtypeBySubtypeId } from './projectMeta.js';
+import { sanitizeVatExemptionLimits } from './vatLimit.js';
 
 import type {
   Client,
@@ -149,6 +150,14 @@ export function normalizeStateStructure(raw?: any): AppState {
       }
     } else if (c.vatExemptionBasis !== undefined) {
       delete c.vatExemptionBasis;
+    }
+    if (c.vatExemptionLimits !== undefined) {
+      const sanitizedLimits = sanitizeVatExemptionLimits(c.vatExemptionLimits);
+      if (sanitizedLimits && sanitizedLimits.length > 0) {
+        c.vatExemptionLimits = sanitizedLimits;
+      } else {
+        delete c.vatExemptionLimits;
+      }
     }
     if (c.color !== undefined) {
       const normalizedColor = normalizeCompanyColor(c.color);

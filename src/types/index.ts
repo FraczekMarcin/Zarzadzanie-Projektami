@@ -208,6 +208,11 @@ export interface ProjectMilestone {
 
 export type ProjectNumberingScope = 'year' | 'company';
 
+export interface VatExemptionLimit {
+  year: number;
+  limitPln: number;
+}
+
 export interface Company {
   id: string;
   name: string;
@@ -218,6 +223,7 @@ export interface Company {
   isActive: boolean;
   vatPayer: boolean;
   vatExemptionBasis?: string;
+  vatExemptionLimits?: VatExemptionLimit[];
 }
 
 export interface ProjectDeadlineSettings {

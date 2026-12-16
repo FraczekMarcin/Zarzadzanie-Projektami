@@ -261,7 +261,14 @@ export function filterCompanyForUser<T extends Record<string, any>>(
   if (fullAccess) {
     return { ...company };
   }
-  const { nip: _nip, address: _address, vatPayer, vatExemptionBasis, ...publicFields } = company;
+  const {
+    nip: _nip,
+    address: _address,
+    vatPayer,
+    vatExemptionBasis,
+    vatExemptionLimits,
+    ...publicFields
+  } = company;
   const hasCompanyFinance =
     memberFinanceCompanyIds?.has(company.id) ||
     Boolean(user && user.role !== 'viewer' && ownedCompanyIds?.has(company.id));
@@ -270,6 +277,7 @@ export function filterCompanyForUser<T extends Record<string, any>>(
       ...publicFields,
       vatPayer,
       ...(vatExemptionBasis !== undefined ? { vatExemptionBasis } : {}),
+      ...(vatExemptionLimits !== undefined ? { vatExemptionLimits } : {}),
     } as unknown as T;
   }
   return publicFields as T;
