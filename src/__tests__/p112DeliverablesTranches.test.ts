@@ -677,6 +677,8 @@ describe('Zadanie P112 – powiązanie elementów do odbioru z transzami, pomini
     expect(byType[0].balanceNet).toBe(5000.02);
 
     const csv = exportEconomyCsv(ecoRows, 'net', undefined, undefined, [vatCompany]);
+    expect(csv).toContain('Pominięte transze netto');
+    expect(csv).toContain('3000,03');
     expect(csv).toContain('7000,07');
     expect(csv).toContain('5000,02');
     expect(csv).not.toContain('2026-02-01');

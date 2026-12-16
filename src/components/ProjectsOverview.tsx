@@ -3055,6 +3055,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                 sectionId="project-deliverables-section"
                 inputIdPrefix="new-deliverable"
                 deliverables={deliverables}
+                paymentTranches={editingProject?.paymentTranches}
                 canEdit={true}
                 mode="form"
                 currentUserName={currentUser.name}

@@ -570,6 +570,7 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
               unit: 'egz.',
               doneCopies: 2,
               isDone: false,
+              ...(target.paymentTranches?.[0]?.id ? { trancheId: target.paymentTranches[0].id } : {}),
               subitems: [
                 {
                   id: 'dsub-a11y-1',
@@ -798,6 +799,13 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
       await scanView(page, scanResults, 'project-financials-edit-quote', 'Okno finansów: Edycja wyceny', theme);
       await financialsModal.getByRole('button', { name: 'Anuluj', exact: true }).first().click();
 
+      await financialsModal.getByRole('button', { name: /Pomiń transzę/i }).first().click();
+      const skipDialog = page.getByRole('dialog', { name: /Pomiń transzę płatności/i });
+      await expect(skipDialog).toBeVisible();
+      await scanView(page, scanResults, 'project-financials-skip-tranche', 'Okno finansów: Potwierdzenie pominięcia transzy', theme);
+      await skipDialog.getByRole('button', { name: 'Anuluj', exact: true }).click();
+      await expect(skipDialog).toHaveCount(0);
+
       // Zakładka 2: Odbiory częściowe
       await financialsModal.getByRole('tab', { name: /Odbiory częściowe/i }).click();
       await expect(financialsModal.getByRole('tab', { name: /Odbiory częściowe/i })).toHaveAttribute('aria-selected', 'true');
@@ -1019,7 +1027,15 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
 
     const kanbanAndSettingsNestedInteractive = scanResults
       .filter((entry) =>
-        ['kanban', 'kanban-move-menu', 'kanban-completed', 'settings-variables'].includes(entry.view)
+        [
+          'kanban',
+          'kanban-move-menu',
+          'kanban-completed',
+          'settings-variables',
+          'project-financials-quotations',
+          'project-financials-skip-tranche',
+          'project-deliverables-modal',
+        ].includes(entry.view)
       )
       .flatMap((entry) =>
         entry.violations
@@ -1034,7 +1050,7 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
 
     expect(
       kanbanAndSettingsNestedInteractive,
-      `Wykryto naruszenia nested-interactive w Kanban/Ustawieniach:\n${kanbanAndSettingsNestedInteractive.join('\n')}`
+      `Wykryto naruszenia nested-interactive w Kanban/Ustawieniach/Finansach/Odbiorach:\n${kanbanAndSettingsNestedInteractive.join('\n')}`
     ).toEqual([]);
 
     const strict = process.env.A11Y_STRICT === 'true';

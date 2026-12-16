@@ -8,6 +8,7 @@ import {
   DELIVERABLE_LIMITS,
   normalizeDeliverable,
   normalizeDeliverablesList,
+  suggestSubitemCopies,
 } from './deliverables.js';
 
 export type DeliverableCompletionStatus = 'none' | 'partial' | 'done';
@@ -257,7 +258,7 @@ export function moveDeliverableItem(
 export function updateDeliverableItemFields(
   list: readonly ProjectDeliverable[],
   itemId: string,
-  patch: Partial<Pick<ProjectDeliverable, 'name' | 'copies' | 'unit' | 'notes'>>
+  patch: Partial<Pick<ProjectDeliverable, 'name' | 'copies' | 'unit' | 'notes' | 'baseCopies' | 'trancheId'>>
 ): ProjectDeliverable[] {
   return normalizeDeliverablesList(list).map((item) => {
     if (item.id !== itemId) return item;
@@ -265,13 +266,29 @@ export function updateDeliverableItemFields(
     const nextName = patch.name !== undefined ? patch.name : item.name;
     const nextUnit = patch.unit !== undefined ? patch.unit : item.unit;
     const nextNotes = patch.notes !== undefined ? patch.notes : item.notes;
+    const nextTrancheId =
+      'trancheId' in patch
+        ? typeof patch.trancheId === 'string' && patch.trancheId.trim()
+          ? patch.trancheId.trim()
+          : undefined
+        : item.trancheId;
     if (hasSubitems) {
-      return {
+      const nextBaseCopies =
+        'baseCopies' in patch
+          ? typeof patch.baseCopies === 'number' &&
+            Number.isInteger(patch.baseCopies) &&
+            patch.baseCopies >= DELIVERABLE_LIMITS.copiesMin
+            ? Math.min(DELIVERABLE_LIMITS.copiesMax, patch.baseCopies)
+            : undefined
+          : item.baseCopies;
+      return normalizeDeliverable({
         ...item,
         name: nextName,
         unit: nextUnit,
+        baseCopies: nextBaseCopies,
         ...(nextNotes ? { notes: nextNotes } : { notes: undefined }),
-      };
+        ...(nextTrancheId ? { trancheId: nextTrancheId } : { trancheId: undefined }),
+      });
     }
     const nextCopies =
       patch.copies !== undefined
@@ -291,8 +308,26 @@ export function updateDeliverableItemFields(
       isDone: nextIsDone,
       ...(nextIsDone ? { doneAt: item.doneAt, doneBy: item.doneBy } : { doneAt: undefined, doneBy: undefined }),
       ...(nextNotes ? { notes: nextNotes } : { notes: undefined }),
+      ...(nextTrancheId ? { trancheId: nextTrancheId } : { trancheId: undefined }),
     };
   });
+}
+
+export function buildNextSubitemDraft(item: ProjectDeliverable): {
+  name: string;
+  copies: number;
+  unit: string;
+} {
+  const existingSubs = Array.isArray(item.subitems) ? item.subitems : [];
+  const nextIndex = existingSubs.length + 1;
+  const suggestedCopies = suggestSubitemCopies(
+    existingSubs.length === 0 ? { ...item, baseCopies: item.baseCopies ?? item.copies } : item
+  );
+  return {
+    name: `Podkategoria ${nextIndex}`,
+    copies: suggestedCopies,
+    unit: (item.unit || '').trim() || DELIVERABLE_LIMITS.defaultUnit,
+  };
 }
 
 export function addDeliverableSubitem(

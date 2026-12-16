@@ -114,6 +114,7 @@ export const ProjectDeliverablesModal: React.FC<ProjectDeliverablesModalProps> =
         >
           <DeliverablesEditor
             deliverables={deliverables}
+            paymentTranches={project.paymentTranches}
             canEdit={canEditDeliverables}
             mode="immediate"
             currentUserName={currentUser?.name}

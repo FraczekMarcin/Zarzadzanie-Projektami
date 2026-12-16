@@ -866,7 +866,8 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
     const summary = selectedDetailRow.summary;
     const owner = project.ownerId ? usersById.get(project.ownerId) : undefined;
 
-    const valProject = amountMode === 'gross' ? summary.totalRevenueGross : summary.totalRevenueNet;
+    const valProject =
+      amountMode === 'gross' ? summary.effectiveRevenueGross : summary.effectiveRevenueNet;
     const valCosts = amountMode === 'gross' ? summary.totalCostsGross : summary.economicTotalCosts;
     const valBalance = amountMode === 'gross' ? summary.profitGross : summary.profitNet;
     const valInflow =
@@ -1429,9 +1430,22 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                 <TrendingUp className="w-4 h-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
                 <span>Przychody</span>
               </h3>
-              <span className="text-xs font-bold text-slate-800 dark:text-slate-200 tabular-nums">
-                Razem: {formatPln(valProject)}
-              </span>
+              <div className="text-right">
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 tabular-nums block">
+                  Razem: {formatPln(valProject)}
+                </span>
+                {summary.skippedTranchesCount > 0 && (
+                  <span className="text-[11px] font-medium text-amber-800 dark:text-amber-300 tabular-nums block">
+                    Pominięte transze: −
+                    {formatPln(
+                      amountMode === 'gross'
+                        ? summary.skippedTranchesGross
+                        : summary.skippedTranchesNet
+                    )}{' '}
+                    ({summary.skippedTranchesCount})
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* Wartość umowy */}
@@ -1486,27 +1500,58 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                     const linkedMs = t.milestoneId ? milestonesById.get(t.milestoneId) : undefined;
                     const effectiveDueDate =
                       t.dueDate?.trim() || linkedMs?.plannedAcceptanceDate?.trim() || '';
-                    const overdue = isPaymentOverdue(effectiveDueDate, t.isPaid, todayIso);
+                    const overdue = isPaymentOverdue(effectiveDueDate, t.isPaid, todayIso, t.isSkipped);
                     return (
                       <li
                         key={t.id}
-                        className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-2"
+                        className={
+                          t.isSkipped
+                            ? 'rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/70 p-3 space-y-2'
+                            : 'rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-2'
+                        }
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <span className="text-xs font-bold text-slate-900 dark:text-white">
-                              {t.title}
-                            </span>
-                            {linkedMs && (
-                              <span className="ml-2 inline-block px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-200 text-[10px] font-semibold">
-                                Odbiór: {linkedMs.name}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`text-xs font-bold ${
+                                  t.isSkipped
+                                    ? 'line-through text-slate-600 dark:text-slate-400'
+                                    : 'text-slate-900 dark:text-white'
+                                }`}
+                              >
+                                {t.title}
                               </span>
+                              {t.isSkipped && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-600 text-[10px] font-bold">
+                                  Pominięta
+                                </span>
+                              )}
+                              {linkedMs && (
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-200 text-[10px] font-semibold">
+                                  Odbiór: {linkedMs.name}
+                                </span>
+                              )}
+                            </div>
+                            {t.isSkipped && (t.skipReason || t.skippedAt) && (
+                              <div className="mt-1 text-[11px] text-slate-700 dark:text-slate-300">
+                                {t.skipReason ? `Powód: ${t.skipReason}` : 'Transza pominięta'}
+                                {t.skippedAt
+                                  ? ` · ${new Date(t.skippedAt).toLocaleDateString('pl-PL')}`
+                                  : ''}
+                              </div>
                             )}
                             <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-600 dark:text-slate-400">
                               <span>
                                 Status:{' '}
                                 <strong className="text-slate-800 dark:text-slate-200">
-                                  {t.isPaid ? 'Zapłacona' : overdue ? 'Po terminie' : 'Planowana'}
+                                  {t.isSkipped
+                                    ? 'Pominięta'
+                                    : t.isPaid
+                                      ? 'Zapłacona'
+                                      : overdue
+                                        ? 'Po terminie'
+                                        : 'Planowana'}
                                 </strong>
                               </span>
                               <span>
@@ -1516,12 +1561,14 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                                 </strong>
                                 {!t.dueDate && linkedMs?.plannedAcceptanceDate ? ' (wg odbioru)' : ''}
                               </span>
-                              <span>
-                                Zapłacono:{' '}
-                                <strong className={t.isPaid ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-800 dark:text-slate-200'}>
-                                  {t.isPaid ? `Tak${t.paidAt ? ` (${t.paidAt})` : ''}` : 'Nie'}
-                                </strong>
-                              </span>
+                              {!t.isSkipped && (
+                                <span>
+                                  Zapłacono:{' '}
+                                  <strong className={t.isPaid ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-800 dark:text-slate-200'}>
+                                    {t.isPaid ? `Tak${t.paidAt ? ` (${t.paidAt})` : ''}` : 'Nie'}
+                                  </strong>
+                                </span>
+                              )}
                               {overdue && (
                                 <span className="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 font-semibold">
                                   Po terminie
@@ -1529,36 +1576,44 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                               )}
                             </div>
                           </div>
-                          <span className="text-xs font-bold text-slate-900 dark:text-white tabular-nums shrink-0">
+                          <span
+                            className={`text-xs font-bold tabular-nums shrink-0 ${
+                              t.isSkipped
+                                ? 'line-through text-slate-600 dark:text-slate-400'
+                                : 'text-slate-900 dark:text-white'
+                            }`}
+                          >
                             {formatPln(displayAmount)}
                           </span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {renderScheduleAction(
-                            project,
-                            canEdit,
-                            'tranche',
-                            t.id,
-                            t.title,
-                            t.amountNet || 0,
-                            amountGross,
-                            effectiveDueDate || undefined,
-                            'wpływ',
-                            Boolean(t.isPaid),
-                            t.scheduledTaskId
-                          )}
-                          {canEdit && !t.isPaid && (
-                            <button
-                              type="button"
-                              disabled={busyItemKey === `${project.id}:paid:tranche:${t.id}`}
-                              onClick={() => handleMarkItemPaid(project, 'tranche', t.id)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white transition-colors"
-                            >
-                              <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-                              <span>Oznacz jako zapłacone</span>
-                            </button>
-                          )}
-                        </div>
+                        {!t.isSkipped && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            {renderScheduleAction(
+                              project,
+                              canEdit,
+                              'tranche',
+                              t.id,
+                              t.title,
+                              t.amountNet || 0,
+                              amountGross,
+                              effectiveDueDate || undefined,
+                              'wpływ',
+                              Boolean(t.isPaid),
+                              t.scheduledTaskId
+                            )}
+                            {canEdit && !t.isPaid && (
+                              <button
+                                type="button"
+                                disabled={busyItemKey === `${project.id}:paid:tranche:${t.id}`}
+                                onClick={() => handleMarkItemPaid(project, 'tranche', t.id)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white transition-colors"
+                              >
+                                <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                                <span>Oznacz jako zapłacone</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </li>
                     );
                   })}
@@ -2656,6 +2711,14 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                               className="text-[11px] px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-semibold"
                             >
                               Zwolniona z VAT
+                            </span>
+                          )}
+                          {row.summary.skippedTranchesCount > 0 && (
+                            <span
+                              title={`Pominięte transze (${row.summary.skippedTranchesCount})`}
+                              className="text-[11px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-600 font-semibold"
+                            >
+                              Pominięte
                             </span>
                           )}
                           {row.project.isArchived && (

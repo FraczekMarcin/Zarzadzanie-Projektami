@@ -1,15 +1,17 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { Project, ProjectDeliverable } from '../../types';
+import type { PaymentTranche, Project, ProjectDeliverable } from '../../types';
 import type { FormSubmitResult } from '../../hooks/useFormSubmit';
 import {
   DELIVERABLE_LIMITS,
   getDeliverablesSummary,
   normalizeDeliverablesList,
+  suggestSubitemCopies,
 } from '../../utils/deliverables';
 import {
   addDeliverableItem,
   addDeliverableSubitem,
   applyLocalDeliverableDoneCopies,
+  buildNextSubitemDraft,
   computeDeliverablePercent,
   countTotalDeliverableEntries,
   formatDeliverableProgressText,
@@ -22,8 +24,8 @@ import {
   updateDeliverableSubitemFields,
   validateDeliverableNumericDoneCopies,
   validateNewDeliverableDraft,
-  validateNewSubitemDraft,
 } from '../../utils/deliverablesUi';
+import { formatMoney } from '../../utils/money';
 import { FormError } from '../FormError';
 import {
   ArrowDown,
@@ -38,6 +40,7 @@ import {
 
 export interface DeliverablesEditorProps {
   deliverables: ProjectDeliverable[];
+  paymentTranches?: PaymentTranche[];
   canEdit: boolean;
   mode: 'form' | 'immediate';
   currentUserName?: string;
@@ -57,6 +60,16 @@ export interface DeliverablesEditorProps {
   inputIdPrefix?: string;
   showHeader?: boolean;
   listAriaLabel?: string;
+}
+
+const EMPTY_TRANCHES: PaymentTranche[] = [];
+
+function formatTrancheOptionLabel(tranche: PaymentTranche): string {
+  const title = (tranche.title || '').trim() || 'Transza';
+  const amount = formatMoney(Number(tranche.amountNet) || 0);
+  const due = tranche.dueDate ? `, termin: ${tranche.dueDate}` : '';
+  const skipped = tranche.isSkipped ? ' (pominięta)' : '';
+  return `${title} (${amount} zł netto${due})${skipped}`;
 }
 
 type PendingDeleteTarget =
@@ -239,6 +252,7 @@ const LeafCompletionControls: React.FC<LeafControlsProps> = ({
 
 export const DeliverablesEditor: React.FC<DeliverablesEditorProps> = ({
   deliverables,
+  paymentTranches = EMPTY_TRANCHES,
   canEdit,
   mode,
   currentUserName = 'Użytkownik',
@@ -267,21 +281,20 @@ export const DeliverablesEditor: React.FC<DeliverablesEditorProps> = ({
   const [newNotes, setNewNotes] = useState('');
   const [addError, setAddError] = useState<{ field: string; message: string } | null>(null);
 
-  // Stan formularza dodawania podkategorii (pod jednym konkretnym elementem)
-  const [openSubformParentId, setOpenSubformParentId] = useState<string | null>(null);
-  const [newSubName, setNewSubName] = useState('');
-  const [newSubCopies, setNewSubCopies] = useState<string>(String(DELIVERABLE_LIMITS.defaultCopies));
-  const [newSubUnit, setNewSubUnit] = useState<string>(DELIVERABLE_LIMITS.defaultUnit);
-  const [newSubError, setNewSubError] = useState<{ field: string; message: string } | null>(null);
-
-  // Zwijanie/rozwijanie podkategorii
+  // Zwijanie/rozwijanie podkategorii oraz przeniesienie fokusu po dodaniu podkategorii
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
+  const subitemNameRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const pendingFocusSubitemIdRef = useRef<string | null>(null);
 
   // Inline potwierdzenie usunięcia (bez window.confirm)
   const [pendingDelete, setPendingDelete] = useState<PendingDeleteTarget | null>(null);
 
-  // Lokalne wartości robocze pól liczbowych oraz błędy walidacji pól
+  // Lokalne wartości robocze pól liczbowych, podkategorii i baseCopies oraz błędy walidacji pól
   const [draftNumbers, setDraftNumbers] = useState<Record<string, string>>({});
+  const [draftSubFields, setDraftSubFields] = useState<
+    Record<string, { name?: string; copies?: string; unit?: string }>
+  >({});
+  const [draftBaseCopies, setDraftBaseCopies] = useState<Record<string, string>>({});
   const [leafErrors, setLeafErrors] = useState<Record<string, string>>({});
   const [rowFieldErrors, setRowFieldErrors] = useState<Record<string, string>>({});
   const debounceTimersRef = useRef<Record<string, number>>({});
@@ -290,6 +303,8 @@ export const DeliverablesEditor: React.FC<DeliverablesEditorProps> = ({
   useEffect(() => {
     setOptimisticList(null);
     setDraftNumbers({});
+    setDraftSubFields({});
+    setDraftBaseCopies({});
     setLeafErrors({});
     lastCommittedRef.current = {};
   }, [deliverables]);
@@ -303,9 +318,28 @@ export const DeliverablesEditor: React.FC<DeliverablesEditorProps> = ({
   }, []);
 
   const activeList = optimisticList ?? normalizedServer;
+  const tranchesList = useMemo(
+    () => (Array.isArray(paymentTranches) ? paymentTranches : EMPTY_TRANCHES),
+    [paymentTranches]
+  );
+  const trancheById = useMemo(
+    () => new Map(tranchesList.map((t) => [t.id, t])),
+    [tranchesList]
+  );
   const summary = useMemo(() => getDeliverablesSummary(activeList), [activeList]);
   const totalEntries = useMemo(() => countTotalDeliverableEntries(activeList), [activeList]);
   const isBusy = Boolean(isSaving) || localSaving;
+
+  useEffect(() => {
+    const targetSubId = pendingFocusSubitemIdRef.current;
+    if (!targetSubId || isBusy) return;
+    const input = subitemNameRefs.current[targetSubId];
+    if (input && !input.disabled) {
+      pendingFocusSubitemIdRef.current = null;
+      input.focus();
+      input.select();
+    }
+  }, [activeList, collapsedIds, isBusy]);
 
   const displayError = serverError || localError;
   const topAddPrefix = inputIdPrefix || `${uid}-new`;
@@ -564,41 +598,203 @@ export const DeliverablesEditor: React.FC<DeliverablesEditorProps> = ({
     });
   };
 
-  const handleOpenSubform = (item: ProjectDeliverable) => {
-    if (!canEdit || isBusy) return;
-    setOpenSubformParentId(item.id);
-    setNewSubName('');
-    setNewSubCopies(String(DELIVERABLE_LIMITS.defaultCopies));
-    setNewSubUnit(item.unit || DELIVERABLE_LIMITS.defaultUnit);
-    setNewSubError(null);
-    setCollapsedIds((prev) => ({ ...prev, [item.id]: false }));
+  const applyPendingSubDraftsForParent = (
+    list: ProjectDeliverable[],
+    parentId: string
+  ): { ok: true; list: ProjectDeliverable[]; changed: boolean } | { ok: false; key: string; error: string } => {
+    const parent = list.find((d) => d.id === parentId);
+    if (!parent || !Array.isArray(parent.subitems)) {
+      return { ok: true, list, changed: false };
+    }
+    let nextList = list;
+    let changed = false;
+    for (const sub of parent.subitems) {
+      const subKey = `${parentId}:${sub.id}`;
+      const draft = draftSubFields[subKey];
+      if (!draft) continue;
+      const patch: { name?: string; copies?: number; unit?: string } = {};
+      if (draft.name !== undefined) {
+        const trimmed = draft.name.trim();
+        if (!trimmed) {
+          return { ok: false, key: subKey, error: 'Nazwa podkategorii nie może być pusta.' };
+        }
+        if (trimmed !== sub.name) {
+          patch.name = trimmed;
+        }
+      }
+      if (draft.copies !== undefined) {
+        const parsed = Number(draft.copies.trim());
+        if (
+          !draft.copies.trim() ||
+          !Number.isInteger(parsed) ||
+          parsed < DELIVERABLE_LIMITS.copiesMin ||
+          parsed > DELIVERABLE_LIMITS.copiesMax
+        ) {
+          return {
+            ok: false,
+            key: subKey,
+            error: `Liczba egzemplarzy musi być liczbą całkowitą z zakresu ${DELIVERABLE_LIMITS.copiesMin}–${DELIVERABLE_LIMITS.copiesMax}.`,
+          };
+        }
+        if (parsed !== sub.copies) {
+          patch.copies = parsed;
+        }
+      }
+      if (draft.unit !== undefined) {
+        const trimmedUnit = draft.unit.trim() || DELIVERABLE_LIMITS.defaultUnit;
+        if (trimmedUnit !== sub.unit) {
+          patch.unit = trimmedUnit;
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        nextList = updateDeliverableSubitemFields(nextList, parentId, sub.id, patch);
+        changed = true;
+      }
+    }
+    return { ok: true, list: nextList, changed };
   };
 
-  const handleAddSubitem = async (parent: ProjectDeliverable) => {
-    if (!canEdit || isBusy) return;
-    const res = validateNewSubitemDraft({
-      name: newSubName,
-      copies: newSubCopies,
-      unit: newSubUnit,
-      currentSubitemsCount: parent.subitems?.length || 0,
-      currentTotalEntries: totalEntries,
-    });
-    if (!res.ok) {
-      setNewSubError({ field: res.field, message: res.error });
+  const commitSubitemDraft = async (itemId: string, subId: string) => {
+    const subKey = `${itemId}:${subId}`;
+    const draft = draftSubFields[subKey];
+    if (!draft) return;
+
+    const flushed = applyPendingSubDraftsForParent(activeList, itemId);
+    if (!flushed.ok) {
+      setRowFieldErrors((prev) => ({ ...prev, [flushed.key]: flushed.error }));
       return;
     }
-    setNewSubError(null);
-    const nextList = addDeliverableSubitem(activeList, parent.id, {
-      name: res.name,
-      copies: res.copies,
-      unit: res.unit,
+
+    setRowFieldErrors((prev) => {
+      if (!(subKey in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[subKey];
+      return copy;
     });
+
+    if (mode === 'form' || !flushed.changed) {
+      setDraftSubFields((prev) => {
+        const copy = { ...prev };
+        delete copy[subKey];
+        return copy;
+      });
+      return;
+    }
+
+    await commitListChange(flushed.list, () => {
+      setDraftSubFields((prev) => {
+        const copy = { ...prev };
+        delete copy[subKey];
+        return copy;
+      });
+    });
+  };
+
+  const commitBaseCopiesDraft = async (item: ProjectDeliverable, rawValue: string) => {
+    const errKey = `${item.id}:baseCopies`;
+    const trimmed = rawValue.trim();
+    if (!trimmed) {
+      setRowFieldErrors((prev) => {
+        if (!(errKey in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[errKey];
+        return copy;
+      });
+      if (item.baseCopies === undefined) {
+        setDraftBaseCopies((prev) => {
+          const copy = { ...prev };
+          delete copy[item.id];
+          return copy;
+        });
+        return;
+      }
+      const nextList = updateDeliverableItemFields(activeList, item.id, { baseCopies: undefined });
+      await commitListChange(nextList, () => {
+        setDraftBaseCopies((prev) => {
+          const copy = { ...prev };
+          delete copy[item.id];
+          return copy;
+        });
+      });
+      return;
+    }
+
+    const parsed = Number(trimmed);
+    if (
+      !Number.isInteger(parsed) ||
+      parsed < DELIVERABLE_LIMITS.copiesMin ||
+      parsed > DELIVERABLE_LIMITS.copiesMax
+    ) {
+      setRowFieldErrors((prev) => ({
+        ...prev,
+        [errKey]: `Ilość sugerowana musi być liczbą całkowitą (${DELIVERABLE_LIMITS.copiesMin}–${DELIVERABLE_LIMITS.copiesMax}).`,
+      }));
+      return;
+    }
+
+    setRowFieldErrors((prev) => {
+      if (!(errKey in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[errKey];
+      return copy;
+    });
+    if (parsed === item.baseCopies) {
+      setDraftBaseCopies((prev) => {
+        const copy = { ...prev };
+        delete copy[item.id];
+        return copy;
+      });
+      return;
+    }
+    const nextList = updateDeliverableItemFields(activeList, item.id, { baseCopies: parsed });
     await commitListChange(nextList, () => {
-      setOpenSubformParentId(null);
-      setNewSubName('');
-      setNewSubCopies(String(DELIVERABLE_LIMITS.defaultCopies));
-      setNewSubUnit(parent.unit || DELIVERABLE_LIMITS.defaultUnit);
+      setDraftBaseCopies((prev) => {
+        const copy = { ...prev };
+        delete copy[item.id];
+        return copy;
+      });
     });
+  };
+
+  const handleAddSubitemDirect = async (parent: ProjectDeliverable) => {
+    if (!canEdit || isBusy) return;
+    const subCount = parent.subitems?.length || 0;
+    if (
+      subCount >= DELIVERABLE_LIMITS.maxSubitemsPerItem ||
+      totalEntries >= DELIVERABLE_LIMITS.maxTotalEntries
+    ) {
+      return;
+    }
+
+    const flushed = applyPendingSubDraftsForParent(activeList, parent.id);
+    if (!flushed.ok) {
+      setRowFieldErrors((prev) => ({ ...prev, [flushed.key]: flushed.error }));
+      return;
+    }
+
+    const latestParent = flushed.list.find((d) => d.id === parent.id) || parent;
+    const existingIds = new Set((latestParent.subitems || []).map((s) => s.id));
+    const draft = buildNextSubitemDraft(latestParent);
+    const nextList = addDeliverableSubitem(flushed.list, parent.id, draft);
+    const updatedParent = nextList.find((d) => d.id === parent.id);
+    const createdSub = updatedParent?.subitems?.find((s) => !existingIds.has(s.id));
+
+    if (createdSub) {
+      pendingFocusSubitemIdRef.current = createdSub.id;
+    }
+    setCollapsedIds((prev) => ({ ...prev, [parent.id]: false }));
+    setDraftSubFields((prev) => {
+      const copy = { ...prev };
+      for (const key of Object.keys(copy)) {
+        if (key.startsWith(`${parent.id}:`)) delete copy[key];
+      }
+      return copy;
+    });
+
+    const ok = await commitListChange(nextList);
+    if (!ok) {
+      pendingFocusSubitemIdRef.current = null;
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -689,9 +885,19 @@ export const DeliverablesEditor: React.FC<DeliverablesEditorProps> = ({
             const itemPercent = computeDeliverablePercent(itemDoneCopies, item.copies);
             const isConfirmingItemDelete =
               pendingDelete?.kind === 'item' && pendingDelete.itemId === item.id;
-            const subformErrId = `${uid}-sub-err-${item.id}`;
             const itemRowErr = rowFieldErrors[item.id];
             const itemRowErrId = `${uid}-row-err-${item.id}`;
+            const baseCopiesErr = rowFieldErrors[`${item.id}:baseCopies`];
+            const baseCopiesInputId = `${uid}-base-copies-${item.id}`;
+            const baseCopiesErrId = `${uid}-base-copies-err-${item.id}`;
+            const trancheSelectId = `${uid}-tranche-${item.id}`;
+            const linkedTranche = item.trancheId ? trancheById.get(item.trancheId) : undefined;
+            const atSubitemLimit =
+              subitems.length >= DELIVERABLE_LIMITS.maxSubitemsPerItem ||
+              totalEntries >= DELIVERABLE_LIMITS.maxTotalEntries;
+            const suggestedNextCopies = suggestSubitemCopies(
+              subitems.length === 0 ? { ...item, baseCopies: item.baseCopies ?? item.copies } : item
+            );
 
             return (
               <li
@@ -914,6 +1120,127 @@ export const DeliverablesEditor: React.FC<DeliverablesEditorProps> = ({
                           </div>
                         </div>
                       )}
+                      {/* Ilość sugerowana dla podkategorii (baseCopies) i powiązanie z transzą płatności */}
+                      {(hasSubitems || canEdit || Boolean(item.trancheId)) && (
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-[11px]">
+                          {hasSubitems && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {canEdit ? (
+                                <>
+                                  <label
+                                    htmlFor={baseCopiesInputId}
+                                    className="font-medium text-slate-700 dark:text-slate-300"
+                                  >
+                                    Ilość sugerowana dla podkategorii:
+                                  </label>
+                                  <input
+                                    id={baseCopiesInputId}
+                                    type="number"
+                                    min={DELIVERABLE_LIMITS.copiesMin}
+                                    max={DELIVERABLE_LIMITS.copiesMax}
+                                    step={1}
+                                    disabled={isBusy}
+                                    value={
+                                      draftBaseCopies[item.id] ??
+                                      (item.baseCopies !== undefined ? String(item.baseCopies) : '')
+                                    }
+                                    placeholder={String(suggestedNextCopies)}
+                                    aria-invalid={baseCopiesErr ? true : undefined}
+                                    aria-describedby={baseCopiesErr ? baseCopiesErrId : undefined}
+                                    onChange={(e) => {
+                                      const raw = e.target.value;
+                                      setDraftBaseCopies((prev) => ({ ...prev, [item.id]: raw }));
+                                      if (mode === 'form') {
+                                        void commitBaseCopiesDraft(item, raw);
+                                      }
+                                    }}
+                                    onBlur={(e) => {
+                                      void commitBaseCopiesDraft(item, e.target.value);
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        void commitBaseCopiesDraft(item, (e.target as HTMLInputElement).value);
+                                      }
+                                    }}
+                                    className="w-16 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 rounded px-2 py-0.5 text-xs font-mono text-slate-900 dark:text-white disabled:opacity-50"
+                                  />
+                                </>
+                              ) : (
+                                item.baseCopies !== undefined && (
+                                  <span className="text-slate-600 dark:text-slate-400">
+                                    Ilość sugerowana dla podkategorii:{' '}
+                                    <strong className="font-mono text-slate-800 dark:text-slate-200">
+                                      {item.baseCopies}
+                                    </strong>
+                                  </span>
+                                )
+                              )}
+                              {baseCopiesErr && (
+                                <span
+                                  id={baseCopiesErrId}
+                                  role="alert"
+                                  className="text-[11px] font-semibold text-rose-700 dark:text-rose-400"
+                                >
+                                  {baseCopiesErr}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {canEdit ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <label
+                                htmlFor={trancheSelectId}
+                                className="font-medium text-slate-700 dark:text-slate-300"
+                              >
+                                Transza płatności:
+                              </label>
+                              <select
+                                id={trancheSelectId}
+                                value={item.trancheId || ''}
+                                disabled={isBusy || tranchesList.length === 0}
+                                onChange={(e) => {
+                                  const nextTrancheId = e.target.value || undefined;
+                                  const nextList = updateDeliverableItemFields(activeList, item.id, {
+                                    trancheId: nextTrancheId,
+                                  });
+                                  void commitListChange(nextList);
+                                }}
+                                className="max-w-[260px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 rounded px-2 py-0.5 text-xs text-slate-900 dark:text-white disabled:opacity-60"
+                              >
+                                <option value="">— brak —</option>
+                                {tranchesList.map((tranche) => (
+                                  <option key={tranche.id} value={tranche.id}>
+                                    {formatTrancheOptionLabel(tranche)}
+                                  </option>
+                                ))}
+                                {item.trancheId && !linkedTranche && (
+                                  <option value={item.trancheId}>
+                                    Powiązana transza ({item.trancheId})
+                                  </option>
+                                )}
+                              </select>
+                              {tranchesList.length === 0 && (
+                                <span className="text-[10px] text-slate-600 dark:text-slate-400">
+                                  Dodaj transzę w finansach projektu
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            (linkedTranche || item.trancheId) && (
+                              <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                                <span>Transza płatności:</span>
+                                <span className="font-semibold text-slate-900 dark:text-white">
+                                  {linkedTranche
+                                    ? formatTrancheOptionLabel(linkedTranche)
+                                    : 'Powiązana z transzą płatności'}
+                                </span>
+                              </div>
+                            )
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -984,371 +1311,404 @@ export const DeliverablesEditor: React.FC<DeliverablesEditorProps> = ({
                   </div>
                 )}
 
-                {/* Wcięta lista podkategorii */}
+                {/* Wcięta lista podkategorii + bezpośrednie dodawanie kolejnych */}
                 {hasSubitems && !isCollapsed && (
-                  <ul
-                    className="pl-5 sm:pl-7 border-l-2 border-slate-200 dark:border-slate-700 space-y-2"
-                    aria-label={`Podkategorie elementu ${item.name}`}
-                  >
-                    {subitems.map((sub, subIdx) => {
-                      const subKey = `${item.id}:${sub.id}`;
-                      const subDoneCopies = sub.doneCopies ?? (sub.isDone ? sub.copies : 0);
-                      const isConfirmingSubDelete =
-                        pendingDelete?.kind === 'subitem' &&
-                        pendingDelete.itemId === item.id &&
-                        pendingDelete.subitemId === sub.id;
-                      const subRowErr = rowFieldErrors[subKey];
-                      const subRowErrId = `${uid}-subrow-err-${sub.id}`;
+                  <div className="pl-5 sm:pl-7 border-l-2 border-slate-200 dark:border-slate-700 space-y-2">
+                    <ul
+                      className="space-y-2"
+                      aria-label={`Podkategorie elementu ${item.name}`}
+                    >
+                      {subitems.map((sub, subIdx) => {
+                        const subKey = `${item.id}:${sub.id}`;
+                        const subDoneCopies = sub.doneCopies ?? (sub.isDone ? sub.copies : 0);
+                        const isConfirmingSubDelete =
+                          pendingDelete?.kind === 'subitem' &&
+                          pendingDelete.itemId === item.id &&
+                          pendingDelete.subitemId === sub.id;
+                        const subRowErr = rowFieldErrors[subKey];
+                        const subRowErrId = `${uid}-subrow-err-${sub.id}`;
+                        const subDraft = draftSubFields[subKey];
+                        const displaySubName = subDraft?.name !== undefined ? subDraft.name : sub.name;
+                        const displaySubCopies =
+                          subDraft?.copies !== undefined ? subDraft.copies : String(sub.copies);
+                        const displaySubUnit = subDraft?.unit !== undefined ? subDraft.unit : sub.unit;
 
-                      return (
-                        <li
-                          key={sub.id}
-                          data-testid="deliverable-subitem-row"
-                          data-deliverable-id={item.id}
-                          data-subitem-id={sub.id}
-                          className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/40 space-y-1.5"
-                        >
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div className="min-w-0 flex-1 space-y-1.5">
-                              <div className="flex flex-wrap items-center gap-2">
-                                {canEdit && mode === 'form' ? (
-                                  <>
-                                    <input
-                                      type="text"
-                                      aria-label={`Nazwa podkategorii ${subIdx + 1} elementu ${item.name}`}
-                                      value={sub.name}
-                                      maxLength={DELIVERABLE_LIMITS.nameMax}
-                                      disabled={isBusy}
-                                      aria-invalid={subRowErr ? true : undefined}
-                                      aria-describedby={subRowErr ? subRowErrId : undefined}
-                                      onChange={(e) => {
-                                        const val = e.target.value;
-                                        if (!val.trim()) {
-                                          setRowFieldErrors((prev) => ({
+                        return (
+                          <li
+                            key={sub.id}
+                            data-testid="deliverable-subitem-row"
+                            data-deliverable-id={item.id}
+                            data-subitem-id={sub.id}
+                            className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/40 space-y-1.5"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0 flex-1 space-y-1.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {canEdit ? (
+                                    <>
+                                      <input
+                                        ref={(el) => {
+                                          if (el) {
+                                            subitemNameRefs.current[sub.id] = el;
+                                          } else {
+                                            delete subitemNameRefs.current[sub.id];
+                                          }
+                                        }}
+                                        type="text"
+                                        aria-label={`Nazwa podkategorii ${subIdx + 1} elementu ${item.name}`}
+                                        value={displaySubName}
+                                        maxLength={DELIVERABLE_LIMITS.nameMax}
+                                        disabled={isBusy}
+                                        aria-invalid={subRowErr ? true : undefined}
+                                        aria-describedby={subRowErr ? subRowErrId : undefined}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setDraftSubFields((prev) => ({
                                             ...prev,
-                                            [subKey]: 'Nazwa podkategorii nie może być pusta.',
+                                            [subKey]: { ...prev[subKey], name: val },
                                           }));
-                                        } else {
-                                          setRowFieldErrors((prev) => {
-                                            if (!(subKey in prev)) return prev;
-                                            const copy = { ...prev };
-                                            delete copy[subKey];
-                                            return copy;
-                                          });
-                                        }
-                                        onChange?.(
-                                          updateDeliverableSubitemFields(
-                                            activeList,
-                                            item.id,
-                                            sub.id,
-                                            { name: val }
-                                          )
-                                        );
-                                      }}
-                                      className={`flex-1 min-w-[140px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 rounded px-2 py-1 text-xs font-medium ${
-                                        sub.isDone
-                                          ? 'line-through text-slate-500 dark:text-slate-400'
-                                          : 'text-slate-900 dark:text-white'
-                                      }`}
-                                    />
-                                    <input
-                                      type="number"
-                                      aria-label={`Liczba egzemplarzy podkategorii ${sub.name}`}
-                                      min={DELIVERABLE_LIMITS.copiesMin}
-                                      max={DELIVERABLE_LIMITS.copiesMax}
-                                      disabled={isBusy}
-                                      value={sub.copies}
-                                      onChange={(e) => {
-                                        const parsed = Number(e.target.value);
-                                        if (
-                                          Number.isInteger(parsed) &&
-                                          parsed >= DELIVERABLE_LIMITS.copiesMin &&
-                                          parsed <= DELIVERABLE_LIMITS.copiesMax
-                                        ) {
-                                          onChange?.(
-                                            updateDeliverableSubitemFields(
-                                              activeList,
-                                              item.id,
-                                              sub.id,
-                                              { copies: parsed }
-                                            )
-                                          );
-                                        }
-                                      }}
-                                      className="w-16 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 rounded px-2 py-1 text-xs font-mono text-slate-900 dark:text-white"
-                                    />
-                                    <input
-                                      type="text"
-                                      aria-label={`Jednostka podkategorii ${sub.name}`}
-                                      value={sub.unit}
-                                      maxLength={DELIVERABLE_LIMITS.unitMax}
-                                      disabled={isBusy}
-                                      onChange={(e) =>
-                                        onChange?.(
-                                          updateDeliverableSubitemFields(
-                                            activeList,
-                                            item.id,
-                                            sub.id,
-                                            { unit: e.target.value }
-                                          )
-                                        )
-                                      }
-                                      className="w-16 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 rounded px-2 py-1 text-xs text-slate-900 dark:text-white"
-                                    />
-                                  </>
-                                ) : (
-                                  <>
-                                    <span
-                                      className={`font-medium text-xs ${
-                                        sub.isDone
-                                          ? 'line-through text-slate-500 dark:text-slate-400'
-                                          : 'text-slate-900 dark:text-white'
-                                      }`}
-                                    >
-                                      {sub.name}
-                                    </span>
-                                    <span className="font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300">
-                                      {sub.copies} {sub.unit}
-                                    </span>
-                                  </>
+                                          if (!val.trim()) {
+                                            setRowFieldErrors((prev) => ({
+                                              ...prev,
+                                              [subKey]: 'Nazwa podkategorii nie może być pusta.',
+                                            }));
+                                          } else {
+                                            setRowFieldErrors((prev) => {
+                                              if (!(subKey in prev)) return prev;
+                                              const copy = { ...prev };
+                                              delete copy[subKey];
+                                              return copy;
+                                            });
+                                            if (mode === 'form') {
+                                              onChange?.(
+                                                updateDeliverableSubitemFields(
+                                                  activeList,
+                                                  item.id,
+                                                  sub.id,
+                                                  { name: val }
+                                                )
+                                              );
+                                            }
+                                          }
+                                        }}
+                                        onBlur={(e) => {
+                                          if (
+                                            e.relatedTarget instanceof HTMLElement &&
+                                            e.relatedTarget.getAttribute('data-add-subitem-for') === item.id
+                                          ) {
+                                            return;
+                                          }
+                                          void commitSubitemDraft(item.id, sub.id);
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            void handleAddSubitemDirect(item);
+                                          }
+                                        }}
+                                        className={`flex-1 min-w-[140px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 rounded px-2 py-1 text-xs font-medium ${
+                                          sub.isDone
+                                            ? 'line-through text-slate-500 dark:text-slate-400'
+                                            : 'text-slate-900 dark:text-white'
+                                        }`}
+                                      />
+                                      <input
+                                        type="number"
+                                        aria-label={`Liczba egzemplarzy podkategorii ${sub.name}`}
+                                        min={DELIVERABLE_LIMITS.copiesMin}
+                                        max={DELIVERABLE_LIMITS.copiesMax}
+                                        disabled={isBusy}
+                                        value={displaySubCopies}
+                                        onChange={(e) => {
+                                          const raw = e.target.value;
+                                          setDraftSubFields((prev) => ({
+                                            ...prev,
+                                            [subKey]: { ...prev[subKey], copies: raw },
+                                          }));
+                                          const parsed = Number(raw);
+                                          if (
+                                            raw.trim() &&
+                                            Number.isInteger(parsed) &&
+                                            parsed >= DELIVERABLE_LIMITS.copiesMin &&
+                                            parsed <= DELIVERABLE_LIMITS.copiesMax
+                                          ) {
+                                            setRowFieldErrors((prev) => {
+                                              if (!(subKey in prev)) return prev;
+                                              const copy = { ...prev };
+                                              delete copy[subKey];
+                                              return copy;
+                                            });
+                                            if (mode === 'form') {
+                                              onChange?.(
+                                                updateDeliverableSubitemFields(
+                                                  activeList,
+                                                  item.id,
+                                                  sub.id,
+                                                  { copies: parsed }
+                                                )
+                                              );
+                                            }
+                                          }
+                                        }}
+                                        onBlur={(e) => {
+                                          if (
+                                            e.relatedTarget instanceof HTMLElement &&
+                                            e.relatedTarget.getAttribute('data-add-subitem-for') === item.id
+                                          ) {
+                                            return;
+                                          }
+                                          void commitSubitemDraft(item.id, sub.id);
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            void commitSubitemDraft(item.id, sub.id);
+                                          }
+                                        }}
+                                        className="w-16 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 rounded px-2 py-1 text-xs font-mono text-slate-900 dark:text-white"
+                                      />
+                                      <input
+                                        type="text"
+                                        aria-label={`Jednostka podkategorii ${sub.name}`}
+                                        value={displaySubUnit}
+                                        maxLength={DELIVERABLE_LIMITS.unitMax}
+                                        disabled={isBusy}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setDraftSubFields((prev) => ({
+                                            ...prev,
+                                            [subKey]: { ...prev[subKey], unit: val },
+                                          }));
+                                          if (mode === 'form') {
+                                            onChange?.(
+                                              updateDeliverableSubitemFields(
+                                                activeList,
+                                                item.id,
+                                                sub.id,
+                                                { unit: val }
+                                              )
+                                            );
+                                          }
+                                        }}
+                                        onBlur={(e) => {
+                                          if (
+                                            e.relatedTarget instanceof HTMLElement &&
+                                            e.relatedTarget.getAttribute('data-add-subitem-for') === item.id
+                                          ) {
+                                            return;
+                                          }
+                                          void commitSubitemDraft(item.id, sub.id);
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            void commitSubitemDraft(item.id, sub.id);
+                                          }
+                                        }}
+                                        className="w-16 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 rounded px-2 py-1 text-xs text-slate-900 dark:text-white"
+                                      />
+                                    </>
+                                  ) : (
+                                    <>
+                                      <span
+                                        className={`font-medium text-xs ${
+                                          sub.isDone
+                                            ? 'line-through text-slate-500 dark:text-slate-400'
+                                            : 'text-slate-900 dark:text-white'
+                                        }`}
+                                      >
+                                        {sub.name}
+                                      </span>
+                                      <span className="font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300">
+                                        {sub.copies} {sub.unit}
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+
+                                {subRowErr && (
+                                  <p id={subRowErrId} role="alert" className="text-[11px] font-semibold text-rose-700 dark:text-rose-400">
+                                    {subRowErr}
+                                  </p>
                                 )}
+
+                                <LeafCompletionControls
+                                  leafKey={subKey}
+                                  name={sub.name}
+                                  copies={sub.copies}
+                                  doneCopies={subDoneCopies}
+                                  unit={sub.unit}
+                                  isDone={sub.isDone}
+                                  doneAt={sub.doneAt}
+                                  doneBy={sub.doneBy}
+                                  canEdit={canEdit}
+                                  isBusy={isBusy}
+                                  draftNumber={draftNumbers[subKey]}
+                                  fieldError={leafErrors[subKey]}
+                                  uid={uid}
+                                  onToggleAll={(checked) => {
+                                    void commitQuickProgress(
+                                      item.id,
+                                      checked ? sub.copies : 0,
+                                      sub.id
+                                    );
+                                  }}
+                                  onStep={(delta) => {
+                                    const nextVal = Math.min(
+                                      sub.copies,
+                                      Math.max(0, subDoneCopies + delta)
+                                    );
+                                    void commitQuickProgress(item.id, nextVal, sub.id);
+                                  }}
+                                  onNumberChange={(raw) =>
+                                    handleLeafNumberChange(item.id, sub.copies, raw, sub.id)
+                                  }
+                                  onNumberCommit={(raw) =>
+                                    handleLeafNumberCommit(item.id, sub.copies, raw, sub.id)
+                                  }
+                                />
                               </div>
 
-                              {subRowErr && (
-                                <p id={subRowErrId} role="alert" className="text-[11px] font-semibold text-rose-700 dark:text-rose-400">
-                                  {subRowErr}
-                                </p>
+                              {canEdit && (
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={subIdx === 0 || isBusy}
+                                    onClick={() =>
+                                      void commitListChange(
+                                        moveDeliverableSubitem(activeList, item.id, subIdx, -1)
+                                      )
+                                    }
+                                    aria-label={`Przesuń podkategorię "${sub.name}" w górę`}
+                                    className="p-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                                  >
+                                    <ArrowUp className="w-3 h-3" aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={subIdx === subitems.length - 1 || isBusy}
+                                    onClick={() =>
+                                      void commitListChange(
+                                        moveDeliverableSubitem(activeList, item.id, subIdx, 1)
+                                      )
+                                    }
+                                    aria-label={`Przesuń podkategorię "${sub.name}" w dół`}
+                                    className="p-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                                  >
+                                    <ArrowDown className="w-3 h-3" aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      setPendingDelete({
+                                        kind: 'subitem',
+                                        itemId: item.id,
+                                        subitemId: sub.id,
+                                      })
+                                    }
+                                    aria-label={`Usuń podkategorię "${sub.name}"`}
+                                    className="p-1 rounded border border-rose-200 dark:border-rose-900/50 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 disabled:opacity-40"
+                                  >
+                                    <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                  </button>
+                                </div>
                               )}
-
-                              <LeafCompletionControls
-                                leafKey={subKey}
-                                name={sub.name}
-                                copies={sub.copies}
-                                doneCopies={subDoneCopies}
-                                unit={sub.unit}
-                                isDone={sub.isDone}
-                                doneAt={sub.doneAt}
-                                doneBy={sub.doneBy}
-                                canEdit={canEdit}
-                                isBusy={isBusy}
-                                draftNumber={draftNumbers[subKey]}
-                                fieldError={leafErrors[subKey]}
-                                uid={uid}
-                                onToggleAll={(checked) => {
-                                  void commitQuickProgress(
-                                    item.id,
-                                    checked ? sub.copies : 0,
-                                    sub.id
-                                  );
-                                }}
-                                onStep={(delta) => {
-                                  const nextVal = Math.min(
-                                    sub.copies,
-                                    Math.max(0, subDoneCopies + delta)
-                                  );
-                                  void commitQuickProgress(item.id, nextVal, sub.id);
-                                }}
-                                onNumberChange={(raw) =>
-                                  handleLeafNumberChange(item.id, sub.copies, raw, sub.id)
-                                }
-                                onNumberCommit={(raw) =>
-                                  handleLeafNumberCommit(item.id, sub.copies, raw, sub.id)
-                                }
-                              />
                             </div>
 
-                            {canEdit && (
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  disabled={subIdx === 0 || isBusy}
-                                  onClick={() =>
-                                    void commitListChange(
-                                      moveDeliverableSubitem(activeList, item.id, subIdx, -1)
-                                    )
-                                  }
-                                  aria-label={`Przesuń podkategorię "${sub.name}" w górę`}
-                                  className="p-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
-                                >
-                                  <ArrowUp className="w-3 h-3" aria-hidden="true" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={subIdx === subitems.length - 1 || isBusy}
-                                  onClick={() =>
-                                    void commitListChange(
-                                      moveDeliverableSubitem(activeList, item.id, subIdx, 1)
-                                    )
-                                  }
-                                  aria-label={`Przesuń podkategorię "${sub.name}" w dół`}
-                                  className="p-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
-                                >
-                                  <ArrowDown className="w-3 h-3" aria-hidden="true" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() =>
-                                    setPendingDelete({
-                                      kind: 'subitem',
-                                      itemId: item.id,
-                                      subitemId: sub.id,
-                                    })
-                                  }
-                                  aria-label={`Usuń podkategorię "${sub.name}"`}
-                                  className="p-1 rounded border border-rose-200 dark:border-rose-900/50 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 disabled:opacity-40"
-                                >
-                                  <Trash2 className="w-3 h-3" aria-hidden="true" />
-                                </button>
+                            {canEdit && isConfirmingSubDelete && (
+                              <div className="p-2 rounded border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span className="text-rose-900 dark:text-rose-200 font-medium">
+                                  Czy na pewno usunąć podkategorię „{sub.name}”?
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setPendingDelete(null)}
+                                    className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 font-semibold"
+                                  >
+                                    Anuluj
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleConfirmDelete()}
+                                    aria-label={`Potwierdź usunięcie podkategorii ${sub.name}`}
+                                    className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-800 text-white font-semibold disabled:opacity-50"
+                                  >
+                                    Potwierdź usunięcie
+                                  </button>
+                                </div>
                               </div>
                             )}
-                          </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
 
-                          {canEdit && isConfirmingSubDelete && (
-                            <div className="p-2 rounded border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 flex flex-wrap items-center justify-between gap-2 text-xs">
-                              <span className="text-rose-900 dark:text-rose-200 font-medium">
-                                Czy na pewno usunąć podkategorię „{sub.name}”?
-                              </span>
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => setPendingDelete(null)}
-                                  className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 font-semibold"
-                                >
-                                  Anuluj
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleConfirmDelete()}
-                                  aria-label={`Potwierdź usunięcie podkategorii ${sub.name}`}
-                                  className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-800 text-white font-semibold disabled:opacity-50"
-                                >
-                                  Potwierdź usunięcie
-                                </button>
-                              </div>
-                            </div>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
+                    {canEdit && (
+                      <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-add-subitem-for={item.id}
+                            disabled={isBusy || atSubitemLimit}
+                            onClick={() => void handleAddSubitemDirect(item)}
+                            aria-label={`Dodaj kolejną podkategorię do: ${item.name}`}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 text-[11px] font-semibold text-sky-800 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-900/60 disabled:opacity-40 transition-colors"
+                          >
+                            <Plus className="w-3 h-3" aria-hidden="true" />
+                            <span>Dodaj kolejną podkategorię</span>
+                          </button>
+                          <span className="font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-400">
+                            {subitems.length}/{DELIVERABLE_LIMITS.maxSubitemsPerItem} podkategorii
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                          {atSubitemLimit
+                            ? subitems.length >= DELIVERABLE_LIMITS.maxSubitemsPerItem
+                              ? `Osiągnięto limit ${DELIVERABLE_LIMITS.maxSubitemsPerItem} podkategorii.`
+                              : `Osiągnięto łączny limit ${DELIVERABLE_LIMITS.maxTotalEntries} pozycji.`
+                            : `Sugerowana ilość jak w kategorii głównej: ${suggestedNextCopies}`}
+                        </span>
+                      </div>
+                    )}
+                  </div>
                 )}
 
-                {/* Przycisk lub formularz dodawania podkategorii pod elementem */}
-                {canEdit && (
-                  <div className="pt-1">
-                    {openSubformParentId === item.id ? (
-                      <div className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 space-y-2">
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                          <input
-                            id={`${uid}-sub-name-${item.id}`}
-                            type="text"
-                            aria-label={`Nazwa podkategorii dla ${item.name}`}
-                            value={newSubName}
-                            maxLength={DELIVERABLE_LIMITS.nameMax}
-                            disabled={isBusy}
-                            aria-invalid={
-                              newSubError && (newSubError.field === 'name' || newSubError.field === 'limit')
-                                ? true
-                                : undefined
-                            }
-                            aria-describedby={newSubError ? subformErrId : undefined}
-                            onChange={(e) => {
-                              setNewSubName(e.target.value);
-                              if (newSubError) setNewSubError(null);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                void handleAddSubitem(item);
-                              }
-                            }}
-                            placeholder="Nazwa podkategorii (np. Wydruk kolorowy)"
-                            className="sm:col-span-6 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs text-slate-900 dark:text-white"
-                          />
-                          <input
-                            id={`${uid}-sub-copies-${item.id}`}
-                            type="number"
-                            aria-label={`Liczba egzemplarzy podkategorii dla ${item.name}`}
-                            min={DELIVERABLE_LIMITS.copiesMin}
-                            max={DELIVERABLE_LIMITS.copiesMax}
-                            disabled={isBusy}
-                            value={newSubCopies}
-                            aria-invalid={newSubError?.field === 'copies' ? true : undefined}
-                            aria-describedby={newSubError ? subformErrId : undefined}
-                            onChange={(e) => {
-                              setNewSubCopies(e.target.value);
-                              if (newSubError) setNewSubError(null);
-                            }}
-                            className="sm:col-span-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs font-mono text-slate-900 dark:text-white"
-                          />
-                          <input
-                            id={`${uid}-sub-unit-${item.id}`}
-                            type="text"
-                            aria-label={`Jednostka podkategorii dla ${item.name}`}
-                            value={newSubUnit}
-                            maxLength={DELIVERABLE_LIMITS.unitMax}
-                            disabled={isBusy}
-                            aria-invalid={newSubError?.field === 'unit' ? true : undefined}
-                            aria-describedby={newSubError ? subformErrId : undefined}
-                            onChange={(e) => {
-                              setNewSubUnit(e.target.value);
-                              if (newSubError) setNewSubError(null);
-                            }}
-                            placeholder={item.unit || DELIVERABLE_LIMITS.defaultUnit}
-                            className="sm:col-span-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded px-2 py-1 text-xs text-slate-900 dark:text-white"
-                          />
-                          <div className="sm:col-span-2 flex items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => void handleAddSubitem(item)}
-                              aria-label={`Zapisz podkategorię dla ${item.name}`}
-                              className="flex-1 px-2 py-1 rounded bg-sky-700 hover:bg-sky-600 text-white font-semibold text-xs disabled:opacity-50"
-                            >
-                              Zapisz
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => {
-                                setOpenSubformParentId(null);
-                                setNewSubError(null);
-                              }}
-                              className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 font-semibold text-xs"
-                            >
-                              Anuluj
-                            </button>
-                          </div>
-                        </div>
-                        {newSubError && (
-                          <p
-                            id={subformErrId}
-                            role="alert"
-                            className="text-[11px] font-semibold text-rose-700 dark:text-rose-400"
-                          >
-                            {newSubError.message}
-                          </p>
-                        )}
-                      </div>
-                    ) : (
+                {/* Przycisk dodawania podkategorii pod elementem (gdy brak podkategorii lub gdy lista jest zwinięta) */}
+                {canEdit && (!hasSubitems || isCollapsed) && (
+                  <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={
-                          isBusy ||
-                          subitems.length >= DELIVERABLE_LIMITS.maxSubitemsPerItem ||
-                          totalEntries >= DELIVERABLE_LIMITS.maxTotalEntries
+                        data-add-subitem-for={item.id}
+                        disabled={isBusy || atSubitemLimit}
+                        onClick={() => void handleAddSubitemDirect(item)}
+                        aria-label={
+                          hasSubitems
+                            ? `Dodaj kolejną podkategorię do: ${item.name}`
+                            : `Dodaj podkategorię do: ${item.name}`
                         }
-                        onClick={() => handleOpenSubform(item)}
-                        aria-label={`Dodaj podkategorię do: ${item.name}`}
                         className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:text-sky-900 dark:hover:text-sky-200 disabled:opacity-40"
                       >
                         <Plus className="w-3 h-3" aria-hidden="true" />
-                        <span>Dodaj podkategorię</span>
+                        <span>{hasSubitems ? 'Dodaj kolejną podkategorię' : 'Dodaj podkategorię'}</span>
                       </button>
-                    )}
+                      {hasSubitems && (
+                        <span className="font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-400">
+                          {subitems.length}/{DELIVERABLE_LIMITS.maxSubitemsPerItem} podkategorii
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                      {atSubitemLimit
+                        ? subitems.length >= DELIVERABLE_LIMITS.maxSubitemsPerItem
+                          ? `Osiągnięto limit ${DELIVERABLE_LIMITS.maxSubitemsPerItem} podkategorii.`
+                          : `Osiągnięto łączny limit ${DELIVERABLE_LIMITS.maxTotalEntries} pozycji.`
+                        : `Sugerowana ilość jak w kategorii głównej: ${suggestedNextCopies}`}
+                    </span>
                   </div>
                 )}
               </li>
@@ -1427,7 +1787,7 @@ export const DeliverablesEditor: React.FC<DeliverablesEditorProps> = ({
                 totalEntries >= DELIVERABLE_LIMITS.maxTotalEntries
               }
               onClick={() => void handleAddTopDeliverable()}
-              className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded bg-sky-700 hover:bg-sky-600 disabled:opacity-50 text-white font-semibold text-xs transition-colors"
+              className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded bg-sky-700 hover:bg-sky-800 disabled:opacity-50 text-white font-semibold text-xs transition-colors"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Dodaj</span>

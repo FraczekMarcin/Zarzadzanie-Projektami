@@ -158,16 +158,18 @@ test.describe.serial('P108: Elementy do odbioru — podkategorie, częściowe wy
     });
     await expect(parentRow).toBeVisible();
 
-    // Dodaj 2 podkategorie: Wydruk kolor (4 egz.) i Wydruk czarno-biały (2 egz.)
+    // Dodaj 2 podkategorie bezpośrednio i uzupełnij inline: Wydruk kolor (4 egz.) i Wydruk czarno-biały (2 egz.)
     await parentRow.getByRole('button', { name: 'Dodaj podkategorię do: Projekt budowlany' }).click();
-    await parentRow.getByLabel('Nazwa podkategorii dla Projekt budowlany').fill('Wydruk kolor');
-    await parentRow.getByLabel('Liczba egzemplarzy podkategorii dla Projekt budowlany').fill('4');
-    await parentRow.getByRole('button', { name: 'Zapisz podkategorię dla Projekt budowlany' }).click();
+    const firstSubRow = parentRow.locator('[data-testid="deliverable-subitem-row"]').nth(0);
+    await expect(firstSubRow).toBeVisible();
+    await firstSubRow.getByRole('textbox', { name: /Nazwa podkategorii 1 elementu/i }).fill('Wydruk kolor');
+    await firstSubRow.getByRole('spinbutton', { name: /Liczba egzemplarzy podkategorii/i }).fill('4');
 
-    await parentRow.getByRole('button', { name: 'Dodaj podkategorię do: Projekt budowlany' }).click();
-    await parentRow.getByLabel('Nazwa podkategorii dla Projekt budowlany').fill('Wydruk czarno-biały');
-    await parentRow.getByLabel('Liczba egzemplarzy podkategorii dla Projekt budowlany').fill('2');
-    await parentRow.getByRole('button', { name: 'Zapisz podkategorię dla Projekt budowlany' }).click();
+    await parentRow.getByRole('button', { name: 'Dodaj kolejną podkategorię do: Projekt budowlany' }).click();
+    const secondSubRow = parentRow.locator('[data-testid="deliverable-subitem-row"]').nth(1);
+    await expect(secondSubRow).toBeVisible();
+    await secondSubRow.getByRole('textbox', { name: /Nazwa podkategorii 2 elementu/i }).fill('Wydruk czarno-biały');
+    await secondSubRow.getByRole('spinbutton', { name: /Liczba egzemplarzy podkategorii/i }).fill('2');
 
     await expect(parentRow.locator('[data-testid="deliverable-subitem-row"]')).toHaveCount(2);
     await expect(parentRow.getByText('Suma: 6 egz.')).toBeVisible();
@@ -196,11 +198,11 @@ test.describe.serial('P108: Elementy do odbioru — podkategorie, częściowe wy
     const detailDialog = page.getByRole('dialog');
     await expect(detailDialog).toBeVisible();
 
-    const colorSubRow = detailDialog.locator('[data-testid="deliverable-subitem-row"]', {
-      hasText: 'Wydruk kolor',
+    const colorSubRow = detailDialog.locator('[data-testid="deliverable-subitem-row"]').filter({
+      has: page.getByRole('checkbox', { name: 'Wykonano wszystko: Wydruk kolor' }),
     });
-    const bwSubRow = detailDialog.locator('[data-testid="deliverable-subitem-row"]', {
-      hasText: 'Wydruk czarno-biały',
+    const bwSubRow = detailDialog.locator('[data-testid="deliverable-subitem-row"]').filter({
+      has: page.getByRole('checkbox', { name: 'Wykonano wszystko: Wydruk czarno-biały' }),
     });
 
     const partialPatch = page.waitForResponse(
@@ -277,8 +279,8 @@ test.describe.serial('P108: Elementy do odbioru — podkategorie, częściowe wy
     );
 
     // Zmniejsz liczbę wykonanych o 1 w oknie („Wydruk kolor”: 4 -> 3)
-    const colorRow = quickDialog.locator('[data-testid="deliverable-subitem-row"]', {
-      hasText: 'Wydruk kolor',
+    const colorRow = quickDialog.locator('[data-testid="deliverable-subitem-row"]').filter({
+      has: page.getByRole('checkbox', { name: 'Wykonano wszystko: Wydruk kolor' }),
     });
     const stepDownPatch = page.waitForResponse(
       (res) => res.url().includes('/deliverables/') && res.request().method() === 'PATCH'

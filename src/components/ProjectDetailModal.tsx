@@ -590,6 +590,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
           {/* 4. ELEMENTY DO ODBIORU */}
           <DeliverablesEditor
             deliverables={deliverables}
+            paymentTranches={project.paymentTranches}
             canEdit={canEditProjectDeliverables}
             mode="immediate"
             currentUserName={currentUser?.name || 'Użytkownik'}

@@ -1330,6 +1330,7 @@ export function exportEconomyCsv(
     'Podrodzaj',
     'Status VAT firmy',
     'Podstawa wyliczeń',
+    'Pominięte transze netto',
   ];
 
   const lines: string[] = [headers.map(formatCsvCell).join(';')];
@@ -1371,6 +1372,7 @@ export function exportEconomyCsv(
       subtypeLabel,
       vatStatusLabel,
       calcBasis,
+      formatCsvNumber(row.summary.skippedTranchesNet),
     ];
     lines.push(cells.map(formatCsvCell).join(';'));
   }

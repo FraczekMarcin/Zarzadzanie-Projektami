@@ -44,6 +44,11 @@ import {
   computeProjectFinance,
   isPaymentOverdue,
 } from '../utils/finance';
+import {
+  getTrancheDeliverableStatus,
+  getUnassignedDeliverables,
+  normalizeDeliverablesList,
+} from '../utils/deliverables';
 import { schedulePaymentItemOnServer } from '../utils/economy';
 import {
   addMoney,
@@ -162,6 +167,8 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
   const footerCancelRef = useRef<HTMLButtonElement>(null);
   const moveQuoteModalRef = useRef<HTMLDivElement>(null);
   const moveQuoteCancelRef = useRef<HTMLButtonElement>(null);
+  const skipModalRef = useRef<HTMLDivElement>(null);
+  const skipCancelRef = useRef<HTMLButtonElement>(null);
   const uidPrefix = useId();
 
   const effectiveUser =
@@ -465,6 +472,11 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     error: string;
     currentProject?: Project;
   } | null>(null);
+  const [apiWarnings, setApiWarnings] = useState<string[]>([]);
+  const [skipModalTrancheId, setSkipModalTrancheId] = useState<string | null>(null);
+  const [skipReasonInput, setSkipReasonInput] = useState('');
+  const [skipModalError, setSkipModalError] = useState<string | null>(null);
+  const [isSavingSkip, setIsSavingSkip] = useState(false);
 
   useEffect(() => {
     if (saveError && typeof window !== 'undefined') {
@@ -589,6 +601,11 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     canEdit &&
     (currentSnapshot !== baselineSnapshot || hasUnsavedInlineDraft);
 
+  const isMoveQuoteOpen = Boolean(moveQuoteModalId && quotations.some((q) => q.id === moveQuoteModalId));
+  const isSkipModalOpen = Boolean(
+    skipModalTrancheId && paymentTranches.some((t) => t.id === skipModalTrancheId)
+  );
+
   const {
     backdropProps,
     flashClassName,
@@ -601,7 +618,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     mode: canEdit ? 'form' : 'dismiss',
     panelRef: modalRef,
     onDismiss: onClose,
-    disabled: isSaving,
+    disabled: isSaving || isSavingSkip || isMoveQuoteOpen || isSkipModalOpen,
     isDirty,
     cancelButtonRef: footerCancelRef,
   });
@@ -610,10 +627,8 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     isOpen,
     onClose: requestClose,
     containerRef: modalRef,
-    disableEscape: isSaving,
+    disableEscape: isSaving || isSavingSkip || isMoveQuoteOpen || isSkipModalOpen,
   });
-
-  const isMoveQuoteOpen = Boolean(moveQuoteModalId && quotations.some((q) => q.id === moveQuoteModalId));
 
   const {
     backdropProps: moveQuoteBackdropProps,
@@ -629,6 +644,34 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     isOpen: isMoveQuoteOpen,
     onClose: () => setMoveQuoteModalId(null),
     containerRef: moveQuoteModalRef,
+  });
+
+  const {
+    backdropProps: skipModalBackdropProps,
+  } = useDismissOnOutsideClick({
+    isOpen: isSkipModalOpen,
+    mode: 'form',
+    panelRef: skipModalRef,
+    disabled: isSavingSkip,
+    onDismiss: () => {
+      if (!isSavingSkip) {
+        setSkipModalTrancheId(null);
+        setSkipModalError(null);
+      }
+    },
+    cancelButtonRef: skipCancelRef,
+  });
+
+  useFocusTrap({
+    isOpen: isSkipModalOpen,
+    onClose: () => {
+      if (!isSavingSkip) {
+        setSkipModalTrancheId(null);
+        setSkipModalError(null);
+      }
+    },
+    containerRef: skipModalRef,
+    disableEscape: isSavingSkip,
   });
 
   if (!isOpen) return null;
@@ -672,6 +715,11 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
 
   const finance = computeProjectFinance(draftProjectSnapshot, projectCompany);
   const milestoneSummaries = computeMilestonePaymentSummaries(draftProjectSnapshot, projectCompany);
+  const normalizedDeliverables = normalizeDeliverablesList(draftProjectSnapshot.deliverables);
+  const unassignedDeliverables = getUnassignedDeliverables({
+    deliverables: normalizedDeliverables,
+    paymentTranches,
+  });
   const effectiveTrancheVat = isVatExempt ? 0 : projectVatRate;
   const hasZeroVatOption = vatRateOptions.some((v) => (v.value ?? v.rate) === 0);
   const selectedQuotations = quotations.filter((q) => q.isSelected !== false);
@@ -1716,7 +1764,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     if (!canEdit) return;
     setPaymentTranches((prev) =>
       prev.map((t) =>
-        t.id === id
+        t.id === id && !t.isSkipped
           ? {
               ...t,
               isPaid: !t.isPaid,
@@ -1727,8 +1775,206 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     );
   };
 
+  const syncBaselineTranches = (
+    savedTranches: PaymentTranche[],
+    savedMilestones?: ProjectMilestone[]
+  ) => {
+    setBaselineSnapshot((prev) => {
+      try {
+        const parsed = JSON.parse(prev);
+        if (parsed && typeof parsed === 'object') {
+          parsed.paymentTranches = savedTranches;
+          if (savedMilestones) parsed.milestones = savedMilestones;
+          return JSON.stringify(parsed);
+        }
+      } catch {
+        // ignore
+      }
+      return prev;
+    });
+  };
+
+  const openSkipTrancheModal = (tranche: PaymentTranche) => {
+    if (!canEdit || tranche.isPaid || tranche.isSkipped || isSavingSkip) return;
+    setSkipModalTrancheId(tranche.id);
+    setSkipReasonInput('');
+    setSkipModalError(null);
+  };
+
+  const handleConfirmSkipTranche = async () => {
+    if (!canEdit || !skipModalTrancheId || isSavingSkip) return;
+    const targetTranche = paymentTranches.find((t) => t.id === skipModalTrancheId);
+    if (!targetTranche) {
+      setSkipModalTrancheId(null);
+      return;
+    }
+    const cleanReason = skipReasonInput.trim().slice(0, 200);
+    const nextTranches = paymentTranches.map((t) =>
+      t.id === targetTranche.id
+        ? {
+            ...t,
+            isSkipped: true,
+            ...(cleanReason ? { skipReason: cleanReason } : { skipReason: undefined }),
+          }
+        : t
+    );
+
+    if (!onSaveFinancePatch) {
+      setPaymentTranches(nextTranches);
+      setSkipModalTrancheId(null);
+      setSkipModalError(null);
+      return;
+    }
+
+    const baseProject =
+      latestProjectRef.current.id === project.id ? latestProjectRef.current : project;
+    const baseMilestoneIds = new Set((baseProject.milestones || []).map((m) => m.id));
+    const referencesDraftMilestone = nextTranches.some(
+      (t) => t.milestoneId && !baseMilestoneIds.has(t.milestoneId)
+    );
+    const patch = buildFinancePatch(baseProject, {
+      ...baseProject,
+      paymentTranches: nextTranches,
+      ...(referencesDraftMilestone ? { milestones } : {}),
+    });
+
+    if (Object.keys(patch).length === 0) {
+      setSkipModalTrancheId(null);
+      return;
+    }
+
+    setIsSavingSkip(true);
+    setSkipModalError(null);
+    setSaveError(null);
+    try {
+      const res = await onSaveFinancePatch(baseProject.id, patch, baseProject.revision || 1);
+      if (!res.ok) {
+        if (res.status === 409) {
+          setConflictState({
+            error:
+              res.error ||
+              'Konflikt wersji projektu (został zmodyfikowany przez innego użytkownika).',
+            currentProject: res.currentProject,
+          });
+        }
+        setSkipModalError(res.error || 'Nie udało się pominąć transzy płatności.');
+        return;
+      }
+
+      const savedTranches = res.project?.paymentTranches ?? nextTranches;
+      const savedMilestones = res.project?.milestones;
+      setPaymentTranches(savedTranches);
+      if (savedMilestones && referencesDraftMilestone) {
+        setMilestones(savedMilestones);
+      }
+      if (res.project) {
+        latestProjectRef.current = res.project;
+        onRefreshProject?.(res.project);
+      }
+      syncBaselineTranches(
+        savedTranches,
+        referencesDraftMilestone ? savedMilestones : undefined
+      );
+      if (res.warnings && res.warnings.length > 0) {
+        setApiWarnings(res.warnings);
+      }
+      setSkipModalTrancheId(null);
+      setSkipReasonInput('');
+      setSkipModalError(null);
+    } catch (err: any) {
+      setSkipModalError(err?.message || 'Błąd połączenia z serwerem podczas pomijania transzy.');
+    } finally {
+      setIsSavingSkip(false);
+    }
+  };
+
+  const handleRestoreTranche = async (trancheId: string) => {
+    if (!canEdit || isSavingSkip) return;
+    const nextTranches = paymentTranches.map((t) => {
+      if (t.id !== trancheId) return t;
+      const {
+        isSkipped: _skipped,
+        skippedAt: _at,
+        skippedBy: _by,
+        skipReason: _reason,
+        ...rest
+      } = t;
+      return { ...rest, isSkipped: false };
+    });
+
+    if (!onSaveFinancePatch) {
+      setPaymentTranches(nextTranches);
+      return;
+    }
+
+    const baseProject =
+      latestProjectRef.current.id === project.id ? latestProjectRef.current : project;
+    const baseMilestoneIds = new Set((baseProject.milestones || []).map((m) => m.id));
+    const referencesDraftMilestone = nextTranches.some(
+      (t) => t.milestoneId && !baseMilestoneIds.has(t.milestoneId)
+    );
+    const patch = buildFinancePatch(baseProject, {
+      ...baseProject,
+      paymentTranches: nextTranches,
+      ...(referencesDraftMilestone ? { milestones } : {}),
+    });
+
+    if (Object.keys(patch).length === 0) return;
+
+    setIsSavingSkip(true);
+    setSaveError(null);
+    try {
+      const res = await onSaveFinancePatch(baseProject.id, patch, baseProject.revision || 1);
+      if (!res.ok) {
+        if (res.status === 409) {
+          setConflictState({
+            error:
+              res.error ||
+              'Konflikt wersji projektu (został zmodyfikowany przez innego użytkownika).',
+            currentProject: res.currentProject,
+          });
+        } else {
+          setSaveError({
+            error: res.error || 'Nie udało się przywrócić transzy płatności.',
+            itemType: 'tranche',
+            itemId: trancheId,
+          });
+        }
+        return;
+      }
+
+      const savedTranches = res.project?.paymentTranches ?? nextTranches;
+      const savedMilestones = res.project?.milestones;
+      setPaymentTranches(savedTranches);
+      if (savedMilestones && referencesDraftMilestone) {
+        setMilestones(savedMilestones);
+      }
+      if (res.project) {
+        latestProjectRef.current = res.project;
+        onRefreshProject?.(res.project);
+      }
+      syncBaselineTranches(
+        savedTranches,
+        referencesDraftMilestone ? savedMilestones : undefined
+      );
+      if (res.warnings && res.warnings.length > 0) {
+        setApiWarnings(res.warnings);
+      } else {
+        setApiWarnings([]);
+      }
+    } catch (err: any) {
+      setSaveError({
+        error: err?.message || 'Błąd połączenia z serwerem podczas przywracania transzy.',
+        itemType: 'tranche',
+        itemId: trancheId,
+      });
+    } finally {
+      setIsSavingSkip(false);
+    }
+  };
+
   const startEditTranche = (t: PaymentTranche) => {
-    if (!canEdit) return;
+    if (!canEdit || t.isSkipped) return;
     setEditingTrancheId(t.id);
     setConfirmDeleteTrancheId(null);
     setEditTrancheDraft({
@@ -2543,6 +2789,32 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
           </div>
         )}
 
+        {/* API Warnings Banner (np. powiązane odbiory lub zadania po pominięciu transzy) */}
+        {apiWarnings.length > 0 && (
+          <div
+            data-testid="finance-api-warnings"
+            role="status"
+            className="px-6 py-2.5 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex items-start justify-between gap-3"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <ul className="space-y-0.5 list-disc list-inside">
+                {apiWarnings.map((warn, i) => (
+                  <li key={i}>{warn}</li>
+                ))}
+              </ul>
+            </div>
+            <button
+              type="button"
+              onClick={() => setApiWarnings([])}
+              aria-label="Ukryj ostrzeżenia"
+              className="text-amber-800 dark:text-amber-200 hover:underline font-semibold shrink-0"
+            >
+              Ukryj
+            </button>
+          </div>
+        )}
+
         {/* Historical VAT Warning when company is VAT-exempt */}
         {finance.hasHistoricalNonZeroRevenueVat && (
           <div
@@ -2566,12 +2838,18 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
               data-testid="finance-total-revenue"
               className="font-bold text-slate-900 dark:text-white text-sm font-mono"
             >
-              {formatMoney(finance.totalRevenueNet)} PLN
+              {formatMoney(finance.effectiveRevenueNet)} PLN
             </span>
-            {finance.baseProjectValueNet > 0 && (
-              <span className="text-[10px] text-slate-600 dark:text-slate-400 block">
-                Umowa: {formatMoney(finance.baseProjectValueNet)} zł
+            {finance.skippedTranchesCount > 0 ? (
+              <span className="text-[10px] text-amber-800 dark:text-amber-300 font-semibold block">
+                Pominięte transze: −{formatMoney(finance.skippedTranchesNet)} zł ({finance.skippedTranchesCount})
               </span>
+            ) : (
+              finance.baseProjectValueNet > 0 && (
+                <span className="text-[10px] text-slate-600 dark:text-slate-400 block">
+                  Umowa: {formatMoney(finance.baseProjectValueNet)} zł
+                </span>
+              )
             )}
           </div>
 
@@ -2894,15 +3172,22 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                         : `Harmonogram transz płatności z VAT projektu (${projectVatRate}%).`}
                     </p>
                   </div>
-                  <div className="text-xs font-mono bg-white dark:bg-slate-900 px-3 py-1.5 rounded border border-slate-200 dark:border-slate-700">
-                    <span className="text-slate-600 dark:text-slate-400 mr-1.5">Zapłacono / Pozostało do zapłaty:</span>
-                    <strong className="text-emerald-700 dark:text-emerald-400">
-                      {formatMoney(finance.tranchesPaidNet)} zł
-                    </strong>
-                    <span className="mx-1 text-slate-600 dark:text-slate-400">/</span>
-                    <strong className="text-amber-700 dark:text-amber-400">
-                      {formatMoney(finance.tranchesRemainingNet)} zł
-                    </strong>
+                  <div className="text-xs font-mono bg-white dark:bg-slate-900 px-3 py-1.5 rounded border border-slate-200 dark:border-slate-700 space-y-0.5">
+                    <div>
+                      <span className="text-slate-600 dark:text-slate-400 mr-1.5">Zapłacono / Pozostało do zapłaty:</span>
+                      <strong className="text-emerald-700 dark:text-emerald-400">
+                        {formatMoney(finance.tranchesPaidNet)} zł
+                      </strong>
+                      <span className="mx-1 text-slate-600 dark:text-slate-400">/</span>
+                      <strong className="text-amber-700 dark:text-amber-400">
+                        {formatMoney(finance.tranchesRemainingNet)} zł
+                      </strong>
+                    </div>
+                    {finance.skippedTranchesCount > 0 && (
+                      <div className="text-[11px] text-slate-700 dark:text-slate-300">
+                        Pominięte transze: −{formatMoney(finance.skippedTranchesNet)} zł ({finance.skippedTranchesCount})
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -2913,7 +3198,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                   >
                     <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
                     <span>
-                      Ostrzeżenie: suma transz ({formatMoney(finance.tranchesTotalNet)} zł netto) przekracza wartość projektu ({formatMoney(finance.totalRevenueNet)} zł netto).
+                      Ostrzeżenie: suma aktywnych transz ({formatMoney(finance.tranchesTotalNet)} zł netto) przekracza wartość projektu ({formatMoney(finance.effectiveRevenueNet)} zł netto).
                     </span>
                   </div>
                 )}
@@ -2944,7 +3229,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                       ) : (
                         paymentTranches.map((t) => {
                           const isEditing = canEdit && editingTrancheId === t.id && editTrancheDraft;
-                          const overdue = isPaymentOverdue(t.dueDate, t.isPaid);
+                          const overdue = isPaymentOverdue(t.dueDate, t.isPaid, getTodayIso(), t.isSkipped);
                           const serverItemErr =
                             saveError?.itemType === 'tranche' && saveError?.itemId === t.id
                               ? saveError.error
@@ -3224,15 +3509,114 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                           const linkedMs = t.milestoneId
                             ? milestones.find((m) => m.id === t.milestoneId)
                             : undefined;
+                          const linkedDeliverables = normalizedDeliverables.filter(
+                            (d) => d.trancheId === t.id
+                          );
+                          const delStatus = getTrancheDeliverableStatus(
+                            draftProjectSnapshot,
+                            t.id
+                          );
+                          const paidWarningDeliverables =
+                            Boolean(t.isPaid && !t.isSkipped && delStatus.itemCount > 0 && !delStatus.allDone);
 
                           return (
-                            <tr key={t.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                              <td className="py-2 px-3 font-medium text-slate-900 dark:text-slate-100">
-                                <span>{t.title}</span>
-                                {linkedMs && (
-                                  <span className="mt-0.5 block text-[10px] text-sky-700 dark:text-sky-400 font-semibold">
-                                    Odbiór: {linkedMs.name}
+                            <tr
+                              key={t.id}
+                              data-testid="tranche-row"
+                              data-tranche-id={t.id}
+                              className={
+                                t.isSkipped
+                                  ? 'bg-slate-100/90 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300'
+                                  : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                              }
+                            >
+                              <td className="py-2 px-3 font-medium text-slate-900 dark:text-slate-100 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={
+                                      t.isSkipped
+                                        ? 'line-through text-slate-600 dark:text-slate-400'
+                                        : undefined
+                                    }
+                                  >
+                                    {t.title}
                                   </span>
+                                  {t.isSkipped && (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-600">
+                                      Pominięta
+                                    </span>
+                                  )}
+                                </div>
+                                {t.isSkipped && (t.skipReason || t.skippedAt || t.skippedBy) && (
+                                  <div className="text-[10px] text-slate-700 dark:text-slate-300 space-y-0.5">
+                                    {t.skipReason && <div>Powód: {t.skipReason}</div>}
+                                    {(t.skippedAt || t.skippedBy) && (
+                                      <div>
+                                        Pominięto
+                                        {t.skippedAt
+                                          ? `: ${new Date(t.skippedAt).toLocaleDateString('pl-PL')}`
+                                          : ''}
+                                        {t.skippedBy ? ` · ${t.skippedBy}` : ''}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                                {linkedMs && (
+                                  <span className="block text-[10px] text-sky-700 dark:text-sky-400 font-semibold">
+                                    Odbiór częściowy: {linkedMs.name}
+                                  </span>
+                                )}
+                                {delStatus.itemCount > 0 && (
+                                  <div className="pt-1 mt-1 border-t border-slate-200/80 dark:border-slate-700/80 space-y-1 text-[10px]">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                        Odbiory:
+                                      </span>
+                                      <span className="text-slate-800 dark:text-slate-200">
+                                        {linkedDeliverables.map((d) => d.name).join(', ')}
+                                      </span>
+                                      {delStatus.allDone && !t.isSkipped && (
+                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded font-bold bg-emerald-100 dark:bg-emerald-950/70 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-800">
+                                          Gotowa do rozliczenia
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                      <div
+                                        role="progressbar"
+                                        aria-label={`Postęp odbiorów dla transzy ${t.title}`}
+                                        aria-valuemin={0}
+                                        aria-valuemax={100}
+                                        aria-valuenow={delStatus.percent}
+                                        className="w-20 bg-slate-200 dark:bg-slate-700 rounded-full h-1.5 overflow-hidden shrink-0"
+                                      >
+                                        <div
+                                          style={{ width: `${delStatus.percent}%` }}
+                                          className={`h-full transition-all ${
+                                            delStatus.allDone
+                                              ? 'bg-emerald-600 dark:bg-emerald-500'
+                                              : delStatus.copiesDone > 0
+                                                ? 'bg-amber-500 dark:bg-amber-400'
+                                                : 'bg-slate-400 dark:bg-slate-600'
+                                          }`}
+                                        />
+                                      </div>
+                                      <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
+                                        {delStatus.copiesDone} z {delStatus.copiesTotal} egz. ({delStatus.percent}%)
+                                      </span>
+                                    </div>
+                                    {paidWarningDeliverables && (
+                                      <div
+                                        role="status"
+                                        className="flex items-start gap-1 text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 rounded px-1.5 py-1 font-medium"
+                                      >
+                                        <AlertTriangle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                                        <span>
+                                          Transza zapłacona, ale nie wszystkie powiązane odbiory są wykonane ({delStatus.unfinishedNames.join(', ')}).
+                                        </span>
+                                      </div>
+                                    )}
+                                  </div>
                                 )}
                                 {serverItemErr && (
                                   <p role="alert" className="text-[10px] text-rose-700 dark:text-rose-400 mt-0.5">
@@ -3240,16 +3624,36 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                                   </p>
                                 )}
                               </td>
-                              <td className="py-2 px-3 text-right font-mono font-bold text-slate-900 dark:text-slate-100">
+                              <td
+                                className={`py-2 px-3 text-right font-mono font-bold ${
+                                  t.isSkipped
+                                    ? 'line-through text-slate-600 dark:text-slate-400'
+                                    : 'text-slate-900 dark:text-slate-100'
+                                }`}
+                              >
                                 {formatMoney(t.amountNet)} zł
                               </td>
-                              <td className="py-2 px-3 text-right font-mono text-slate-600 dark:text-slate-400">
+                              <td
+                                className={`py-2 px-3 text-right font-mono ${
+                                  t.isSkipped
+                                    ? 'line-through text-slate-600 dark:text-slate-400'
+                                    : 'text-slate-600 dark:text-slate-400'
+                                }`}
+                              >
                                 {isVatExempt ? `${formatMoney(t.amountNet)} zł (ZW)` : `${formatMoney(t.amountGross)} zł`}
                               </td>
                               <td className="py-2 px-3 whitespace-nowrap font-mono text-[11px]">
                                 {t.dueDate ? (
                                   <div className="flex items-center gap-1.5">
-                                    <span>{t.dueDate}</span>
+                                    <span
+                                      className={
+                                        t.isSkipped
+                                          ? 'line-through text-slate-600 dark:text-slate-400'
+                                          : undefined
+                                      }
+                                    >
+                                      {t.dueDate}
+                                    </span>
                                     {overdue && (
                                       <span className="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 text-[10px] font-bold">
                                         po terminie
@@ -3261,22 +3665,28 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                                 )}
                               </td>
                               <td className="py-2 px-3 text-center">
-                                <button
-                                  type="button"
-                                  disabled={!canEdit}
-                                  aria-pressed={t.isPaid}
-                                  onClick={() => handleToggleTranchePaid(t.id)}
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border disabled:opacity-60 ${
-                                    t.isPaid
-                                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
-                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
-                                  }`}
-                                >
-                                  {t.isPaid ? 'Zapłacona' : 'Oczekuje'}
-                                </button>
+                                {t.isSkipped ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-600">
+                                    Pominięta
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={!canEdit}
+                                    aria-pressed={t.isPaid}
+                                    onClick={() => handleToggleTranchePaid(t.id)}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border disabled:opacity-60 ${
+                                      t.isPaid
+                                        ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                                    }`}
+                                  >
+                                    {t.isPaid ? 'Zapłacona' : 'Oczekuje'}
+                                  </button>
+                                )}
                               </td>
                               <td className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                                {t.isPaid && t.paidAt ? t.paidAt : '—'}
+                                {!t.isSkipped && t.isPaid && t.paidAt ? t.paidAt : '—'}
                               </td>
                               {canEdit && (
                                 <td className="py-2 px-3 text-center whitespace-nowrap">
@@ -3297,21 +3707,64 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                                         Anuluj
                                       </button>
                                     </div>
+                                  ) : t.isSkipped ? (
+                                    <div className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={isSavingSkip}
+                                        onClick={() => void handleRestoreTranche(t.id)}
+                                        aria-label={`Przywróć transzę ${t.title}`}
+                                        className="px-2 py-0.5 rounded border border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-[11px] font-semibold disabled:opacity-50"
+                                      >
+                                        Przywróć transzę
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isSavingSkip}
+                                        onClick={() => setConfirmDeleteTrancheId(t.id)}
+                                        aria-label={`Usuń transzę ${t.title}`}
+                                        className="px-2 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[11px] disabled:opacity-50"
+                                      >
+                                        Usuń
+                                      </button>
+                                    </div>
                                   ) : (
                                     <div className="inline-flex items-center gap-1">
                                       <button
                                         type="button"
+                                        disabled={isSavingSkip}
                                         onClick={() => startEditTranche(t)}
                                         aria-label={`Edytuj transzę ${t.title}`}
-                                        className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px]"
+                                        className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] disabled:opacity-50"
                                       >
                                         Edytuj
                                       </button>
                                       <button
                                         type="button"
+                                        disabled={t.isPaid || isSavingSkip}
+                                        onClick={() => openSkipTrancheModal(t)}
+                                        title={
+                                          t.isPaid
+                                            ? 'Nie można pominąć zapłaconej transzy'
+                                            : undefined
+                                        }
+                                        aria-describedby={t.isPaid ? `skip-disabled-${t.id}` : undefined}
+                                        aria-label={`Pomiń transzę ${t.title}`}
+                                        className="px-2 py-0.5 rounded border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-[11px] font-medium disabled:opacity-50"
+                                      >
+                                        Pomiń transzę
+                                      </button>
+                                      {t.isPaid && (
+                                        <span id={`skip-disabled-${t.id}`} className="sr-only">
+                                          Nie można pominąć zapłaconej transzy
+                                        </span>
+                                      )}
+                                      <button
+                                        type="button"
+                                        disabled={isSavingSkip}
                                         onClick={() => setConfirmDeleteTrancheId(t.id)}
                                         aria-label={`Usuń transzę ${t.title}`}
-                                        className="px-2 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[11px]"
+                                        className="px-2 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[11px] disabled:opacity-50"
                                       >
                                         Usuń
                                       </button>
@@ -3326,6 +3779,26 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                     </tbody>
                   </table>
                 </ScrollRegion>
+
+                {unassignedDeliverables.length > 0 && (
+                  <div
+                    data-testid="unassigned-deliverables-info"
+                    className="p-2.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30 text-[11px] text-sky-900 dark:text-sky-200 flex items-start gap-2"
+                  >
+                    <ListChecks className="w-4 h-4 text-sky-700 dark:text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="space-y-0.5">
+                      <div className="font-semibold">
+                        Nieprzypisane elementy do odbioru ({unassignedDeliverables.length}):{' '}
+                        <span className="font-normal">
+                          {unassignedDeliverables.map((d) => d.name).join(', ')}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-sky-800 dark:text-sky-300">
+                        Możesz powiązać je z transzą w oknie Elementy do odbioru.
+                      </p>
+                    </div>
+                  </div>
+                )}
 
                 {canEdit && (
                   <form onSubmit={handleAddTranche} className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2">
@@ -6447,13 +6920,23 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                     {finance.isVatExempt ? 'Wartość projektu (ZW, Umowa + Wyceny)' : 'Wartość projektu (Umowa + Wyceny)'}
                   </span>
                   <div className="text-xl font-bold font-mono text-emerald-700 dark:text-emerald-400">
-                    {formatMoney(finance.totalRevenueNet)} PLN
+                    {formatMoney(finance.effectiveRevenueNet)} PLN
                   </div>
                   <span className="text-[11px] text-emerald-700 dark:text-emerald-400 block mt-1">
                     {finance.isVatExempt
                       ? 'Zwolniona z VAT (brutto = netto)'
-                      : `Brutto z VAT: ${formatMoney(finance.totalRevenueGross)} PLN`}
+                      : `Brutto z VAT: ${formatMoney(finance.effectiveRevenueGross)} PLN`}
                   </span>
+                  {finance.skippedTranchesCount > 0 && (
+                    <div className="mt-2 pt-2 border-t border-emerald-200 dark:border-emerald-800/70 space-y-0.5 text-[11px] text-amber-900 dark:text-amber-200">
+                      <div className="font-mono font-semibold">
+                        Pominięte transze: −{formatMoney(finance.skippedTranchesNet)} zł ({finance.skippedTranchesCount})
+                      </div>
+                      <p className="text-[10px] text-slate-700 dark:text-slate-300">
+                        Przychód efektywny i bilans uwzględniają pominięcie wycofanych transz płatności (wartość nominalna pozostaje bez zmian w historii).
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-4 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded-lg">
@@ -6521,7 +7004,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                     {formatMoney(finance.expectedInflowNet)} PLN
                   </div>
                   <span className="text-[11px] text-slate-600 dark:text-slate-400 block mt-1">
-                    Niezapłacone transze i wyceny przychodowe z terminem płatności
+                    Niezapłacone aktywne transze i wyceny przychodowe z terminem płatności
                   </span>
                 </div>
 
@@ -6564,8 +7047,8 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                   </h5>
                   <span className="font-mono text-xs font-bold text-emerald-700 dark:text-emerald-400">
                     {finance.isVatExempt
-                      ? `Przychód łączny: ${formatMoney(finance.totalRevenueNet)} PLN (ZW)`
-                      : `Przychód łączny: ${formatMoney(finance.totalRevenueNet)} PLN netto`}
+                      ? `Przychód efektywny: ${formatMoney(finance.effectiveRevenueNet)} PLN (ZW)`
+                      : `Przychód efektywny: ${formatMoney(finance.effectiveRevenueNet)} PLN netto`}
                   </span>
                 </div>
 
@@ -6608,6 +7091,16 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                           </div>
                         </div>
                       ))}
+                      {finance.skippedTranchesCount > 0 && (
+                        <div className="p-2 flex items-center justify-between text-xs bg-amber-50/60 dark:bg-amber-950/30">
+                          <span className="font-medium text-amber-900 dark:text-amber-200">
+                            Pominięte transze ({finance.skippedTranchesCount})
+                          </span>
+                          <span className="font-mono font-bold text-amber-900 dark:text-amber-200">
+                            −{formatMoney(finance.skippedTranchesNet)} {finance.isVatExempt ? 'zł (ZW)' : 'zł netto'}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -6832,6 +7325,116 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
             </div>
           </div>
         )}
+        {/* Sub-dialog: Potwierdzenie pominięcia transzy płatności */}
+        {isSkipModalOpen && (() => {
+          const trancheToSkip = paymentTranches.find((t) => t.id === skipModalTrancheId);
+          if (!trancheToSkip) return null;
+          const skipLinkedStatus = getTrancheDeliverableStatus(
+            draftProjectSnapshot,
+            trancheToSkip.id
+          );
+          return (
+            <div
+              {...skipModalBackdropProps}
+              className="fixed inset-0 z-60 bg-black/50 flex items-center justify-center p-4"
+            >
+              <div
+                ref={skipModalRef}
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="skip-tranche-dialog-title"
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 max-w-md w-full shadow-2xl space-y-3 text-xs"
+              >
+                <h4
+                  id="skip-tranche-dialog-title"
+                  className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+                  <span>Pomiń transzę płatności</span>
+                </h4>
+                <p className="text-slate-700 dark:text-slate-300">
+                  Czy na pewno chcesz pominąć transzę <strong>{trancheToSkip.title}</strong> (
+                  <span className="font-mono font-semibold">
+                    {formatMoney(trancheToSkip.amountNet)} zł netto
+                  </span>
+                  )? Pominięta transza nie będzie wliczana do efektywnego przychodu projektu ani
+                  do oczekiwanych wpływów.
+                </p>
+                {(skipLinkedStatus.itemCount > 0 || trancheToSkip.scheduledTaskId) && (
+                  <div className="p-2 rounded border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-[11px] space-y-0.5">
+                    {skipLinkedStatus.itemCount > 0 && (
+                      <div>
+                        Uwaga: do tej transzy przypisano {skipLinkedStatus.itemCount}{' '}
+                        {skipLinkedStatus.itemCount === 1
+                          ? 'element do odbioru'
+                          : 'elementy do odbioru'}
+                        .
+                      </div>
+                    )}
+                    {trancheToSkip.scheduledTaskId && (
+                      <div>
+                        Uwaga: transza jest powiązana z zadaniem w harmonogramie.
+                      </div>
+                    )}
+                  </div>
+                )}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label
+                      htmlFor="skip-tranche-reason"
+                      className="text-[11px] font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      Powód pominięcia (opcjonalnie)
+                    </label>
+                    <span className="font-mono text-[10px] text-slate-600 dark:text-slate-400">
+                      {skipReasonInput.length}/200
+                    </span>
+                  </div>
+                  <input
+                    id="skip-tranche-reason"
+                    type="text"
+                    maxLength={200}
+                    disabled={isSavingSkip}
+                    value={skipReasonInput}
+                    onChange={(e) => setSkipReasonInput(e.target.value)}
+                    placeholder="Np. Rezygnacja zamawiającego z etapu"
+                    className="w-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+                {skipModalError && (
+                  <div
+                    role="alert"
+                    className="p-2 rounded border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 font-semibold text-[11px]"
+                  >
+                    {skipModalError}
+                  </div>
+                )}
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    ref={skipCancelRef}
+                    type="button"
+                    disabled={isSavingSkip}
+                    onClick={() => {
+                      setSkipModalTrancheId(null);
+                      setSkipModalError(null);
+                    }}
+                    className="px-3 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 font-semibold disabled:opacity-50"
+                  >
+                    Anuluj
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingSkip}
+                    onClick={() => void handleConfirmSkipTranche()}
+                    className="px-4 py-1.5 rounded bg-amber-700 hover:bg-amber-800 text-white font-semibold disabled:opacity-50"
+                  >
+                    {isSavingSkip ? 'Zapisywanie...' : 'Potwierdź pominięcie'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
       <DiscardChangesModal
         isOpen={isDiscardModalOpen}

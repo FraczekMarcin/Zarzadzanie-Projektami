@@ -6,6 +6,7 @@ import {
   addDeliverableSubitem,
   addTemplateDeliverableSubitem,
   applyLocalDeliverableDoneCopies,
+  buildNextSubitemDraft,
   computeDeliverablePercent,
   countTotalDeliverableEntries,
   countTotalTemplateDeliverableEntries,
@@ -189,5 +190,45 @@ describe('P108 — pomocniki interfejsu elementów do odbioru (deliverablesUi)',
     blueprints = removeTemplateDeliverableSubitem(blueprints, 'td-1', firstSubId);
     expect(blueprints[0].copies).toBe(2);
     expect(blueprints[0].subitems).toHaveLength(1);
+  });
+
+  it('P114: buildNextSubitemDraft i updateDeliverableItemFields obsługują baseCopies oraz trancheId', () => {
+    let list: ProjectDeliverable[] = addDeliverableItem([], {
+      name: 'Projekt wykonawczy',
+      copies: 5,
+      unit: 'kpl.',
+    });
+    const itemId = list[0].id;
+
+    // Pierwsza podkategoria dziedziczy copies elementu nadrzędnego
+    const draft1 = buildNextSubitemDraft(list[0]);
+    expect(draft1).toEqual({ name: 'Podkategoria 1', copies: 5, unit: 'kpl.' });
+    list = addDeliverableSubitem(list, itemId, draft1);
+    expect(list[0].baseCopies).toBe(5);
+    expect(list[0].copies).toBe(5);
+
+    // Kolejna podkategoria dostaje "Podkategoria 2" i baseCopies = 5
+    const draft2 = buildNextSubitemDraft(list[0]);
+    expect(draft2).toEqual({ name: 'Podkategoria 2', copies: 5, unit: 'kpl.' });
+
+    // Zmiana baseCopies i trancheId
+    list = updateDeliverableItemFields(list, itemId, { baseCopies: 8, trancheId: 'tr-1' });
+    expect(list[0].baseCopies).toBe(8);
+    expect(list[0].trancheId).toBe('tr-1');
+    expect(buildNextSubitemDraft(list[0])).toEqual({
+      name: 'Podkategoria 2',
+      copies: 8,
+      unit: 'kpl.',
+    });
+
+    // Wyczyszczenie baseCopies i trancheId
+    list = updateDeliverableItemFields(list, itemId, { baseCopies: undefined, trancheId: '' });
+    expect(list[0].baseCopies).toBeUndefined();
+    expect(list[0].trancheId).toBeUndefined();
+    expect(buildNextSubitemDraft(list[0])).toEqual({
+      name: 'Podkategoria 2',
+      copies: 5,
+      unit: 'kpl.',
+    });
   });
 });

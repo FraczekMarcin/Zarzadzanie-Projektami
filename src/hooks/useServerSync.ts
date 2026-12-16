@@ -25,6 +25,7 @@ export interface FinancePatchSaveResult {
   itemId?: string;
   field?: string;
   currentProject?: Project;
+  warnings?: string[];
 }
 
 interface UseServerSyncParams {
@@ -576,6 +577,9 @@ export function useServerSync({
           status: res.status,
           project: data.project,
           revision: data.revision,
+          ...(Array.isArray(data.warnings) && data.warnings.length > 0
+            ? { warnings: data.warnings }
+            : {}),
         };
       }
       return {
