@@ -709,6 +709,11 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                         <div
                           role="button"
                           tabIndex={0}
+                          data-testid="gantt-task-bar"
+                          data-task-id={task.id}
+                          data-start-date={task.startDate}
+                          data-due-date={task.dueDate}
+                          data-duration-days={String(task.durationDays || 1)}
                           style={{ left: `${leftPercent}%` }}
                           className={`absolute z-10 -ml-3 flex items-center cursor-pointer group/bar ${
                             isOfficialWarning ? 'animate-official-deadline rounded' : ''
@@ -757,6 +762,11 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                         <div
                           role="button"
                           tabIndex={0}
+                          data-testid="gantt-task-bar"
+                          data-task-id={task.id}
+                          data-start-date={task.startDate}
+                          data-due-date={task.dueDate}
+                          data-duration-days={String(task.durationDays || 1)}
                           style={{
                             left: `${leftPercent}%`,
                             width: `${Math.max(2.2, widthPercent)}%`,

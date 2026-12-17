@@ -461,6 +461,8 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                 return (
                   <tr
                     key={task.id}
+                    data-testid="task-list-row"
+                    data-task-id={task.id}
                     onClick={() => onSelectTask(task)}
                     className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors ${
                       isBlocked ? 'task-blocked-style' : ''

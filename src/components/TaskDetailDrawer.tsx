@@ -1,6 +1,6 @@
 import React, { useState, useRef, useId, useEffect, useCallback, useMemo } from 'react';
 import { ScrollRegion } from './ScrollRegion';
-import { Task, Project, User, Priority, TaskStatus, Comment } from '../types';
+import { Task, Project, User, Priority, TaskStatus, Comment, ActivityLog } from '../types';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { useFormSubmit, type FormSubmitResult } from '../hooks/useFormSubmit';
@@ -31,7 +31,8 @@ import {
   ArrowRight,
   Flame,
   GitMerge,
-  Tag
+  Tag,
+  Clock
 } from 'lucide-react';
 import { getBusinessDaysRemaining, isApproachingOfficialDeadline } from '../utils/businessDays';
 import {
@@ -58,6 +59,7 @@ interface TaskDetailDrawerProps {
     text: string
   ) => Promise<FormSubmitResult<Comment> | void> | FormSubmitResult<Comment> | void;
   comments?: { id: string; taskId: string; userId: string; content: string; createdAt: string }[];
+  activityLogs?: ActivityLog[];
 }
 
 interface DraftFields {
@@ -84,6 +86,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   onUpdateTaskFields,
   onAddComment,
   comments = [],
+  activityLogs = [],
 }) => {
   const { taskStatuses: rawTaskStatuses } = useVariables();
   const orderedStatuses = useMemo(
@@ -133,28 +136,51 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   );
   const isReadOnly = !canEditThisTask || !onUpdateTaskFields;
 
+  const prevTaskIdRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!task) return;
-    const nextDraft: DraftFields = {
-      title: task.title || '',
-      description: task.description || '',
-      startDate: task.startDate || '',
-      dueDate: task.dueDate || '',
-      priority: normalizePriority(task.priority),
-      assigneeId: task.assigneeId || '',
-    };
-    setTitleDraft(nextDraft.title);
-    setDescriptionDraft(nextDraft.description);
-    setStartDateDraft(nextDraft.startDate);
-    setDueDateDraft(nextDraft.dueDate);
-    setPriorityDraft(nextDraft.priority);
-    setAssigneeIdDraft(nextDraft.assigneeId);
-    draftRef.current = nextDraft;
-    setTitleError(null);
-    setDatesError(null);
-    setErrorMessage(null);
-    commentSubmit.clearError();
-  }, [task?.id]);
+    if (!task) {
+      prevTaskIdRef.current = null;
+      return;
+    }
+    const isTaskChanged = prevTaskIdRef.current !== task.id;
+    prevTaskIdRef.current = task.id;
+
+    if (isTaskChanged) {
+      const nextDraft: DraftFields = {
+        title: task.title || '',
+        description: task.description || '',
+        startDate: task.startDate || '',
+        dueDate: task.dueDate || '',
+        priority: normalizePriority(task.priority),
+        assigneeId: task.assigneeId || '',
+      };
+      setTitleDraft(nextDraft.title);
+      setDescriptionDraft(nextDraft.description);
+      setStartDateDraft(nextDraft.startDate);
+      setDueDateDraft(nextDraft.dueDate);
+      setPriorityDraft(nextDraft.priority);
+      setAssigneeIdDraft(nextDraft.assigneeId);
+      draftRef.current = nextDraft;
+      setTitleError(null);
+      setDatesError(null);
+      setErrorMessage(null);
+      commentSubmit.clearError();
+      return;
+    }
+
+    const nextStart = task.startDate || '';
+    const nextDue = task.dueDate || '';
+    if (nextStart !== draftRef.current.startDate && document.activeElement !== startDateInputRef.current) {
+      setStartDateDraft(nextStart);
+      draftRef.current.startDate = nextStart;
+    }
+    const dueInput = document.getElementById(`${baseId}-due-date`);
+    if (nextDue !== draftRef.current.dueDate && document.activeElement !== dueInput) {
+      setDueDateDraft(nextDue);
+      draftRef.current.dueDate = nextDue;
+    }
+  }, [task?.id, task?.startDate, task?.dueDate, baseId]);
 
   const validateAndCommit = useCallback((): boolean => {
     if (!task) return true;
@@ -226,11 +252,13 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   const safeUsers = Array.isArray(users) ? users : [];
   const safeAllTasks = Array.isArray(allTasks) ? allTasks : [];
   const safeComments = Array.isArray(comments) ? comments : [];
+  const safeActivityLogs = Array.isArray(activityLogs) ? activityLogs : [];
 
   const project = safeProjects.find((p) => p.id === task.projectId);
   const assignee = safeUsers.find((u) => u.id === (assigneeIdDraft || task.assigneeId));
   const reporter = safeUsers.find((u) => u.id === task.reporterId);
   const taskComments = safeComments.filter((c) => c && c.taskId === task.id);
+  const taskHistoryLogs = safeActivityLogs.filter((entry) => entry && entry.taskId === task.id);
   const gCalUrl = generateGoogleCalendarUrl(task, project);
 
   const isWaiting = task.status === 'waiting';
@@ -545,12 +573,26 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                 ))}
               </div>
             </div>
-          ) : blockingTasks.length > 0 ? (
-            <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg p-3 text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>Wszystkie zadania blokujące ({blockingTasks.length}) zostały ukończone. Zadanie odblokowane!</span>
-            </div>
-          ) : null}
+          ) : blockingTasks.length > 0 ? (() => {
+            const blockerCompletionDates = blockingTasks
+              .map((b) => (b.completedAt ? b.completedAt.slice(0, 10) : b.dueDate))
+              .filter((d): d is string => Boolean(d))
+              .sort();
+            const latestBlockerDate = blockerCompletionDates[blockerCompletionDates.length - 1];
+            return (
+              <div
+                data-testid="task-unblocked-banner"
+                className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg p-3 text-emerald-900 dark:text-emerald-200 flex items-center gap-2"
+              >
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                <span>
+                  {latestBlockerDate
+                    ? `Odblokowano: poprzednik zakończony ${latestBlockerDate}`
+                    : `Wszystkie zadania blokujące (${blockingTasks.length}) zostały ukończone. Zadanie odblokowane!`}
+                </span>
+              </div>
+            );
+          })() : null}
 
           {/* GOOGLE CALENDAR & TIMELINE CARD */}
           <div className="bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 rounded-lg p-4 space-y-3">
@@ -572,12 +614,24 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                 </div>
               )}
             </div>
-            {task.startedAt && (
-              <div
-                data-testid="task-started-at"
-                className="text-[11px] font-mono text-sky-800 dark:text-sky-300 font-semibold"
-              >
-                Rozpoczęte: {task.startedAt.slice(0, 10)}
+            {(task.startedAt || isClosed || task.completedAt) && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono font-semibold">
+                {task.startedAt && (
+                  <div
+                    data-testid="task-started-at"
+                    className="text-sky-800 dark:text-sky-300"
+                  >
+                    Rozpoczęte: {task.startedAt.slice(0, 10)}
+                  </div>
+                )}
+                {(isClosed || task.completedAt) && (
+                  <div
+                    data-testid="task-completed-at"
+                    className="text-emerald-800 dark:text-emerald-300"
+                  >
+                    Zakończono: {(task.completedAt && task.completedAt.slice(0, 10)) || dueDateDraft || task.dueDate || '—'} · Termin końcowy: {dueDateDraft || task.dueDate || '—'}
+                  </div>
+                )}
               </div>
             )}
 
@@ -725,14 +779,24 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                 Zadania oczekujące na wykonanie tego zadania:
               </span>
               <div className="space-y-1">
-                {tasksBlockedByThis.map((t) => (
-                  <div key={t.id} className="flex items-center justify-between bg-white dark:bg-slate-900 p-1.5 rounded border border-slate-200 dark:border-slate-700 text-[11px]">
-                    <span className="font-mono font-medium text-slate-800 dark:text-slate-200">[{t.code}] {t.title}</span>
-                    <span className="text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 px-1.5 py-0.5 rounded border border-amber-200 dark:border-amber-800">
-                      Oczekuje na odblokowanie
-                    </span>
-                  </div>
-                ))}
+                {tasksBlockedByThis.map((t) => {
+                  const successorStillBlocked = t.status === 'blocked';
+                  const successorLabel = getTaskStatusMeta(t.status, orderedStatuses).label;
+                  return (
+                    <div key={t.id} className="flex items-center justify-between bg-white dark:bg-slate-900 p-1.5 rounded border border-slate-200 dark:border-slate-700 text-[11px]">
+                      <span className="font-mono font-medium text-slate-800 dark:text-slate-200">[{t.code}] {t.title}</span>
+                      <span
+                        className={
+                          successorStillBlocked
+                            ? 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 px-1.5 py-0.5 rounded border border-amber-200 dark:border-amber-800'
+                            : 'text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800 font-medium'
+                        }
+                      >
+                        {successorStillBlocked ? 'Oczekuje na odblokowanie' : `Odblokowane (${successorLabel})`}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -926,6 +990,46 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                   </span>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* Task Activity History */}
+          {taskHistoryLogs.length > 0 && (
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
+              <h3 className="font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
+                <Clock className="w-4 h-4 text-slate-600 dark:text-slate-400" aria-hidden="true" />
+                <span>Historia zmian zadania ({taskHistoryLogs.length})</span>
+              </h3>
+              <ul data-testid="task-history-list" className="space-y-1.5">
+                {taskHistoryLogs.slice(0, 15).map((entry) => {
+                  const tsFormatted =
+                    entry.timestamp && entry.timestamp.length >= 16
+                      ? `${entry.timestamp.slice(0, 10)} ${entry.timestamp.slice(11, 16)}`
+                      : entry.timestamp || '';
+                  return (
+                    <li
+                      key={entry.id}
+                      className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-2 flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-slate-900 dark:text-slate-100 font-medium leading-snug">
+                          {entry.action}
+                        </p>
+                        {entry.details && (
+                          <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                            {entry.details}
+                          </p>
+                        )}
+                      </div>
+                      {tsFormatted && (
+                        <span className="text-[10px] text-slate-600 dark:text-slate-400 font-mono tabular-nums shrink-0">
+                          {tsFormatted}
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
           )}
 

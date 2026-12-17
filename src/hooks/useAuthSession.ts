@@ -33,6 +33,7 @@ export interface NotificationToast {
   durationMs?: number;
   action?: {
     label: string;
+    icon?: 'undo' | 'details' | 'none';
     onClick: () => void | Promise<void>;
   };
 }

@@ -8,6 +8,7 @@ import { useTaskActions } from './hooks/useTaskActions';
 import { useDeepLink } from './hooks/useDeepLink';
 import { useDismissOnOutsideClick } from './hooks/useDismissOnOutsideClick';
 import type { FormSubmitResult } from './hooks/useFormSubmit';
+import { ScrollRegion } from './components/ScrollRegion';
 
 // Leniwe ładowanie widoków oraz ciężkich modali/szuflad (optymalizacja początkowego rozmiaru paczki)
 const loadLoginGate = () => import('./components/LoginGate').then((m) => ({ default: m.LoginGate }));
@@ -237,6 +238,11 @@ export default function App() {
   const [defaultTaskDate, setDefaultTaskDate] = useState<string | undefined>(undefined);
   const [defaultParentId, setDefaultParentId] = useState<string | undefined>(undefined);
   const [selectedTaskDetail, setSelectedTaskDetail] = useState<Task | null>(null);
+  const [dependencyEventsModal, setDependencyEventsModal] = useState<{
+    title: string;
+    events: string[];
+  } | null>(null);
+  const dependencyEventsModalRef = useRef<HTMLDivElement>(null);
   const [isDockerModalOpen, setIsDockerModalOpen] = useState(false);
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [isCalendarSyncModalOpen, setIsCalendarSyncModalOpen] = useState(false);
@@ -647,6 +653,7 @@ export default function App() {
     saveTaskPatchToServer,
     restoreFromTrashById,
     processDependencyRules,
+    recentlyUnblockedTaskIds,
     handleSelectTask,
     handleSaveTask,
     handleDeleteTask,
@@ -674,6 +681,7 @@ export default function App() {
     applyRevision,
     fetchFreshState,
     logActivity,
+    onOpenDependencyDetails: (details) => setDependencyEventsModal(details),
   });
 
   const { backdropProps: deleteTaskBackdropProps } = useDismissOnOutsideClick({
@@ -687,6 +695,19 @@ export default function App() {
     isOpen: Boolean(taskToDelete),
     containerRef: taskDeleteModalRef,
     onClose: () => setTaskToDelete(null),
+  });
+
+  const { backdropProps: dependencyEventsBackdropProps } = useDismissOnOutsideClick({
+    isOpen: Boolean(dependencyEventsModal),
+    mode: 'dismiss',
+    panelRef: dependencyEventsModalRef,
+    onDismiss: () => setDependencyEventsModal(null),
+  });
+
+  useFocusTrap({
+    isOpen: Boolean(dependencyEventsModal),
+    containerRef: dependencyEventsModalRef,
+    onClose: () => setDependencyEventsModal(null),
   });
 
   useEffect(() => {
@@ -1104,9 +1125,10 @@ export default function App() {
       {/* Dynamic Toast Notification for Auto-Unlock, Hierarchy Completion & Errors */}
       {notificationToast && (
         <div
+          data-testid="notification-toast"
           role={notificationToast.type === 'error' ? 'alert' : 'status'}
           aria-live={notificationToast.type === 'error' ? 'assertive' : 'polite'}
-          className={`fixed top-16 right-6 z-50 bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border max-w-md animate-in slide-in-from-top-4 flex items-start gap-2.5 text-xs ${
+          className={`fixed top-16 right-6 z-[55] bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border max-w-md animate-in slide-in-from-top-4 flex items-start gap-2.5 text-xs ${
             notificationToast.type === 'error'
               ? 'border-rose-600'
               : notificationToast.type === 'info'
@@ -1149,7 +1171,11 @@ export default function App() {
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-700 hover:bg-sky-800 text-white font-semibold text-xs transition-colors"
                 >
-                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                  {notificationToast.action.icon === 'details' ? (
+                    <Info className="w-3 h-3" aria-hidden="true" />
+                  ) : notificationToast.action.icon !== 'none' ? (
+                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                  ) : null}
                   <span>{notificationToast.action.label}</span>
                 </button>
               </div>
@@ -2034,6 +2060,7 @@ export default function App() {
               users={users}
               currentUser={currentUser}
               selectedProjectId={selectedProjectId}
+              recentlyUnblockedTaskIds={recentlyUnblockedTaskIds}
               onSelectTask={handleSelectTask}
               onOpenNewTask={() => handleOpenNewTask()}
               onUpdateStatus={handleUpdateStatus}
@@ -2207,6 +2234,7 @@ export default function App() {
             onUpdateTaskFields={handleUpdateTaskFields}
             onAddComment={handleAddComment}
             comments={comments}
+            activityLogs={activityLogs}
             onNavigateToTask={handleSelectTask}
           />
         </Suspense>
@@ -2407,6 +2435,64 @@ export default function App() {
                 className="px-3.5 py-1.5 rounded bg-rose-700 hover:bg-rose-600 text-white text-xs font-semibold shadow-xs"
               >
                 Tak, przenieś do kosza
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Grupa A: Dependency Events Details Modal */}
+      {dependencyEventsModal && (
+        <div
+          className="fixed inset-0 z-60 bg-slate-900/60 dark:bg-slate-950/75 backdrop-blur-2xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dependency-events-modal-title"
+          data-testid="dependency-events-modal"
+          {...dependencyEventsBackdropProps}
+        >
+          <div
+            ref={dependencyEventsModalRef}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 max-w-lg w-full shadow-2xl space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
+                <CheckCircle2 className="w-5 h-5 shrink-0" aria-hidden="true" />
+                <h3
+                  id="dependency-events-modal-title"
+                  className="text-sm font-bold text-slate-900 dark:text-white"
+                >
+                  {dependencyEventsModal.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDependencyEventsModal(null)}
+                aria-label="Zamknij szczegóły zmian zależności"
+                className="p-1 rounded text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+            <ScrollRegion label="Lista zmian zależności" className="max-h-72 overflow-y-auto pr-1">
+              <ul className="space-y-1.5">
+                {dependencyEventsModal.events.map((evt, idx) => (
+                  <li
+                    key={idx}
+                    className="text-xs text-slate-800 dark:text-slate-200 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-md px-3 py-2 leading-relaxed"
+                  >
+                    {evt}
+                  </li>
+                ))}
+              </ul>
+            </ScrollRegion>
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setDependencyEventsModal(null)}
+                className="px-3.5 py-1.5 rounded bg-slate-900 dark:bg-sky-700 hover:bg-slate-800 dark:hover:bg-sky-600 text-white text-xs font-semibold shadow-xs transition-colors"
+              >
+                Zamknij
               </button>
             </div>
           </div>

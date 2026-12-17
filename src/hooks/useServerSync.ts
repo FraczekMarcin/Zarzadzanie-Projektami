@@ -150,7 +150,16 @@ export function useServerSync({
           });
         }
         if (Array.isArray(s.activityLogs)) {
-          setActivityLogs(s.activityLogs);
+          setActivityLogs((prev) => {
+            const incomingIds = new Set(s.activityLogs.map((a: ActivityLog) => a.id));
+            const cutoff = Date.now() - 15_000;
+            const recentLocalOnly = prev.filter((a) => {
+              if (!a || incomingIds.has(a.id)) return false;
+              const ts = Date.parse(a.timestamp);
+              return Number.isFinite(ts) && ts >= cutoff;
+            });
+            return recentLocalOnly.length > 0 ? [...recentLocalOnly, ...s.activityLogs] : s.activityLogs;
+          });
         }
         if (Array.isArray(s.comments)) {
           setComments(s.comments);

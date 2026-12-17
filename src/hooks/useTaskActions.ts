@@ -37,7 +37,24 @@ interface UseTaskActionsParams {
   applyRevision: (rev: number) => void;
   fetchFreshState: (showNotification?: boolean) => Promise<void>;
   logActivity: (action: string, taskId?: string, details?: string) => void;
+  onOpenDependencyDetails?: (details: { title: string; events: string[] }) => void;
 }
+
+const formatTasksCountPl = (n: number): string => {
+  if (n === 1) return '1 zadanie';
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return `${n} zadania`;
+  return `${n} zadań`;
+};
+
+const formatDeadlinesCountPl = (n: number): string => {
+  if (n === 1) return '1 termin';
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return `${n} terminy`;
+  return `${n} terminów`;
+};
 
 export function useTaskActions({
   tasks,
@@ -55,14 +72,58 @@ export function useTaskActions({
   applyRevision,
   fetchFreshState,
   logActivity,
+  onOpenDependencyDetails,
 }: UseTaskActionsParams) {
   // Kolejka debouncingu 500 ms dla aktualizacji wielu pól jednego zadania
-  const taskPatchDebounceTimers = useRef<Map<string, { timer: any; patch: Partial<Task>; baseRevision: number }>>(new Map());
+  const taskPatchDebounceTimers = useRef<
+    Map<
+      string,
+      {
+        timer: any;
+        patch: Partial<Task>;
+        baseRevision: number;
+        previousTasksSnapshot?: Task[];
+      }
+    >
+  >(new Map());
   const tasksRef = useRef<Task[]>(tasks);
   tasksRef.current = tasks;
   const [taskToDelete, setTaskToDelete] = useState<Task | null>(null);
+  const [recentlyUnblockedTaskIds, setRecentlyUnblockedTaskIds] = useState<Set<string>>(() => new Set());
+  const unblockTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  const markTasksUnblocked = (taskIds: string[]) => {
+    const validIds = taskIds.filter(Boolean);
+    if (validIds.length === 0) return;
+    setRecentlyUnblockedTaskIds((prev) => {
+      const next = new Set(prev);
+      for (const id of validIds) next.add(id);
+      return next;
+    });
+    for (const id of validIds) {
+      const prevTimer = unblockTimersRef.current.get(id);
+      if (prevTimer) clearTimeout(prevTimer);
+      const timer = setTimeout(() => {
+        unblockTimersRef.current.delete(id);
+        setRecentlyUnblockedTaskIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }, 900);
+      unblockTimersRef.current.set(id, timer);
+    }
+  };
 
   const mergeServerTaskUpdate = (local: Task, srv: Task): Task => {
+    const queued = taskPatchDebounceTimers.current.get(local.id);
+    if (queued) {
+      if (typeof srv.revision === 'number' && srv.revision > queued.baseRevision) {
+        queued.baseRevision = srv.revision;
+      }
+      return local;
+    }
     if (
       typeof local.revision === 'number' &&
       typeof srv.revision === 'number' &&
@@ -71,6 +132,121 @@ export function useTaskActions({
       return local;
     }
     return srv;
+  };
+
+  const resolveEventTaskId = (eventText: string, taskList: Task[], fallbackTaskId?: string): string | undefined => {
+    const match = eventText.match(/\[([^\]]+)\]/);
+    if (match) {
+      const code = match[1];
+      const found = taskList.find((t) => t.code === code);
+      if (found) return found.id;
+    }
+    return fallbackTaskId;
+  };
+
+  const applyServerDependencyEffects = (
+    data: {
+      task?: Task;
+      affectedTasks?: Task[];
+      events?: string[];
+    },
+    prevSnapshot?: Task[]
+  ) => {
+    const baseTasks = prevSnapshot || tasksRef.current;
+    const prevById = new Map<string, Task>();
+    for (const t of baseTasks) prevById.set(t.id, t);
+
+    const serverTask = data.task;
+    const affected = Array.isArray(data.affectedTasks) ? data.affectedTasks : [];
+    const allReturned = [...(serverTask ? [serverTask] : []), ...affected];
+    const allCurrentTasks = tasksRef.current;
+
+    const unblockedIds: string[] = [];
+    for (const srv of allReturned) {
+      if (!srv || !srv.id) continue;
+      const prev = prevById.get(srv.id);
+      if (prev && prev.status === 'blocked' && srv.status !== 'blocked') {
+        unblockedIds.push(srv.id);
+      }
+    }
+    if (unblockedIds.length > 0) {
+      markTasksUnblocked(unblockedIds);
+    }
+
+    const taskStatuses = getTaskStatuses();
+    if (serverTask && serverTask.id) {
+      const prevPrimary = prevById.get(serverTask.id);
+      const prevClosed = prevPrimary ? isTaskStatusClosed(prevPrimary.status, taskStatuses) : false;
+      const nextClosed = isTaskStatusClosed(serverTask.status, taskStatuses);
+      if (
+        prevPrimary &&
+        !prevClosed &&
+        nextClosed &&
+        prevPrimary.dueDate &&
+        serverTask.dueDate &&
+        prevPrimary.dueDate !== serverTask.dueDate
+      ) {
+        logActivity(
+          `Termin zmieniony z ${prevPrimary.dueDate} na ${serverTask.dueDate} (ukończenie)`,
+          serverTask.id
+        );
+      }
+    }
+
+    const events = Array.isArray(data.events) ? data.events.filter(Boolean) : [];
+    if (events.length === 0) return;
+
+    const combinedPool = [...allReturned, ...allCurrentTasks];
+    for (const evt of events) {
+      const targetId = resolveEventTaskId(evt, combinedPool, serverTask?.id);
+      logActivity(evt, targetId);
+    }
+
+    let unlockedCount = 0;
+    let shiftedCount = 0;
+    for (const evt of events) {
+      if (/^Odblokowano zadanie\b/i.test(evt)) unlockedCount += 1;
+      else if (/^Przesunięto termin zadania\b/i.test(evt)) shiftedCount += 1;
+    }
+
+    const isPrimaryClosed = serverTask
+      ? isTaskStatusClosed(serverTask.status, taskStatuses)
+      : false;
+    const prefix = serverTask?.code
+      ? isPrimaryClosed
+        ? `Ukończono [${serverTask.code}]. `
+        : `Zaktualizowano [${serverTask.code}]. `
+      : '';
+
+    let summaryBody = '';
+    if (unlockedCount > 0 && shiftedCount > 0) {
+      summaryBody = `Odblokowano ${formatTasksCountPl(unlockedCount)}, przesunięto ${formatDeadlinesCountPl(shiftedCount)}`;
+    } else if (unlockedCount > 0) {
+      summaryBody = `Odblokowano ${formatTasksCountPl(unlockedCount)}`;
+    } else if (shiftedCount > 0) {
+      summaryBody = `Przesunięto ${formatDeadlinesCountPl(shiftedCount)}`;
+    } else {
+      summaryBody = events[0];
+    }
+
+    setNotificationToast({
+      message: `${prefix}${summaryBody}`,
+      type: 'success',
+      durationMs: 8000,
+      action: onOpenDependencyDetails
+        ? {
+            label: 'Szczegóły',
+            icon: 'details',
+            onClick: () =>
+              onOpenDependencyDetails({
+                title: serverTask?.code
+                  ? `Skutki zmian dla zadania [${serverTask.code}]`
+                  : 'Skutki zmian zależności',
+                events,
+              }),
+          }
+        : undefined,
+    });
   };
 
   const restoreFromTrashById = async (trashId: string) => {
@@ -114,8 +290,10 @@ export function useTaskActions({
     taskId: string,
     patch: Partial<Task>,
     baseRevision?: number,
-    retryCount = 0
+    retryCount = 0,
+    prevSnapshot?: Task[]
   ): Promise<FormSubmitResult<Task>> => {
+    const capturedSnapshot = prevSnapshot || tasksRef.current;
     try {
       const targetRev = baseRevision !== undefined ? baseRevision : 1;
       const res = await fetch(`/api/tasks/${taskId}`, {
@@ -131,7 +309,7 @@ export function useTaskActions({
       if (res.status === 401) {
         const deviceAuth = await attemptSilentDeviceLogin();
         if (deviceAuth.ok && retryCount === 0) {
-          return saveTaskPatchToServer(taskId, patch, baseRevision, retryCount + 1);
+          return saveTaskPatchToServer(taskId, patch, baseRevision, retryCount + 1, capturedSnapshot);
         }
         if (!deviceAuth.ok) {
           setIsAuthenticated(false);
@@ -158,7 +336,8 @@ export function useTaskActions({
             taskId,
             mergedPatch,
             currentTask.revision || 1,
-            retryCount + 1
+            retryCount + 1,
+            capturedSnapshot
           );
         }
         return {
@@ -199,6 +378,7 @@ export function useTaskActions({
             return srv ? mergeServerTaskUpdate(prev, srv) : prev;
           });
         }
+        applyServerDependencyEffects(data, capturedSnapshot);
         if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
           await fetchFreshState(false);
         }
@@ -237,7 +417,12 @@ export function useTaskActions({
     }
   };
 
-  const queueTaskPatch = (taskId: string, patch: Partial<Task>, baseRevision?: number) => {
+  const queueTaskPatch = (
+    taskId: string,
+    patch: Partial<Task>,
+    baseRevision?: number,
+    previousTasksSnapshot?: Task[]
+  ) => {
     const existing = taskPatchDebounceTimers.current.get(taskId);
     if (existing) {
       clearTimeout(existing.timer);
@@ -247,6 +432,7 @@ export function useTaskActions({
         timer: null,
         patch,
         baseRevision: baseRevision || 1,
+        previousTasksSnapshot,
       });
     }
 
@@ -255,15 +441,23 @@ export function useTaskActions({
       const queued = taskPatchDebounceTimers.current.get(taskId);
       taskPatchDebounceTimers.current.delete(taskId);
       if (queued) {
-        void saveTaskPatchToServer(taskId, queued.patch, queued.baseRevision);
+        void saveTaskPatchToServer(
+          taskId,
+          queued.patch,
+          queued.baseRevision,
+          0,
+          queued.previousTasksSnapshot
+        );
       }
     }, 500);
   };
 
   const createTaskOnServer = async (
     task: Task,
-    retryCount = 0
+    retryCount = 0,
+    prevSnapshot?: Task[]
   ): Promise<FormSubmitResult<Task>> => {
+    const capturedSnapshot = prevSnapshot || tasksRef.current;
     try {
       const res = await fetch('/api/tasks', {
         method: 'POST',
@@ -274,7 +468,7 @@ export function useTaskActions({
       if (res.status === 401) {
         const deviceAuth = await attemptSilentDeviceLogin();
         if (deviceAuth.ok && retryCount === 0) {
-          return createTaskOnServer(task, retryCount + 1);
+          return createTaskOnServer(task, retryCount + 1, capturedSnapshot);
         }
         if (!deviceAuth.ok) {
           setIsAuthenticated(false);
@@ -320,6 +514,7 @@ export function useTaskActions({
               return srv ? mergeServerTaskUpdate(prev, srv) : prev;
             });
           }
+          applyServerDependencyEffects(data, capturedSnapshot);
           if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
             await fetchFreshState(false);
           }
@@ -544,7 +739,13 @@ export function useTaskActions({
         : patchToSend;
       const baseRevision = queued?.baseRevision ?? (editingTask.revision || 1);
 
-      const result = await saveTaskPatchToServer(editingTask.id, mergedPatch, baseRevision);
+      const result = await saveTaskPatchToServer(
+        editingTask.id,
+        mergedPatch,
+        baseRevision,
+        0,
+        currentTasks
+      );
       if (!result.ok) {
         return result;
       }
@@ -554,27 +755,12 @@ export function useTaskActions({
         ...mergedPatch,
         updatedAt: new Date().toISOString(),
       };
-      const newTaskList = tasksRef.current.map((t) =>
-        t.id === editingTask.id ? savedTask : t
-      );
-      const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList, currentTasks);
-      setTasks(updatedTasks);
 
       logActivity(
         `${currentUser.name} zaktualizował zadanie [${editingTask.code}]: ${savedTask.title}`,
         editingTask.id,
         `Status: ${savedTask.status}, Czas trwania: ${savedTask.durationDays} dni, Priorytet: ${savedTask.priority}`
       );
-
-      if (triggeredEvents.length > 0) {
-        triggeredEvents.forEach((evt) => logActivity(evt));
-        setNotificationToast({ message: triggeredEvents[0], type: 'success' });
-      }
-
-      if (selectedTaskDetail) {
-        const refreshed = updatedTasks.find((t) => t.id === selectedTaskDetail.id);
-        if (refreshed) handleSelectTask(refreshed);
-      }
 
       setEditingTask(null);
       return { ok: true, status: result.status, data: savedTask };
@@ -602,35 +788,18 @@ export function useTaskActions({
       updatedAt: new Date().toISOString(),
     };
 
-    const result = await createTaskOnServer(newTask);
+    const result = await createTaskOnServer(newTask, 0, currentTasks);
     if (!result.ok || !result.data) {
       return result;
     }
 
     savedTask = result.data;
-    const latestTasks = tasksRef.current;
-    const newTaskList = latestTasks.some((t) => t.id === savedTask.id)
-      ? latestTasks.map((t) => (t.id === savedTask.id ? savedTask : t))
-      : [savedTask, ...latestTasks];
-
-    const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList, latestTasks);
-    setTasks(updatedTasks);
 
     logActivity(
       `${currentUser.name} utworzył nowe zadanie [${savedTask.code || code}]: ${savedTask.title}`,
       savedTask.id,
       `Czas: ${savedTask.durationDays} dni, Priorytet: ${savedTask.priority}`
     );
-
-    if (triggeredEvents.length > 0) {
-      triggeredEvents.forEach((evt) => logActivity(evt));
-      setNotificationToast({ message: triggeredEvents[0], type: 'success' });
-    }
-
-    if (selectedTaskDetail) {
-      const refreshed = updatedTasks.find((t) => t.id === selectedTaskDetail.id);
-      if (refreshed) handleSelectTask(refreshed);
-    }
 
     setEditingTask(null);
     return { ok: true, status: result.status, data: savedTask };
@@ -694,9 +863,27 @@ export function useTaskActions({
       updatedAt: new Date().toISOString(),
     };
 
+    const prevSnapshot = tasks;
     const newTaskList = tasks.map((t) => (t.id === taskId ? updated : t));
-    const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList, tasks);
+    const { updatedTasks } = processDependencyRules(newTaskList, prevSnapshot);
+    const optimisticUnblocked = updatedTasks
+      .filter((ut) => {
+        const prev = prevSnapshot.find((p) => p.id === ut.id);
+        return prev?.status === 'blocked' && ut.status !== 'blocked';
+      })
+      .map((ut) => ut.id);
+    if (optimisticUnblocked.length > 0) {
+      markTasksUnblocked(optimisticUnblocked);
+    }
     setTasks(updatedTasks);
+
+    if (selectedTaskDetail?.id === taskId) {
+      const refreshed = updatedTasks.find((t) => t.id === taskId);
+      if (refreshed) handleSelectTask(refreshed);
+    }
+
+    const statusLabel = getTaskStatusMeta(newStatus, taskStatuses).label;
+    logActivity(`${currentUser.name} zmienił status [${task.code}] na "${statusLabel}"`, taskId);
 
     const statusPatch: Partial<Task> = isParentTask
       ? { status: newStatus }
@@ -711,22 +898,12 @@ export function useTaskActions({
       await saveTaskPatchToServer(
         taskId,
         { ...(existing?.patch || {}), ...statusPatch },
-        task.revision || 1
+        existing?.baseRevision ?? (task.revision || 1),
+        0,
+        existing?.previousTasksSnapshot ?? prevSnapshot
       );
     } else {
-      queueTaskPatch(taskId, statusPatch, task.revision || 1);
-    }
-    const statusLabel = getTaskStatusMeta(newStatus, taskStatuses).label;
-    logActivity(`${currentUser.name} zmienił status [${task.code}] na "${statusLabel}"`, taskId);
-
-    if (triggeredEvents.length > 0) {
-      triggeredEvents.forEach((evt) => logActivity(evt));
-      setNotificationToast({ message: triggeredEvents[0], type: 'success' });
-    }
-
-    if (selectedTaskDetail?.id === taskId) {
-      const refreshed = updatedTasks.find((t) => t.id === taskId);
-      if (refreshed) handleSelectTask(refreshed);
+      queueTaskPatch(taskId, statusPatch, task.revision || 1, prevSnapshot);
     }
   };
 
@@ -752,9 +929,24 @@ export function useTaskActions({
       updatedAt: new Date().toISOString(),
     };
 
+    const prevSnapshot = tasks;
     const newTaskList = tasks.map((t) => (t.id === taskId ? updated : t));
-    const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList, tasks);
+    const { updatedTasks } = processDependencyRules(newTaskList, prevSnapshot);
+    const optimisticUnblocked = updatedTasks
+      .filter((ut) => {
+        const prev = prevSnapshot.find((p) => p.id === ut.id);
+        return prev?.status === 'blocked' && ut.status !== 'blocked';
+      })
+      .map((ut) => ut.id);
+    if (optimisticUnblocked.length > 0) {
+      markTasksUnblocked(optimisticUnblocked);
+    }
     setTasks(updatedTasks);
+
+    if (selectedTaskDetail?.id === taskId) {
+      const refreshed = updatedTasks.find((t) => t.id === taskId);
+      if (refreshed) handleSelectTask(refreshed);
+    }
 
     if (isActivatingWaiting) {
       const existing = taskPatchDebounceTimers.current.get(taskId);
@@ -765,20 +957,12 @@ export function useTaskActions({
       void saveTaskPatchToServer(
         taskId,
         { ...(existing?.patch || {}), progress, status },
-        task.revision || 1
+        existing?.baseRevision ?? (task.revision || 1),
+        0,
+        existing?.previousTasksSnapshot ?? prevSnapshot
       );
     } else {
-      queueTaskPatch(taskId, { progress, status }, task.revision || 1);
-    }
-
-    if (triggeredEvents.length > 0) {
-      triggeredEvents.forEach((evt) => logActivity(evt));
-      setNotificationToast({ message: triggeredEvents[0], type: 'success' });
-    }
-
-    if (selectedTaskDetail?.id === taskId) {
-      const refreshed = updatedTasks.find((t) => t.id === taskId);
-      if (refreshed) handleSelectTask(refreshed);
+      queueTaskPatch(taskId, { progress, status }, task.revision || 1, prevSnapshot);
     }
   };
 
@@ -823,24 +1007,27 @@ export function useTaskActions({
     };
 
     const newTaskList = currentList.map((t) => (t.id === taskId ? updated : t));
-    const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList, currentList);
+    const { updatedTasks } = processDependencyRules(newTaskList, currentList);
     tasksRef.current = updatedTasks;
     setTasks(updatedTasks);
-
-    const baseRev = queued?.baseRevision ?? (task.revision !== undefined ? task.revision : 1);
-    void saveTaskPatchToServer(taskId, mergedPatch, baseRev);
-
-    if (triggeredEvents.length > 0) {
-      triggeredEvents.forEach((evt) => logActivity(evt));
-      setNotificationToast({ message: triggeredEvents[0], type: 'success' });
-    } else if (mergedPatch.title) {
-      logActivity(`Zaktualizowano zadanie ${updated.code}: "${updated.title}"`, taskId);
-    }
 
     if (selectedTaskDetail?.id === taskId) {
       const refreshed = updatedTasks.find((t) => t.id === taskId);
       if (refreshed) handleSelectTask(refreshed);
     }
+
+    if (mergedPatch.title) {
+      logActivity(`Zaktualizowano zadanie ${updated.code}: "${updated.title}"`, taskId);
+    }
+
+    const baseRev = queued?.baseRevision ?? (task.revision !== undefined ? task.revision : 1);
+    void saveTaskPatchToServer(
+      taskId,
+      mergedPatch,
+      baseRev,
+      0,
+      queued?.previousTasksSnapshot ?? currentList
+    );
   };
 
   const handleReparentTask = async (
@@ -1116,6 +1303,7 @@ export function useTaskActions({
     saveTaskPatchToServer,
     restoreFromTrashById,
     processDependencyRules,
+    recentlyUnblockedTaskIds,
     handleSelectTask,
     handleSaveTask,
     handleDeleteTask,

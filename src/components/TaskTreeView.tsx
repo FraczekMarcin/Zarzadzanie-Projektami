@@ -550,6 +550,8 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
         {/* Wiersz węzła drzewa */}
         <div
           tabIndex={0}
+          data-testid="tree-task-row"
+          data-task-id={task.id}
           data-tree-row-id={task.id}
           data-tree-drop-target={task.id}
           data-drop-invalid={isDropInvalid ? 'true' : undefined}
@@ -719,13 +721,22 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
               </span>
             )}
 
-            {/* Dependency note if blocked */}
-            {task.blockingTaskIds && task.blockingTaskIds.length > 0 && (
-              <span className="hidden lg:inline-flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 px-1.5 py-0.5 rounded border border-amber-200 dark:border-amber-800">
-                <Lock className="w-2.5 h-2.5" aria-hidden="true" />
-                <span>Zależne od {task.blockingTaskIds.length} zadań</span>
-              </span>
-            )}
+            {/* Dependency note if actually blocked by unfinished blockers */}
+            {(() => {
+              const blockerIds = task.blockingTaskIds || task.dependencies || [];
+              const unfinishedBlockers = blockerIds.filter((bId) => {
+                const blocker = tasks.find((t) => t.id === bId);
+                return blocker && !isTaskStatusClosed(blocker.status, orderedStatuses);
+              });
+              if (task.status !== 'blocked' && unfinishedBlockers.length === 0) return null;
+              const blockedCount = unfinishedBlockers.length || blockerIds.length;
+              return (
+                <span className="hidden lg:inline-flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 px-1.5 py-0.5 rounded border border-amber-200 dark:border-amber-800">
+                  <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                  <span>Zależne od {blockedCount} zadań</span>
+                </span>
+              );
+            })()}
           </div>
 
           {/* Right Column: Badges, Assignee, Dates & Branch Action Buttons */}

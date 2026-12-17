@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { ScrollRegion } from './ScrollRegion';
 import { ViewShell } from './ViewShell';
 import { Task, Project, User, TaskStatus, Priority, Company } from '../types';
@@ -45,6 +45,7 @@ interface KanbanViewProps {
   users: User[];
   currentUser?: User | null;
   selectedProjectId: string | null;
+  recentlyUnblockedTaskIds?: Set<string>;
   onSelectTask: (task: Task) => void;
   onOpenNewTask: () => void;
   onUpdateStatus: (taskId: string, newStatus: TaskStatus) => void;
@@ -57,6 +58,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
   users,
   currentUser,
   selectedProjectId,
+  recentlyUnblockedTaskIds,
   onSelectTask,
   onOpenNewTask,
   onUpdateStatus,
@@ -111,6 +113,55 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
   const menuTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const menuOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const prevStatusMapRef = useRef<Map<string, TaskStatus> | null>(null);
+  const [localUnblockedIds, setLocalUnblockedIds] = useState<Set<string>>(() => new Set());
+  const localUnblockTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  useEffect(() => {
+    const prevMap = prevStatusMapRef.current;
+    const nextMap = new Map<string, TaskStatus>();
+    const newlyUnlocked: string[] = [];
+    for (const t of tasks) {
+      nextMap.set(t.id, t.status);
+      if (prevMap) {
+        const oldStatus = prevMap.get(t.id);
+        if (oldStatus === 'blocked' && t.status !== 'blocked') {
+          newlyUnlocked.push(t.id);
+        }
+      }
+    }
+    prevStatusMapRef.current = nextMap;
+
+    if (newlyUnlocked.length > 0) {
+      setLocalUnblockedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of newlyUnlocked) next.add(id);
+        return next;
+      });
+      for (const id of newlyUnlocked) {
+        const oldTimer = localUnblockTimersRef.current.get(id);
+        if (oldTimer) clearTimeout(oldTimer);
+        const timer = setTimeout(() => {
+          localUnblockTimersRef.current.delete(id);
+          setLocalUnblockedIds((prev) => {
+            if (!prev.has(id)) return prev;
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+        }, 900);
+        localUnblockTimersRef.current.set(id, timer);
+      }
+    }
+  }, [tasks]);
+
+  useEffect(() => {
+    const timersMap = localUnblockTimersRef.current;
+    return () => {
+      for (const timer of timersMap.values()) clearTimeout(timer);
+      timersMap.clear();
+    };
+  }, []);
 
   useMenuDismiss({
     isOpen: Boolean(openMoveMenuTaskId),
@@ -452,12 +503,16 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                       const prevSt = getPrevStatus(task.status);
                       const isMenuOpen = openMoveMenuTaskId === task.id;
                       const moveTargetColumns = allColumns.filter((c) => c.id !== task.status);
+                      const isRecentlyUnblocked =
+                        Boolean(recentlyUnblockedTaskIds?.has(task.id)) ||
+                        localUnblockedIds.has(task.id);
 
                       return (
                         <article
                           key={task.id}
                           data-testid="kanban-card"
                           data-task-id={task.id}
+                          data-unblocked-highlight={isRecentlyUnblocked ? 'true' : undefined}
                           aria-label={`Zadanie ${task.code}: ${task.title}`}
                           onClick={(e) => {
                             const target = e.target as HTMLElement | null;
@@ -468,7 +523,9 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                             isBlocked
                               ? 'task-blocked-style border-slate-300 dark:border-slate-700'
                               : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                          } ${isOfficialWarning ? 'animate-official-deadline' : ''}`}
+                          } ${isOfficialWarning ? 'animate-official-deadline' : ''} ${
+                            isRecentlyUnblocked ? 'kanban-unblocked-highlight' : ''
+                          }`}
                         >
                           {/* Top metadata */}
                           <div className="flex items-center justify-between gap-1 mb-1.5">
