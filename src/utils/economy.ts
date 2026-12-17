@@ -21,6 +21,7 @@ import {
   resolveProjectTypeAndSubtype,
 } from './projectMeta.js';
 import { getTodayIso } from './today.js';
+import type { VatLimitSummaryRow } from './vatLimit.js';
 
 export type EconomyAmountMode = 'net' | 'gross';
 export type EconomyCompanyFilter = 'all' | 'none' | string;
@@ -1310,7 +1311,8 @@ export function exportEconomyCsv(
   amountMode: EconomyAmountMode,
   projectStatuses?: ProjectStatusOption[] | null,
   projectTypes?: ProjectTypeOption[] | null,
-  companies?: readonly Company[] | null
+  companies?: readonly Company[] | null,
+  vatLimitRows?: readonly VatLimitSummaryRow[] | null
 ): string {
   const modeLabel = amountMode === 'gross' ? 'brutto' : 'netto';
   const headers = [
@@ -1465,6 +1467,50 @@ export function exportEconomyCsv(
     companyTotals.total.calculationBasis,
   ];
   lines.push(totalCells.map(formatCsvCell).join(';'));
+
+  if (Array.isArray(vatLimitRows) && vatLimitRows.length > 0) {
+    lines.push('');
+    lines.push([formatCsvCell('Wykorzystanie limitu przychodu')].join(';'));
+    const vatHeaders = [
+      'Firma',
+      'Rok',
+      'Limit (PLN)',
+      'Wykorzystano (PLN)',
+      'Pozostało (PLN)',
+      'Wykorzystanie (%)',
+      'Status',
+    ];
+    lines.push(vatHeaders.map(formatCsvCell).join(';'));
+
+    for (const vRow of vatLimitRows) {
+      const statusLabel =
+        vRow.limitPln === null
+          ? 'Brak limitu'
+          : vRow.exceeded
+            ? 'Przekroczony'
+            : vRow.percent !== null && vRow.percent > 80
+              ? 'Powyżej 80%'
+              : 'W normie';
+      const percentCell =
+        vRow.percent !== null && Number.isFinite(vRow.percent)
+          ? `${String(Math.round(vRow.percent * 10) / 10).replace('.', ',')}%`
+          : '';
+      const companyDisplay = vRow.companyLetter
+        ? `${vRow.companyLetter} - ${vRow.companyName}`
+        : vRow.companyName;
+
+      const vatCells = [
+        companyDisplay,
+        String(vRow.year),
+        vRow.limitPln !== null ? formatCsvNumber(vRow.limitPln) : 'Brak limitu',
+        formatCsvNumber(vRow.usedPln),
+        vRow.remainingPln !== null ? formatCsvNumber(vRow.remainingPln) : 'Brak limitu',
+        percentCell,
+        statusLabel,
+      ];
+      lines.push(vatCells.map(formatCsvCell).join(';'));
+    }
+  }
 
   return `\uFEFF${lines.join('\r\n')}`;
 }

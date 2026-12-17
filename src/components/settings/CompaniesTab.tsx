@@ -31,6 +31,22 @@ import {
   resolveCompanyColor,
 } from '../../utils/colorContrast';
 import { useIsDarkTheme } from '../../hooks/useIsDarkTheme';
+import { useAppTimezone } from '../../hooks/useVariables';
+import { getTodayIsoInTimezone } from '../../utils/deadlines';
+import {
+  VAT_LIMIT_MAX_YEARS,
+  VAT_LIMIT_YEAR_MAX,
+  VAT_LIMIT_YEAR_MIN,
+} from '../../utils/vatLimit';
+import {
+  VatLimitRowDraft,
+  VatLimitRowError,
+  buildVatLimitDrafts,
+  createSuggestedVatLimitDraft,
+  formatCompanyListVatLimitSummary,
+  sortVatLimitDraftsDesc,
+  validateVatLimitDrafts,
+} from '../../utils/vatLimitUi';
 import { FormError } from '../FormError';
 import { useSettingsTabDirty } from './SettingsDirtyContext';
 
@@ -45,6 +61,181 @@ export interface CompaniesTabProps {
   projectNumbering: ProjectNumberingSettings;
   onRefreshState?: () => Promise<void> | void;
 }
+
+interface VatExemptionLimitsEditorProps {
+  idPrefix: string;
+  drafts: VatLimitRowDraft[];
+  rowErrors: Record<string, VatLimitRowError>;
+  currentYear: number;
+  disabled?: boolean;
+  onChange: (nextDrafts: VatLimitRowDraft[]) => void;
+  onClearRowError: (uid: string, field?: 'yearError' | 'limitError') => void;
+  onAddRow: () => void;
+}
+
+const VatExemptionLimitsEditor: React.FC<VatExemptionLimitsEditorProps> = ({
+  idPrefix,
+  drafts,
+  rowErrors,
+  disabled = false,
+  onChange,
+  onClearRowError,
+  onAddRow,
+}) => {
+  const maxReached = drafts.length >= VAT_LIMIT_MAX_YEARS;
+
+  return (
+    <div
+      data-testid={`${idPrefix}-vat-limits-section`}
+      className="p-3 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/50 dark:bg-amber-950/20 space-y-2.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h6 className="font-bold text-slate-900 dark:text-white text-xs">
+            Limity przychodu (zwolnienie z VAT)
+          </h6>
+          <p className="text-[11px] text-slate-600 dark:text-slate-400">
+            Roczne limity przychodu netto (maks. {VAT_LIMIT_MAX_YEARS} lat, lata {VAT_LIMIT_YEAR_MIN}–{VAT_LIMIT_YEAR_MAX}).
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={disabled || maxReached}
+          onClick={onAddRow}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-800 hover:bg-amber-900 dark:bg-amber-700 dark:hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+        >
+          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Dodaj rok</span>
+        </button>
+      </div>
+
+      {maxReached && (
+        <p className="text-[11px] text-amber-900 dark:text-amber-300 font-medium">
+          Osiągnięto limit maksymalnie {VAT_LIMIT_MAX_YEARS} zdefiniowanych lat dla jednej firmy.
+        </p>
+      )}
+
+      {drafts.length === 0 ? (
+        <p className="text-xs text-slate-600 dark:text-slate-400 italic">
+          Brak zdefiniowanych rocznych limitów. Kliknij „Dodaj rok”, aby określić limit przychodu.
+        </p>
+      ) : (
+        <div className="space-y-2">
+          {drafts.map((row) => {
+            const err = rowErrors[row.uid];
+            const yearInputId = `${idPrefix}-limit-year-${row.uid}`;
+            const yearErrId = `${idPrefix}-limit-year-err-${row.uid}`;
+            const amountInputId = `${idPrefix}-limit-amount-${row.uid}`;
+            const amountErrId = `${idPrefix}-limit-amount-err-${row.uid}`;
+
+            return (
+              <div
+                key={row.uid}
+                data-testid={`${idPrefix}-vat-limit-row`}
+                className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1.5"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start">
+                  <div className="sm:col-span-3">
+                    <label
+                      htmlFor={yearInputId}
+                      className="block font-semibold text-slate-700 dark:text-slate-300 text-[11px] mb-1"
+                    >
+                      Rok *
+                    </label>
+                    <input
+                      id={yearInputId}
+                      type="number"
+                      min={VAT_LIMIT_YEAR_MIN}
+                      max={VAT_LIMIT_YEAR_MAX}
+                      step={1}
+                      disabled={disabled}
+                      value={row.yearInput}
+                      aria-invalid={err?.yearError ? true : undefined}
+                      aria-describedby={err?.yearError ? yearErrId : undefined}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        onChange(
+                          drafts.map((d) => (d.uid === row.uid ? { ...d, yearInput: val } : d))
+                        );
+                        onClearRowError(row.uid, 'yearError');
+                      }}
+                      onBlur={() => {
+                        const yr = Number(row.yearInput.trim());
+                        if (Number.isInteger(yr) && yr >= VAT_LIMIT_YEAR_MIN && yr <= VAT_LIMIT_YEAR_MAX) {
+                          onChange(sortVatLimitDraftsDesc(drafts));
+                        }
+                      }}
+                      placeholder="np. 2026"
+                      className={`w-full bg-white dark:bg-slate-900 border rounded-md px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-white ${
+                        err?.yearError
+                          ? 'border-rose-600 dark:border-rose-500'
+                          : 'border-slate-300 dark:border-slate-700'
+                      }`}
+                    />
+                  </div>
+
+                  <div className="sm:col-span-7">
+                    <label
+                      htmlFor={amountInputId}
+                      className="block font-semibold text-slate-700 dark:text-slate-300 text-[11px] mb-1"
+                    >
+                      Limit przychodu w zł *
+                    </label>
+                    <input
+                      id={amountInputId}
+                      type="text"
+                      inputMode="decimal"
+                      disabled={disabled}
+                      value={row.limitInput}
+                      aria-invalid={err?.limitError ? true : undefined}
+                      aria-describedby={err?.limitError ? amountErrId : undefined}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        onChange(
+                          drafts.map((d) => (d.uid === row.uid ? { ...d, limitInput: val } : d))
+                        );
+                        onClearRowError(row.uid, 'limitError');
+                      }}
+                      placeholder="np. 240000"
+                      className={`w-full bg-white dark:bg-slate-900 border rounded-md px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-white ${
+                        err?.limitError
+                          ? 'border-rose-600 dark:border-rose-500'
+                          : 'border-slate-300 dark:border-slate-700'
+                      }`}
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2 sm:pt-5 flex justify-end">
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      aria-label={`Usuń limit dla roku ${row.yearInput.trim() || 'nowego wpisu'}`}
+                      onClick={() => {
+                        onChange(drafts.filter((d) => d.uid !== row.uid));
+                        onClearRowError(row.uid);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50 text-xs font-medium"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Usuń</span>
+                    </button>
+                  </div>
+                </div>
+
+                {(err?.yearError || err?.limitError) && (
+                  <div className="space-y-0.5 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                    {err.yearError && <p id={yearErrId}>{err.yearError}</p>}
+                    {err.limitError && <p id={amountErrId}>{err.limitError}</p>}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const CompaniesTab: React.FC<CompaniesTabProps> = ({
   isOpen,
@@ -79,6 +270,19 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
   );
 
   const isDark = useIsDarkTheme();
+  const appTimezone = useAppTimezone();
+  const currentYear = useMemo(() => {
+    const today = getTodayIsoInTimezone(appTimezone);
+    const yr = Number(today.slice(0, 4));
+    return Number.isInteger(yr) && yr >= VAT_LIMIT_YEAR_MIN && yr <= VAT_LIMIT_YEAR_MAX
+      ? yr
+      : new Date().getFullYear();
+  }, [appTimezone]);
+  const draftUidCounterRef = useRef(0);
+  const nextDraftUid = (prefix: string) => {
+    draftUidCounterRef.current += 1;
+    return `${prefix}-${Date.now()}-${draftUidCounterRef.current}`;
+  };
 
   const [newName, setNewName] = useState('');
   const [newLetter, setNewLetter] = useState<string>('A');
@@ -88,6 +292,8 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
   const [newAddress, setNewAddress] = useState('');
   const [newVatPayer, setNewVatPayer] = useState<boolean>(true);
   const [newVatBasis, setNewVatBasis] = useState('');
+  const [newLimitsDrafts, setNewLimitsDrafts] = useState<VatLimitRowDraft[]>([]);
+  const [newLimitsErrors, setNewLimitsErrors] = useState<Record<string, VatLimitRowError>>({});
 
   // Ustawienia numeracji i domyślnej firmy
   const [numberingScope, setNumberingScope] = useState<ProjectNumberingScope>(
@@ -107,6 +313,8 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
   const [editIsActive, setEditIsActive] = useState(true);
   const [editVatPayer, setEditVatPayer] = useState<boolean>(true);
   const [editVatBasis, setEditVatBasis] = useState('');
+  const [editLimitsDrafts, setEditLimitsDrafts] = useState<VatLimitRowDraft[]>([]);
+  const [editLimitsErrors, setEditLimitsErrors] = useState<Record<string, VatLimitRowError>>({});
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [pendingVatConfirm, setPendingVatConfirm] = useState<{
@@ -178,7 +386,8 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
         newNip.trim() ||
         newAddress.trim() ||
         !newVatPayer ||
-        newVatBasis.trim())
+        newVatBasis.trim() ||
+        newLimitsDrafts.length > 0)
   );
 
   useEffect(() => {
@@ -239,6 +448,44 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
     );
   };
 
+  const clearNewRowError = (uid: string, field?: 'yearError' | 'limitError') => {
+    setNewLimitsErrors((prev) => {
+      if (!prev[uid]) return prev;
+      const copy = { ...prev };
+      if (!field) {
+        delete copy[uid];
+      } else {
+        const nextRow = { ...copy[uid] };
+        delete nextRow[field];
+        if (!nextRow.yearError && !nextRow.limitError) {
+          delete copy[uid];
+        } else {
+          copy[uid] = nextRow;
+        }
+      }
+      return copy;
+    });
+  };
+
+  const clearEditRowError = (uid: string, field?: 'yearError' | 'limitError') => {
+    setEditLimitsErrors((prev) => {
+      if (!prev[uid]) return prev;
+      const copy = { ...prev };
+      if (!field) {
+        delete copy[uid];
+      } else {
+        const nextRow = { ...copy[uid] };
+        delete nextRow[field];
+        if (!nextRow.yearError && !nextRow.limitError) {
+          delete copy[uid];
+        } else {
+          copy[uid] = nextRow;
+        }
+      }
+      return copy;
+    });
+  };
+
   const handleAddCompany = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = newName.trim();
@@ -255,6 +502,24 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
       );
       return;
     }
+
+    let validatedLimits: { year: number; limitPln: number }[] | undefined;
+    if (!newVatPayer || newLimitsDrafts.length > 0) {
+      const limitsValidation = validateVatLimitDrafts(newLimitsDrafts);
+      if (!limitsValidation.valid) {
+        if (!newVatPayer) {
+          setNewLimitsErrors(limitsValidation.rowErrors);
+          companySubmit.setValidationError(
+            limitsValidation.formError || 'Popraw błędy w sekcji limitów przychodu.',
+            'vatExemptionLimits'
+          );
+          return;
+        }
+      } else if (limitsValidation.limits.length > 0) {
+        validatedLimits = limitsValidation.limits;
+      }
+    }
+    setNewLimitsErrors({});
 
     setSuccessMsg(null);
     await companySubmit.submit(
@@ -273,6 +538,7 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
             isActive: true,
             vatPayer: newVatPayer,
             vatExemptionBasis: !newVatPayer && newVatBasis.trim() ? newVatBasis.trim() : undefined,
+            ...(validatedLimits !== undefined ? { vatExemptionLimits: validatedLimits } : {}),
           }),
         });
         if (!res.ok) {
@@ -287,6 +553,8 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
         setNewAddress('');
         setNewVatPayer(true);
         setNewVatBasis('');
+        setNewLimitsDrafts([]);
+        setNewLimitsErrors({});
         setSuccessMsg(`Dodano firmę ${data.company?.letter} - ${data.company?.name}.`);
         await onRefreshState?.();
         return { ok: true };
@@ -305,6 +573,8 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
     setEditIsActive(company.isActive);
     setEditVatPayer(company.vatPayer !== false);
     setEditVatBasis(company.vatExemptionBasis || '');
+    setEditLimitsDrafts(buildVatLimitDrafts(company.vatExemptionLimits, `edit-${company.id}`));
+    setEditLimitsErrors({});
     setConfirmDeleteId(null);
     setPendingVatConfirm(null);
     companySubmit.clearError();
@@ -327,6 +597,8 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
         }
         const data = await res.json().catch(() => ({}));
         setEditingId(null);
+        setEditLimitsDrafts([]);
+        setEditLimitsErrors({});
         setPendingVatConfirm(null);
         setSuccessMsg(`Zaktualizowano dane firmy ${data.company?.letter} - ${data.company?.name}.`);
         await onRefreshState?.();
@@ -355,6 +627,17 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
       return;
     }
 
+    const limitsValidation = validateVatLimitDrafts(editLimitsDrafts);
+    if (!editVatPayer && !limitsValidation.valid) {
+      setEditLimitsErrors(limitsValidation.rowErrors);
+      companySubmit.setValidationError(
+        limitsValidation.formError || 'Popraw błędy w sekcji limitów przychodu.',
+        'vatExemptionLimits'
+      );
+      return;
+    }
+    setEditLimitsErrors({});
+
     const payload: Record<string, any> = {
       name: trimmedName,
       color: normalizeCompanyColor(trimmedColor),
@@ -364,6 +647,11 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
       vatPayer: editVatPayer,
       vatExemptionBasis: !editVatPayer ? editVatBasis.trim() : null,
     };
+    if (!editVatPayer) {
+      payload.vatExemptionLimits = limitsValidation.limits;
+    } else if (limitsValidation.valid && limitsValidation.limits.length > 0) {
+      payload.vatExemptionLimits = limitsValidation.limits;
+    }
     if (editLetter.trim().toUpperCase() !== company.letter.toUpperCase()) {
       payload.letter = editLetter.trim().toUpperCase();
     }
@@ -760,24 +1048,54 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
               </div>
             </div>
 
-            {!newVatPayer && (
-              <div>
-                <label
-                  htmlFor="new-company-vat-basis"
-                  className="block font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  Podstawa zwolnienia (opcjonalnie)
-                </label>
-                <input
-                  id="new-company-vat-basis"
-                  type="text"
-                  maxLength={200}
-                  value={newVatBasis}
-                  onChange={(e) => setNewVatBasis(e.target.value)}
-                  placeholder="np. art. 113 ust. 1 ustawy o VAT"
-                  className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-900 dark:text-white"
+            {!newVatPayer ? (
+              <div className="space-y-3">
+                <div>
+                  <label
+                    htmlFor="new-company-vat-basis"
+                    className="block font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Podstawa zwolnienia (opcjonalnie)
+                  </label>
+                  <input
+                    id="new-company-vat-basis"
+                    type="text"
+                    maxLength={200}
+                    value={newVatBasis}
+                    onChange={(e) => setNewVatBasis(e.target.value)}
+                    placeholder="np. art. 113 ust. 1 ustawy o VAT"
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                <VatExemptionLimitsEditor
+                  idPrefix="new-company"
+                  drafts={newLimitsDrafts}
+                  rowErrors={newLimitsErrors}
+                  currentYear={currentYear}
+                  disabled={companySubmit.isSubmitting}
+                  onChange={setNewLimitsDrafts}
+                  onClearRowError={clearNewRowError}
+                  onAddRow={() => {
+                    const nextRow = createSuggestedVatLimitDraft(
+                      newLimitsDrafts,
+                      currentYear,
+                      nextDraftUid('new')
+                    );
+                    setNewLimitsDrafts((prev) => sortVatLimitDraftsDesc([...prev, nextRow]));
+                  }}
                 />
               </div>
+            ) : (
+              newLimitsDrafts.length > 0 && (
+                <div
+                  role="status"
+                  data-testid="new-company-vat-limits-preserved-info"
+                  className="p-2.5 rounded-lg bg-slate-100 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300"
+                >
+                  Zdefiniowane roczne limity przychodu ({newLimitsDrafts.length}) są zachowane w danych formularza i pozostają nieaktywne, dopóki firma jest płatnikiem VAT.
+                </div>
+              )
             )}
           </>
         )}
@@ -959,6 +1277,38 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
                         )}
                       </div>
 
+                      {!editVatPayer ? (
+                        <VatExemptionLimitsEditor
+                          idPrefix={`edit-company-${company.id}`}
+                          drafts={editLimitsDrafts}
+                          rowErrors={editLimitsErrors}
+                          currentYear={currentYear}
+                          disabled={companySubmit.isSubmitting}
+                          onChange={setEditLimitsDrafts}
+                          onClearRowError={clearEditRowError}
+                          onAddRow={() => {
+                            const nextRow = createSuggestedVatLimitDraft(
+                              editLimitsDrafts,
+                              currentYear,
+                              nextDraftUid(`edit-${company.id}`)
+                            );
+                            setEditLimitsDrafts((prev) =>
+                              sortVatLimitDraftsDesc([...prev, nextRow])
+                            );
+                          }}
+                        />
+                      ) : (
+                        editLimitsDrafts.length > 0 && (
+                          <div
+                            role="status"
+                            data-testid={`edit-company-${company.id}-vat-limits-preserved-info`}
+                            className="p-2.5 rounded-lg bg-slate-100 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300"
+                          >
+                            Zdefiniowane roczne limity przychodu ({editLimitsDrafts.length}) są zachowane w danych firmy i są ignorowane, dopóki firma jest płatnikiem VAT.
+                          </div>
+                        )
+                      )}
+
                       <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <label
@@ -1100,7 +1450,7 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
                               Członkowie: {memberCountByCompany.get(company.id) || 0}
                             </span>
                           </div>
-                          {(company.nip || company.address || (company.vatPayer === false && company.vatExemptionBasis)) && (
+                          {(company.nip || company.address || company.vatPayer === false) && (
                             <div className="text-[11px] text-slate-600 dark:text-slate-400 flex flex-wrap gap-3">
                               {company.nip && <span className="font-mono">NIP: {company.nip}</span>}
                               {company.address && <span>{company.address}</span>}
@@ -1109,6 +1459,21 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
                                   Podstawa ZW: {company.vatExemptionBasis}
                                 </span>
                               )}
+                              {company.vatPayer === false && (() => {
+                                const summaryText = formatCompanyListVatLimitSummary(
+                                  projects,
+                                  company,
+                                  currentYear
+                                );
+                                return summaryText ? (
+                                  <span
+                                    data-testid={`company-vat-limit-summary-${company.id}`}
+                                    className="font-medium text-slate-700 dark:text-slate-300"
+                                  >
+                                    {summaryText}
+                                  </span>
+                                ) : null;
+                              })()}
                             </div>
                           )}
                         </div>

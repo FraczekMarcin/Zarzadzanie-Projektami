@@ -71,6 +71,14 @@ import {
   schedulePaymentItemOnServer,
   sortEconomyRows,
 } from '../utils/economy';
+import { computeVatLimitSummary } from '../utils/vatLimit';
+import {
+  filterVatLimitSummaryRows,
+  formatVatLimitPercent,
+  getVatLimitStatusBadgeKind,
+  getVatLimitStatusLabel,
+  hasMatchingExemptCompanyWithLimits,
+} from '../utils/vatLimitUi';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -364,6 +372,24 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
     [filteredRows, companies, projectTypes]
   );
 
+  const allVatLimitRows = useMemo(
+    () => computeVatLimitSummary(projects, companies),
+    [projects, companies]
+  );
+
+  const showVatLimitSummary = useMemo(
+    () => hasMatchingExemptCompanyWithLimits(companies, companyFilter),
+    [companies, companyFilter]
+  );
+
+  const filteredVatLimitRows = useMemo(
+    () =>
+      showVatLimitSummary
+        ? filterVatLimitSummaryRows(allVatLimitRows, companyFilter, yearFilter)
+        : [],
+    [showVatLimitSummary, allVatLimitRows, companyFilter, yearFilter]
+  );
+
   const totalPages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
 
@@ -451,7 +477,8 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
       amountMode,
       projectStatuses,
       projectTypes,
-      companies
+      companies,
+      showVatLimitSummary ? filteredVatLimitRows : undefined
     );
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -2249,47 +2276,45 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 hidden sm:block">
                   Zestawienie przychodów, kosztów, bilansu oraz nadchodzących płatności w podziale na firmy.
+                  {(hasAnyExemptRows || selectedCompany?.vatPayer === false) && (
+                    <span className="block text-[11px] text-amber-800 dark:text-amber-300 mt-0.5">
+                      Przełącznik Netto/Brutto dotyczy wyłącznie projektów płatników VAT.
+                    </span>
+                  )}
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
                 {/* Przełącznik Netto / Brutto */}
-                <div className="flex flex-col items-start sm:items-end gap-0.5">
-                  <div
-                    role="group"
-                    aria-label="Tryb wyświetlania kwot"
-                    className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 p-0.5"
+                <div
+                  role="group"
+                  aria-label="Tryb wyświetlania kwot"
+                  className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 p-0.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={amountMode === 'net'}
+                    onClick={() => handleChangeAmountMode('net')}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                      amountMode === 'net'
+                        ? 'bg-sky-700 text-white shadow-2xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
                   >
-                    <button
-                      type="button"
-                      aria-pressed={amountMode === 'net'}
-                      onClick={() => handleChangeAmountMode('net')}
-                      className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
-                        amountMode === 'net'
-                          ? 'bg-sky-700 text-white shadow-2xs'
-                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      Netto
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={amountMode === 'gross'}
-                      onClick={() => handleChangeAmountMode('gross')}
-                      className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
-                        amountMode === 'gross'
-                          ? 'bg-sky-700 text-white shadow-2xs'
-                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      Brutto
-                    </button>
-                  </div>
-                  {(hasAnyExemptRows || selectedCompany?.vatPayer === false) && (
-                    <span className="text-[11px] text-amber-800 dark:text-amber-300 hidden sm:inline">
-                      Przełącznik Netto/Brutto dotyczy wyłącznie projektów płatników VAT.
-                    </span>
-                  )}
+                    Netto
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={amountMode === 'gross'}
+                    onClick={() => handleChangeAmountMode('gross')}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                      amountMode === 'gross'
+                        ? 'bg-sky-700 text-white shadow-2xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    Brutto
+                  </button>
                 </div>
 
                 {bulkAllCandidates.length > 0 && (
@@ -3257,6 +3282,156 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
             <strong>Podstawa liczenia:</strong> wiersz <strong>Razem</strong> sumuje wartości ekonomiczne poszczególnych firm bez podwójnego liczenia — dla płatników VAT w trybie{' '}
             {amountMode === 'gross' ? 'brutto' : 'netto'}, a dla firm zwolnionych z VAT z przychodem ZW (bez VAT) i kosztem brutto (VAT nieodliczalny).
           </p>
+        </section>
+      )}
+
+      {/* Wykorzystanie limitu przychodu firm zwolnionych z VAT */}
+      {showVatLimitSummary && (
+        <section
+          aria-labelledby={`${uidPrefix}-vat-limit-heading`}
+          data-testid="economy-vat-limit-summary"
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3
+              id={`${uidPrefix}-vat-limit-heading`}
+              className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+            >
+              <Wallet className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" aria-hidden="true" />
+              <span>Wykorzystanie limitu przychodu</span>
+            </h3>
+            <span className="text-[11px] text-slate-600 dark:text-slate-400">
+              Roczne limity firm zwolnionych z VAT (przychód netto / ZW ze wszystkich nieusuniętych projektów firmy)
+            </span>
+          </div>
+
+          {filteredVatLimitRows.length === 0 ? (
+            <p className="text-xs text-slate-600 dark:text-slate-400 py-2">
+              Brak zdefiniowanych limitów lub przychodów dla wybranego roku.
+            </p>
+          ) : (
+            <ScrollRegion
+              label="Tabela wykorzystania limitu przychodu firm zwolnionych z VAT"
+              className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg"
+            >
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                  <tr>
+                    <th scope="col" className="px-3 py-2 font-semibold">Firma</th>
+                    <th scope="col" className="px-3 py-2 font-semibold text-right">Rok</th>
+                    <th scope="col" className="px-3 py-2 font-semibold text-right">Limit</th>
+                    <th scope="col" className="px-3 py-2 font-semibold text-right">Wykorzystano</th>
+                    <th scope="col" className="px-3 py-2 font-semibold text-right">Pozostało</th>
+                    <th scope="col" className="px-3 py-2 font-semibold min-w-[180px]">Procent wykorzystania</th>
+                    <th scope="col" className="px-3 py-2 font-semibold">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredVatLimitRows.map((vRow) => {
+                    const badgeKind = getVatLimitStatusBadgeKind(vRow);
+                    const statusLabel = getVatLimitStatusLabel(vRow);
+                    const pctText = formatVatLimitPercent(vRow.percent);
+                    const barPercent =
+                      vRow.percent !== null && Number.isFinite(vRow.percent)
+                        ? Math.max(0, Math.min(100, vRow.percent))
+                        : 0;
+                    const barColorClass =
+                      badgeKind === 'exceeded'
+                        ? 'bg-rose-600 dark:bg-rose-500'
+                        : badgeKind === 'warning'
+                          ? 'bg-amber-600 dark:bg-amber-500'
+                          : 'bg-emerald-600 dark:bg-emerald-500';
+                    const badgeClass =
+                      badgeKind === 'exceeded'
+                        ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-800'
+                        : badgeKind === 'warning'
+                          ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-800'
+                          : badgeKind === 'no_limit'
+                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                            : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-800';
+
+                    return (
+                      <tr
+                        key={`${vRow.companyId}-${vRow.year}`}
+                        data-testid={`economy-vat-limit-row-${vRow.companyId}-${vRow.year}`}
+                        className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                      >
+                        <td className="px-3 py-2.5 min-w-[180px]">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              style={getCompanyBadgeColors(vRow.company, isDark ? 'dark' : 'light')}
+                              className="text-[11px] font-bold px-1.5 py-0.5 rounded border shrink-0"
+                            >
+                              {vRow.companyLetter}
+                            </span>
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {vRow.companyName}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {vRow.year}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                          {vRow.limitPln !== null ? (
+                            formatPln(vRow.limitPln)
+                          ) : (
+                            <span className="text-slate-600 dark:text-slate-400">Brak limitu</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                          {formatPln(vRow.usedPln)}
+                        </td>
+                        <td
+                          className={`px-3 py-2.5 text-right tabular-nums font-bold whitespace-nowrap ${
+                            vRow.remainingPln === null
+                              ? 'text-slate-600 dark:text-slate-400 font-medium'
+                              : vRow.exceeded
+                                ? 'text-rose-700 dark:text-rose-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          {vRow.remainingPln !== null ? formatPln(vRow.remainingPln) : 'Brak limitu'}
+                        </td>
+                        <td className="px-3 py-2.5 min-w-[180px]">
+                          {vRow.limitPln !== null ? (
+                            <div className="flex items-center gap-2">
+                              <div
+                                role="progressbar"
+                                aria-label={`Wykorzystanie limitu przychodu ${vRow.companyName} za rok ${vRow.year}`}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-valuenow={Math.round(barPercent)}
+                                aria-valuetext={pctText}
+                                className="flex-1 h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden"
+                              >
+                                <div
+                                  style={{ width: `${barPercent}%` }}
+                                  className={`h-full rounded-full ${barColorClass}`}
+                                />
+                              </div>
+                              <span className="font-mono text-[11px] font-bold text-slate-800 dark:text-slate-200 tabular-nums shrink-0 min-w-[44px] text-right">
+                                {pctText}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="text-slate-600 dark:text-slate-400">Brak limitu</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded border text-[11px] font-semibold ${badgeClass}`}
+                          >
+                            {statusLabel}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </ScrollRegion>
+          )}
         </section>
       )}
 

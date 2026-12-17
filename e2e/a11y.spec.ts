@@ -627,6 +627,42 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
     });
     expect(contractorCreatedStatus).toBe(200);
 
+    // Utworzenie firmy zwolnionej z VAT z rocznym limitem przychodu i projektem (>80%) do audytu WCAG w Ekonomii i Ustawieniach
+    const vatLimitSeedStatus = await page.evaluate(async () => {
+      const compRes = await fetch('/api/companies', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Biuro ZW A11y',
+          letter: 'Z',
+          isActive: true,
+          vatPayer: false,
+          vatExemptionBasis: 'art. 113 ust. 1 ustawy o VAT',
+          vatExemptionLimits: [{ year: 2026, limitPln: 200000 }],
+        }),
+      });
+      if (!compRes.ok) return compRes.status;
+      const { company } = await compRes.json();
+      const projRes = await fetch('/api/projects', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Projekt ZW A11y',
+          companyId: company.id,
+          startDate: '2026-04-01',
+          dueDate: '2027-06-01',
+          durationDays: 426,
+          projectValue: 170000,
+          projectValueGross: 170000,
+          projectVatRate: 0,
+        }),
+      });
+      return projRes.status;
+    });
+    expect(vatLimitSeedStatus).toBe(201);
+
     // Wylogowanie i skan ekranu logowania w trybie jasnym i ciemnym
     await page.getByRole('button', { name: 'Wyloguj się z systemu' }).click();
     await expect(page.getByRole('button', { name: 'Zaloguj do pracowni' })).toBeVisible();
@@ -762,6 +798,32 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
       await expect(page.getByRole('table')).toBeVisible();
       await scanView(page, scanResults, 'projects-list', 'Przegląd projektów (Lista)', theme);
 
+      await page.getByRole('button', { name: 'Zarejestruj nowy projekt' }).click();
+      const projectCreateDialog = page.getByRole('dialog', { name: /Rejestracja Nowego Projektu/i });
+      await expect(projectCreateDialog).toBeVisible();
+      const zwOptionVal = await projectCreateDialog
+        .locator('#project-company-select option')
+        .filter({ hasText: 'Z - Biuro ZW A11y' })
+        .getAttribute('value');
+      if (zwOptionVal) {
+        await projectCreateDialog.locator('#project-company-select').selectOption(zwOptionVal);
+        await projectCreateDialog.locator('#project-value-net').fill('50000');
+        await expect(projectCreateDialog.getByTestId('project-vat-limit-info')).toBeVisible();
+      }
+      await scanView(
+        page,
+        scanResults,
+        'project-create-vat-limit',
+        'Projekty: Formularz z limitem VAT',
+        theme
+      );
+      await projectCreateDialog.getByRole('button', { name: 'Zamknij okno projektu' }).click();
+      const discardBtn = page.getByRole('button', { name: 'Odrzuć zmiany', exact: true });
+      if (await discardBtn.isVisible().catch(() => false)) {
+        await discardBtn.click();
+      }
+      await expect(projectCreateDialog).toHaveCount(0);
+
       const deliverablesTrigger = page.getByRole('button', {
         name: /Elementy do odbioru: Projekt Referencyjny A11y/i,
       });
@@ -840,7 +902,9 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
       await expect(nav.getByRole('button', { name: 'Ekonomia', exact: true })).toHaveAttribute('aria-current', 'page');
       await expect(page.getByRole('heading', { name: 'Ekonomia i finanse firm' })).toBeVisible();
       await scanView(page, scanResults, 'economy', 'Ekonomia', theme);
-      await page.getByRole('button', { name: 'Projekt Referencyjny A11y' }).click();
+      const economyRefBtn = page.getByRole('button', { name: 'Projekt Referencyjny A11y' });
+      await economyRefBtn.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      await economyRefBtn.click();
       await expect(page.getByRole('heading', { name: /Projekt Referencyjny A11y/ })).toBeVisible();
       await scanView(page, scanResults, 'economy-detail', 'Ekonomia: Szczegóły projektu', theme);
       await page.getByRole('button', { name: 'Powrót do listy' }).click();

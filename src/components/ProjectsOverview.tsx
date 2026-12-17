@@ -69,6 +69,10 @@ import { ProjectTile } from './projects/ProjectTile';
 import { ProjectRow } from './projects/ProjectRow';
 import { normalizeDeliverablesList } from '../utils/deliverables';
 import {
+  buildProjectVatLimitInfo,
+  shouldShowVisibleProjectsScopeNote,
+} from '../utils/vatLimitUi';
+import {
   loadProjectsViewPref,
   saveProjectsViewPref,
   sortProjectsList,
@@ -926,6 +930,41 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     parsedProjectValue !== null &&
     Number.isFinite(parsedProjectValue) &&
     parsedProjectValue >= 0;
+
+  const fallbackLimitYear = useMemo(() => {
+    const today = getTodayIsoInTimezone(appTimezone);
+    const yr = Number(today.slice(0, 4));
+    return Number.isInteger(yr) && yr >= 1900 && yr <= 2999 ? yr : new Date().getFullYear();
+  }, [appTimezone]);
+
+  const projectVatLimitInfo = useMemo(
+    () =>
+      isModalOpen
+        ? buildProjectVatLimitInfo({
+            projects,
+            company: selectedCompanyObj,
+            startDate,
+            fallbackYear: fallbackLimitYear,
+            projectValueNet: hasValidProjectValue ? parsedProjectValue : null,
+            excludeProjectId: editingProject?.id,
+          })
+        : null,
+    [
+      isModalOpen,
+      projects,
+      selectedCompanyObj,
+      startDate,
+      fallbackLimitYear,
+      hasValidProjectValue,
+      parsedProjectValue,
+      editingProject?.id,
+    ]
+  );
+
+  const hasLimitedProjectsVisibility = useMemo(
+    () => shouldShowVisibleProjectsScopeNote(currentUser),
+    [currentUser]
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2542,6 +2581,35 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                         Wybierz firmę, aby przygotować numer projektu w formacie RRRR-X_L.
                       </p>
                     )
+                  )}
+
+                  {projectVatLimitInfo && (
+                    <div
+                      data-testid="project-vat-limit-info"
+                      role="status"
+                      aria-live="polite"
+                      className={`mt-1.5 p-2.5 rounded-md border text-[11px] space-y-1 ${
+                        projectVatLimitInfo.willExceed
+                          ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-700 text-rose-900 dark:text-rose-100'
+                          : 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100'
+                      }`}
+                    >
+                      <p className="font-medium">{projectVatLimitInfo.mainMessage}</p>
+                      {projectVatLimitInfo.projectedMessage && (
+                        <p className="font-semibold">{projectVatLimitInfo.projectedMessage}</p>
+                      )}
+                      {projectVatLimitInfo.warningMessage && (
+                        <p className="font-bold flex items-center gap-1.5 text-rose-800 dark:text-rose-200">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>{projectVatLimitInfo.warningMessage}</span>
+                        </p>
+                      )}
+                      {hasLimitedProjectsVisibility && (
+                        <p className="text-[10px] text-slate-700 dark:text-slate-300">
+                          (dotyczy projektów widocznych dla Ciebie)
+                        </p>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
