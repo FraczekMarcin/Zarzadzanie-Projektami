@@ -1242,7 +1242,9 @@ export function useTaskActions({
         : `Przeniesiono zadanie ${task.code} na poziom główny`;
       logActivity(activityText, task.id);
 
-      if (!options?.isUndo) {
+      if (Array.isArray(data.events) && data.events.length > 0) {
+        applyServerDependencyEffects(data, previousTasks);
+      } else if (!options?.isUndo) {
         const nextRevision = data.task?.revision ?? baseRev + 1;
         setNotificationToast({
           message: 'Przeniesiono zadanie.',
