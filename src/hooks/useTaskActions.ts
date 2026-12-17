@@ -10,7 +10,7 @@ import {
   hasDirectSubtasks,
   type ProgressWeighting,
 } from '../utils/progress';
-import { canAccessProject, generateTaskCode } from '../utils/access';
+import { canAccessProject, canDeleteTasks, generateTaskCode } from '../utils/access';
 import { can } from '../utils/permissions';
 import { canReparent, reconcileParentCompletionOnReparent } from '../utils/taskTree';
 import { getAppTimezone, getTaskStatuses } from '../utils/variableSettings';
@@ -88,7 +88,13 @@ export function useTaskActions({
   >(new Map());
   const tasksRef = useRef<Task[]>(tasks);
   tasksRef.current = tasks;
-  const [taskToDelete, setTaskToDelete] = useState<Task | null>(null);
+  const [taskToDelete, setTaskToDeleteState] = useState<Task | null>(null);
+  const [deleteTaskError, setDeleteTaskError] = useState<string | null>(null);
+  const [isDeletingTask, setIsDeletingTask] = useState<boolean>(false);
+  const setTaskToDelete = (next: Task | null) => {
+    setDeleteTaskError(null);
+    setTaskToDeleteState(next);
+  };
   const [recentlyUnblockedTaskIds, setRecentlyUnblockedTaskIds] = useState<Set<string>>(() => new Set());
   const unblockTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
@@ -559,7 +565,10 @@ export function useTaskActions({
     }
   };
 
-  const deleteTaskOnServer = async (taskId: string) => {
+  const deleteTaskOnServer = async (
+    taskId: string,
+    retryCount = 0
+  ): Promise<{ ok: boolean; error?: string }> => {
     try {
       const res = await fetch(`/api/tasks/${taskId}`, {
         method: 'DELETE',
@@ -567,25 +576,95 @@ export function useTaskActions({
       });
       if (res.status === 401) {
         const deviceAuth = await attemptSilentDeviceLogin();
+        if (deviceAuth.ok && retryCount === 0) {
+          return deleteTaskOnServer(taskId, retryCount + 1);
+        }
         if (!deviceAuth.ok) {
           setIsAuthenticated(false);
         }
-        return;
+        return { ok: false, error: 'Sesja wygasła. Zaloguj się ponownie.' };
       }
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const errData = await res.json();
-        setNotificationToast({
-          message: errData.error || 'Nie udało się usunąć zadania',
-          type: 'error',
-        });
-        await fetchFreshState(false);
-        return;
+        const errorMsg =
+          typeof data?.error === 'string' && data.error.trim()
+            ? data.error
+            : 'Nie udało się usunąć zadania.';
+        return { ok: false, error: errorMsg };
       }
-      const data = await res.json();
+
       if (typeof data.revision === 'number') {
         applyRevision(data.revision);
       }
-      await fetchFreshState(false);
+
+      const capturedSnapshot = tasksRef.current;
+      const deletedTask = capturedSnapshot.find((t) => t.id === taskId);
+      const serverUpdates = new Map<string, Task>();
+      if (Array.isArray(data.affectedTasks)) {
+        for (const at of data.affectedTasks) {
+          if (at && at.id) {
+            serverUpdates.set(at.id, at);
+          }
+        }
+      }
+
+      setTasks((prev) =>
+        prev
+          .filter((t) => t.id !== taskId)
+          .map((t) => {
+            const srv = serverUpdates.get(t.id);
+            let nextTask = t;
+            let changed = false;
+
+            if (nextTask.parentId === taskId) {
+              const { parentId: _omitParent, ...rest } = nextTask;
+              nextTask = rest;
+              changed = true;
+            }
+            if (Array.isArray(nextTask.blockingTaskIds) && nextTask.blockingTaskIds.includes(taskId)) {
+              nextTask = {
+                ...nextTask,
+                blockingTaskIds: nextTask.blockingTaskIds.filter((id) => id !== taskId),
+              };
+              changed = true;
+            }
+            if (Array.isArray(nextTask.dependencies) && nextTask.dependencies.includes(taskId)) {
+              nextTask = {
+                ...nextTask,
+                dependencies: nextTask.dependencies.filter((id) => id !== taskId),
+              };
+              changed = true;
+            }
+
+            if (srv) {
+              return mergeServerTaskUpdate(changed ? nextTask : t, srv);
+            }
+            return nextTask;
+          })
+      );
+
+      setSelectedTaskDetail((prev) => {
+        if (!prev) return prev;
+        if (prev.id === taskId) return null;
+        const srv = serverUpdates.get(prev.id);
+        return srv ? mergeServerTaskUpdate(prev, srv) : prev;
+      });
+
+      if (deletedTask) {
+        logActivity(
+          `${currentUser.name} usunął zadanie [${deletedTask.code}]: ${deletedTask.title}`,
+          taskId
+        );
+      }
+
+      applyServerDependencyEffects(
+        {
+          affectedTasks: Array.isArray(data.affectedTasks) ? data.affectedTasks : undefined,
+          events: Array.isArray(data.events) ? data.events : undefined,
+        },
+        capturedSnapshot
+      );
+
       setNotificationToast({
         message: 'Przeniesiono do kosza',
         type: 'info',
@@ -598,8 +677,15 @@ export function useTaskActions({
               }
             : undefined,
       });
+
+      return { ok: true };
     } catch (err) {
       console.warn('Błąd usuwania zadania z serwera:', err);
+      const normalized = normalizeSubmitError(
+        err,
+        'Błąd połączenia z serwerem podczas usuwania zadania.'
+      );
+      return { ok: false, error: normalized.error };
     }
   };
 
@@ -806,23 +892,38 @@ export function useTaskActions({
   };
 
   const handleDeleteTask = (taskId: string) => {
+    if (!canDeleteTasks(currentUser)) {
+      setNotificationToast({
+        message: 'Usuwanie zadań jest dostępne tylko dla administratora.',
+        type: 'error',
+      });
+      return;
+    }
     const target = tasks.find((t) => t.id === taskId);
     if (!target) return;
-    setTaskToDelete(target);
+    setDeleteTaskError(null);
+    setTaskToDeleteState(target);
   };
 
-  const confirmDeleteTask = () => {
-    if (!taskToDelete) return;
-    const taskId = taskToDelete.id;
-    setTaskToDelete(null);
-
-    const filtered = tasks.filter((t) => t.id !== taskId);
-    const { updatedTasks } = processDependencyRules(filtered, tasks);
-    setTasks(updatedTasks);
-    if (selectedTaskDetail?.id === taskId) {
-      setSelectedTaskDetail(null);
+  const confirmDeleteTask = async () => {
+    if (!taskToDelete || isDeletingTask) return;
+    if (!canDeleteTasks(currentUser)) {
+      setDeleteTaskError(
+        'Usuwanie zadań jest dostępne tylko dla administratora. Jeśli jesteś przypisany do zadania, możesz je anulować.'
+      );
+      return;
     }
-    void deleteTaskOnServer(taskId);
+    const taskId = taskToDelete.id;
+    setIsDeletingTask(true);
+    setDeleteTaskError(null);
+    const result = await deleteTaskOnServer(taskId);
+    setIsDeletingTask(false);
+    if (!result.ok) {
+      setDeleteTaskError(result.error || 'Nie udało się usunąć zadania.');
+      return;
+    }
+    setTaskToDeleteState(null);
+    setDeleteTaskError(null);
   };
 
   const handleUpdateStatus = async (taskId: string, newStatus: TaskStatus, immediate = false) => {
@@ -1311,6 +1412,8 @@ export function useTaskActions({
     handleDeleteTask,
     taskToDelete,
     setTaskToDelete,
+    deleteTaskError,
+    isDeletingTask,
     confirmDeleteTask,
     handleUpdateStatus,
     handleUpdateProgress,

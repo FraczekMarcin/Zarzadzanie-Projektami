@@ -171,6 +171,17 @@ export function canWrite(
 }
 
 /**
+ * Sprawdza, czy użytkownik może usuwać zadania.
+ * Wyłącznie administrator (`role === 'admin'`) ma prawo usuwania zadań —
+ * uprawnienie nie podlega nadawaniu przez grupy ani nadpisania ról.
+ */
+export function canDeleteTasks(
+  user: { role?: string } | null | undefined
+): boolean {
+  return Boolean(user && user.role === 'admin');
+}
+
+/**
  * Sprawdza, czy użytkownik ma dostęp do podglądu danego projektu.
  */
 export function canAccessProject(

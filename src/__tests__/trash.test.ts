@@ -499,7 +499,8 @@ describe('P43: Kosz (Trash Bin)', () => {
     });
     const project = (await projRes.json()).project;
 
-    // Zadanie usunięte przez Dev A i zadanie przypisane do Dev A, ale usunięte przez admina
+    // Zadanie przypisane do Dev A usunięte przez admina oraz projekt własny Dev A usunięty przez Dev A (z grantem projects.delete).
+    // Próba usunięcia zadania przez Dev A musi zostać odrzucona (P118: usuwanie zadań tylko dla administratora).
     const tDevA = (
       await (
         await fetch(`${ctx.baseUrl}/api/tasks`, {
@@ -509,6 +510,29 @@ describe('P43: Kosz (Trash Bin)', () => {
         })
       ).json()
     ).task;
+
+    const delTaskByDevRes = await fetch(`${ctx.baseUrl}/api/tasks/${tDevA.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: devA.cookie },
+    });
+    expect(delTaskByDevRes.status).toBe(403);
+
+    const pDevA = (
+      await (
+        await fetch(`${ctx.baseUrl}/api/projects`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: devA.cookie },
+          body: JSON.stringify({ name: 'Projekt DevA', key: 'DEVA' }),
+        })
+      ).json()
+    ).project;
+
+    const grantRes = await fetch(`${ctx.baseUrl}/api/admin/users/${devA.user.id}/access`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ permissionGrants: ['projects.delete'] }),
+    });
+    expect(grantRes.status).toBe(200);
 
     const tDevAAdminDel = (
       await (
@@ -525,7 +549,7 @@ describe('P43: Kosz (Trash Bin)', () => {
     ).task;
 
     const delDevA = await (
-      await fetch(`${ctx.baseUrl}/api/tasks/${tDevA.id}`, {
+      await fetch(`${ctx.baseUrl}/api/projects/${pDevA.id}`, {
         method: 'DELETE',
         headers: { Cookie: devA.cookie },
       })
@@ -559,7 +583,7 @@ describe('P43: Kosz (Trash Bin)', () => {
     ).json();
     expect(devBList.items).toHaveLength(0);
 
-    // Dev A widzi oba swoje/przypisane zadania, może przywrócić delDevA, NIE może przywrócić delAdmin ani usuwać trwale
+    // Dev A widzi oba wpisy (swój usunięty projekt oraz przypisane zadanie usunięte przez admina), może przywrócić delDevA, NIE może przywrócić delAdmin ani usuwać trwale
     const devAList = await (
       await fetch(`${ctx.baseUrl}/api/trash`, { headers: { Cookie: devA.cookie } })
     ).json();

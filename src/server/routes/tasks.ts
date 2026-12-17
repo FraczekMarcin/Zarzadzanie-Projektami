@@ -1,6 +1,7 @@
 import express from 'express';
 import crypto from 'crypto';
 import {
+  canDeleteTasks,
   canWrite,
   filterProjectForUser,
   hasForbiddenKeys,
@@ -26,6 +27,7 @@ import {
   calculateDaysBetween,
   MAX_DEPENDENCY_EVENTS,
 } from '../../utils/taskDependencies.js';
+import { getClientIp } from '../security.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
 import { SessionStore } from '../sessions.js';
 import { SettingsService } from '../settings.js';
@@ -679,11 +681,13 @@ export function registerTaskRoutes(
   app.delete('/api/tasks/:id', requireAuth, async (req, res) => {
     try {
       const appState = stateStore.ensureStateStructure();
-      const permConfig = appState.permissionConfig;
       const { id } = req.params;
       const caller = (req as any).user;
-      if (!canWrite(caller, permConfig)) {
-        return res.status(403).json({ error: 'Brak uprawnień do usuwania zadań.' });
+      if (!canDeleteTasks(caller)) {
+        return res.status(403).json({
+          error:
+            'Usuwanie zadań jest dostępne tylko dla administratora. Jeśli jesteś przypisany do zadania, możesz je anulować.',
+        });
       }
 
       const task = (appState.tasks || []).find((t: any) => t.id === id);
@@ -692,28 +696,6 @@ export function registerTaskRoutes(
       }
 
       const targetProject = (appState.projects || []).find((p: any) => p.id === task.projectId);
-      const denials = new Set(sanitizePermissionArray(caller?.permissionDenials));
-      if (caller.role !== 'admin' && denials.has('tasks.edit')) {
-        return res.status(403).json({ error: 'Brak uprawnień do usuwania zadań.' });
-      }
-
-      const hasGlobalOrCompanyDelete =
-        can(caller, 'tasks.edit', undefined, permConfig) ||
-        (canUserUseCompanyPermission(caller, 'tasks.edit', permConfig) &&
-          hasMatchingCompanyMembership(caller, targetProject || null));
-
-      if (!hasGlobalOrCompanyDelete) {
-        const isOwn =
-          caller.role !== 'viewer' &&
-          ((task.assigneeId && task.assigneeId === caller.id) ||
-            (task.reporterId && task.reporterId === caller.id));
-        if (!isOwn) {
-          return res.status(403).json({
-            error: `Brak uprawnień do usunięcia cudzego zadania: "${task.title || task.code || task.id}".`,
-          });
-        }
-      }
-
       const deletedProjectId = task.projectId;
       const preDeleteProjectTasks = deletedProjectId
         ? (appState.tasks || [])
@@ -721,6 +703,9 @@ export function registerTaskRoutes(
             .map((t: any) => ({ ...t }))
         : [];
       const retentionDays = settingsService.getEffectiveTrashRetentionDays();
+      // Uwaga dot. podzadań: moveTaskToTrash zachowuje dotychczasowe zachowanie — odłącza bezpośrednie
+      // podzadania usuwanego zadania nadrzędnego (usuwa parentId, przenosząc je na poziom główny)
+      // i zapisuje ich ID w links.childTaskIds, zamiast kaskadowo je usuwać.
       const { trashEntry } = moveTaskToTrash(appState, task, caller, retentionDays, Date.now());
       const nowIso = new Date().toISOString();
       const taskStatuses = appState.variables?.taskStatuses;
@@ -775,6 +760,22 @@ export function registerTaskRoutes(
           : [];
       const newRev = stateStore.bumpStateRevision();
       await stateStore.saveStateAtomicAsync();
+
+      await stateStore.securityLogger
+        .record('task_deleted', {
+          userId: caller.id,
+          ip: getClientIp(req),
+          userAgent: (req.headers['user-agent'] || '').slice(0, 100),
+          details: {
+            taskId: task.id,
+            taskKey: task.code || null,
+            title: task.title || null,
+            projectId: deletedProjectId || null,
+            projectKey: targetProject?.key || null,
+            trashId: trashEntry.id,
+          },
+        })
+        .catch(() => {});
 
       res.json({
         success: true,

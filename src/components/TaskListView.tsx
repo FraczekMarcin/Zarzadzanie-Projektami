@@ -27,6 +27,7 @@ import { getTodayIso } from '../utils/today';
 import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
 import { ProjectNameLabel } from './ProjectNameLabel';
+import { canDeleteTasks } from '../utils/access';
 import { can, canUserUseCompanyPermission } from '../utils/permissions';
 import { useVariables } from '../hooks/useVariables';
 import {
@@ -659,19 +660,17 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                               <Calendar className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
                             </a>
 
-                            <button
-                              type="button"
-                              disabled={!canEditRowTask}
-                              onClick={() => {
-                                if (!canEditRowTask) return;
-                                onDeleteTask(task.id);
-                              }}
-                              className="p-1 text-slate-600 dark:text-slate-400 hover:text-rose-700 dark:hover:text-rose-400 disabled:opacity-40 disabled:cursor-not-allowed rounded transition-colors"
-                              title={canEditRowTask ? 'Usuń zadanie' : missingTaskPermMsg}
-                              aria-label={`Usuń zadanie ${task.code}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            </button>
+                            {canDeleteTasks(currentUser) && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteTask(task.id)}
+                                className="p-1 text-slate-600 dark:text-slate-400 hover:text-rose-700 dark:hover:text-rose-400 rounded transition-colors"
+                                title="Usuń zadanie"
+                                aria-label={`Usuń zadanie ${task.code}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )}
                           </div>
                         );
                       })()}

@@ -53,6 +53,7 @@ export type SecurityEventType =
   | 'company_updated'
   | 'company_deleted'
   | 'finance_changed'
+  | 'task_deleted'
   | 'tender_created'
   | 'tender_updated'
   | 'tender_deleted'
@@ -230,6 +231,7 @@ export const SECURITY_EVENT_LABELS: Record<SecurityEventType, string> = {
   company_updated: 'Aktualizacja firmy',
   company_deleted: 'Usunięcie firmy',
   finance_changed: 'Zmiana danych finansowych projektu',
+  task_deleted: 'Usunięcie zadania',
   tender_created: 'Utworzenie przetargu',
   tender_updated: 'Aktualizacja przetargu',
   tender_deleted: 'Usunięcie przetargu',

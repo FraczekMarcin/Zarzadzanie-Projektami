@@ -659,6 +659,8 @@ export default function App() {
     handleDeleteTask,
     taskToDelete,
     setTaskToDelete,
+    deleteTaskError,
+    isDeletingTask,
     confirmDeleteTask,
     handleUpdateStatus,
     handleUpdateProgress,
@@ -688,13 +690,17 @@ export default function App() {
     isOpen: Boolean(taskToDelete),
     mode: 'form',
     panelRef: taskDeleteModalRef,
-    onDismiss: () => setTaskToDelete(null),
+    onDismiss: () => {
+      if (!isDeletingTask) setTaskToDelete(null);
+    },
   });
 
   useFocusTrap({
     isOpen: Boolean(taskToDelete),
     containerRef: taskDeleteModalRef,
-    onClose: () => setTaskToDelete(null),
+    onClose: () => {
+      if (!isDeletingTask) setTaskToDelete(null);
+    },
   });
 
   const { backdropProps: dependencyEventsBackdropProps } = useDismissOnOutsideClick({
@@ -2229,6 +2235,7 @@ export default function App() {
               setSelectedTaskDetail(null);
               handleOpenEditTask(task);
             }}
+            onDeleteTask={handleDeleteTask}
             onUpdateStatus={handleUpdateStatus}
             onUpdateProgress={handleUpdateProgress}
             onUpdateTaskFields={handleUpdateTaskFields}
@@ -2400,46 +2407,90 @@ export default function App() {
       )}
 
       {/* Accessible Task Delete Confirmation Modal */}
-      {taskToDelete && (
-        <div
-          className="fixed inset-0 z-60 bg-black/60 backdrop-blur-2xs flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="delete-task-modal-title"
-          {...deleteTaskBackdropProps}
-        >
+      {taskToDelete && (() => {
+        const deleteSubtasksCount = tasks.filter((t) => t.parentId === taskToDelete.id).length;
+        const deleteBlockedDependentsCount = tasks.filter((t) => {
+          const bIds = t.blockingTaskIds || t.dependencies || [];
+          return bIds.includes(taskToDelete.id);
+        }).length;
+        const isCancelledTask = (taskToDelete.status as string) === 'cancelled';
+
+        return (
           <div
-            ref={taskDeleteModalRef}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 max-w-md w-full shadow-2xl space-y-3"
+            className="fixed inset-0 z-60 bg-black/60 backdrop-blur-2xs flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-task-modal-title"
+            data-testid="delete-task-modal"
+            {...deleteTaskBackdropProps}
           >
-            <div className="flex items-center gap-2.5 text-rose-700 dark:text-rose-400">
-              <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
-              <h3 id="delete-task-modal-title" className="text-sm font-bold text-slate-900 dark:text-white">
-                Usuń zadanie
-              </h3>
-            </div>
-            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              Czy na pewno chcesz usunąć zadanie <strong>[{taskToDelete.code}] {taskToDelete.title}</strong>? Element trafi do kosza i będzie można go przywrócić przez {trashRetentionDays} dni.
-            </p>
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setTaskToDelete(null)}
-                className="px-3 py-1.5 rounded text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                Anuluj
-              </button>
-              <button
-                type="button"
-                onClick={confirmDeleteTask}
-                className="px-3.5 py-1.5 rounded bg-rose-700 hover:bg-rose-600 text-white text-xs font-semibold shadow-xs"
-              >
-                Tak, przenieś do kosza
-              </button>
+            <div
+              ref={taskDeleteModalRef}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 max-w-md w-full shadow-2xl space-y-3"
+            >
+              <div className="flex items-center gap-2.5 text-rose-700 dark:text-rose-400">
+                <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
+                <h3 id="delete-task-modal-title" className="text-sm font-bold text-slate-900 dark:text-white">
+                  Usuń zadanie
+                </h3>
+              </div>
+              <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+                Czy na pewno chcesz usunąć zadanie <strong>[{taskToDelete.code}] {taskToDelete.title}</strong>? Zadanie trafi do kosza na {trashRetentionDays} dni i będzie można je przywrócić.
+              </p>
+
+              {isCancelledTask && (
+                <div className="p-2.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200">
+                  To zadanie jest anulowane; po usunięciu trafi do kosza.
+                </div>
+              )}
+
+              {(deleteSubtasksCount > 0 || deleteBlockedDependentsCount > 0) && (
+                <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/80 rounded-lg p-3">
+                  {deleteSubtasksCount > 0 && (
+                    <li>
+                      Podzadania powiązane z tym zadaniem: <strong>{deleteSubtasksCount}</strong> — zostaną odłączone i przeniesione na poziom główny.
+                    </li>
+                  )}
+                  {deleteBlockedDependentsCount > 0 && (
+                    <li>
+                      Zadania blokowane przez to zadanie: <strong>{deleteBlockedDependentsCount}</strong> — ich blokada i terminy zostaną ponownie ocenione.
+                    </li>
+                  )}
+                </ul>
+              )}
+
+              {deleteTaskError && (
+                <div
+                  role="alert"
+                  className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 text-rose-700 dark:text-rose-300 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{deleteTaskError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={isDeletingTask}
+                  onClick={() => setTaskToDelete(null)}
+                  className="px-3 py-1.5 rounded text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                >
+                  Anuluj
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeletingTask}
+                  onClick={confirmDeleteTask}
+                  className="px-3.5 py-1.5 rounded bg-rose-700 hover:bg-rose-600 disabled:opacity-50 text-white text-xs font-semibold shadow-xs"
+                >
+                  {isDeletingTask ? 'Usuwanie...' : 'Usuń'}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Grupa A: Dependency Events Details Modal */}
       {dependencyEventsModal && (
