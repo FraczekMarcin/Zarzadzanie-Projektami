@@ -18,8 +18,14 @@ import {
 import {
   activateWaitingTask,
   getDefaultTaskStatusId,
+  isTaskStatusClosed,
   isValidTaskStatus,
 } from '../../utils/taskMeta.js';
+import {
+  applyDependencyRules,
+  calculateDaysBetween,
+  MAX_DEPENDENCY_EVENTS,
+} from '../../utils/taskDependencies.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
 import { SessionStore } from '../sessions.js';
 import { SettingsService } from '../settings.js';
@@ -103,6 +109,40 @@ export function registerTaskRoutes(
         }
       }
     }
+  };
+
+  const applyTaskDependencyPatches = (
+    appState: any,
+    patches: Map<string, Partial<any>>,
+    nowIso: string,
+    primaryTaskId: string | null,
+    affectedTaskIds: Set<string>,
+    alreadyBumpedIds: Set<string>
+  ): boolean => {
+    if (!patches || patches.size === 0) return false;
+    let anyChanged = false;
+    for (const target of appState.tasks || []) {
+      if (!target || !target.id) continue;
+      const depPatch = patches.get(target.id);
+      if (!depPatch) continue;
+      anyChanged = true;
+      for (const [key, value] of Object.entries(depPatch)) {
+        if (key === 'completedAt' && value === undefined) {
+          delete target.completedAt;
+        } else if (value !== undefined) {
+          target[key] = value;
+        }
+      }
+      target.updatedAt = nowIso;
+      if (target.id !== primaryTaskId) {
+        if (!alreadyBumpedIds.has(target.id)) {
+          target.revision = (target.revision || 1) + 1;
+          alreadyBumpedIds.add(target.id);
+        }
+        affectedTaskIds.add(target.id);
+      }
+    }
+    return anyChanged;
   };
 
   // POST /api/tasks
@@ -189,6 +229,8 @@ export function registerTaskRoutes(
       const nowIso = newTask.createdAt || new Date().toISOString();
       const timezone = settingsService.getEffectiveReminderSettings().timezone;
       const todayIso = getTodayIsoInTimezone(timezone);
+      const hasExplicitDueDate = typeof body.dueDate === 'string' && body.dueDate.trim().length > 0;
+      const hasExplicitStartDate = typeof body.startDate === 'string' && body.startDate.trim().length > 0;
       if (newTask.status === 'waiting' && Number(newTask.progress) > 1) {
         activateWaitingTask(newTask, todayIso, { nowIso });
       }
@@ -199,9 +241,28 @@ export function registerTaskRoutes(
         taskStatuses,
         nowIso,
       });
+
+      if (
+        !hasExplicitDueDate &&
+        (isTaskStatusClosed(newTask.status, taskStatuses) || Number(newTask.progress) === 100)
+      ) {
+        newTask.dueDate = todayIso;
+        if (!hasExplicitStartDate || todayIso < String(newTask.startDate || '')) {
+          newTask.startDate = todayIso;
+          newTask.durationDays = 1;
+        } else {
+          newTask.durationDays = calculateDaysBetween(newTask.startDate, newTask.dueDate);
+        }
+      }
+
+      const preMutationProjectTasks = (appState.tasks || [])
+        .filter((t: any) => t && t.projectId === targetProject.id)
+        .map((t: any) => ({ ...t }));
+
       appState.tasks.unshift(newTask);
+      const progressWeighting = settingsService.getEffectiveProgressWeighting();
       recomputeProjectProgress(appState, targetProject.id, {
-        weighting: settingsService.getEffectiveProgressWeighting(),
+        weighting: progressWeighting,
         taskStatuses,
       });
       const affectedTaskIds = new Set<string>();
@@ -213,6 +274,40 @@ export function registerTaskRoutes(
         caller,
         affectedTaskIds
       );
+      const alreadyBumpedIds = new Set<string>(affectedTaskIds);
+      const depResult = applyDependencyRules(appState.tasks || [], {
+        projectId: targetProject.id,
+        today: todayIso,
+        timezone,
+        nowIso,
+        statuses: taskStatuses,
+        previousTasks: [...preMutationProjectTasks, { ...newTask }],
+        skipParentAutoCompletion: true,
+      });
+      if (
+        applyTaskDependencyPatches(
+          appState,
+          depResult.patches,
+          nowIso,
+          newTask.id,
+          affectedTaskIds,
+          alreadyBumpedIds
+        )
+      ) {
+        recomputeProjectProgress(appState, targetProject.id, {
+          weighting: progressWeighting,
+          taskStatuses,
+        });
+        maybeActivateWaitingParentTasks(
+          appState,
+          targetProject.id,
+          todayIso,
+          nowIso,
+          caller,
+          affectedTaskIds
+        );
+      }
+
       const activatedProject = maybeAutoActivateWaitingProject(
         appState,
         targetProject.id,
@@ -231,6 +326,7 @@ export function registerTaskRoutes(
         task: newTask,
         revision: newRev,
         ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
+        ...(depResult.events.length > 0 ? { events: depResult.events } : {}),
         ...(activatedProject
           ? { activatedProjects: [filterProjectForUser(activatedProject, caller, permConfig)] }
           : {}),
@@ -360,6 +456,13 @@ export function registerTaskRoutes(
       const hasExplicitDueDate =
         typeof allowedUpdates.dueDate === 'string' && allowedUpdates.dueDate.trim().length > 0;
 
+      const scopedProjectIds = Array.from(
+        new Set([oldProjectId, nextProjectId].filter((pid): pid is string => Boolean(pid)))
+      );
+      const preMutationTasks = (appState.tasks || [])
+        .filter((t: any) => t && scopedProjectIds.includes(t.projectId))
+        .map((t: any) => ({ ...t }));
+
       for (const [key, value] of Object.entries(allowedUpdates)) {
         if (key === 'parentId' && value === undefined) {
           delete task.parentId;
@@ -421,6 +524,7 @@ export function registerTaskRoutes(
       const progressWeighting = settingsService.getEffectiveProgressWeighting();
       const newParentId = typeof task.parentId === 'string' && task.parentId.trim() ? task.parentId.trim() : null;
       const affectedTaskIds = new Set<string>();
+      const alreadyBumpedIds = new Set<string>([task.id]);
 
       if (hasParentPatch && (oldParentId !== newParentId || oldProjectId !== task.projectId)) {
         if (oldProjectId && oldProjectId !== task.projectId && oldParentId) {
@@ -445,6 +549,7 @@ export function registerTaskRoutes(
               }
               target.updatedAt = nowIso;
               target.revision = (target.revision || 1) + 1;
+              alreadyBumpedIds.add(target.id);
               affectedTaskIds.add(target.id);
             }
           }
@@ -472,6 +577,7 @@ export function registerTaskRoutes(
             }
             target.updatedAt = nowIso;
             target.revision = (target.revision || 1) + 1;
+            alreadyBumpedIds.add(target.id);
             affectedTaskIds.add(target.id);
           }
           if (progressSet.has(target.id)) {
@@ -482,37 +588,63 @@ export function registerTaskRoutes(
       }
 
       const activatedProjectsRaw: any[] = [];
-      if (oldProjectId) {
-        recomputeProjectProgress(appState, oldProjectId, {
+      const dependencyEvents: string[] = [];
+      for (const pid of scopedProjectIds) {
+        recomputeProjectProgress(appState, pid, {
           weighting: progressWeighting,
           taskStatuses,
         });
         maybeActivateWaitingParentTasks(
           appState,
-          oldProjectId,
+          pid,
           todayIso,
           nowIso,
           caller,
           affectedTaskIds
         );
-        const actOld = maybeAutoActivateWaitingProject(appState, oldProjectId, caller, nowIso);
-        if (actOld) activatedProjectsRaw.push(actOld);
-      }
-      if (task.projectId && task.projectId !== oldProjectId) {
-        recomputeProjectProgress(appState, task.projectId, {
-          weighting: progressWeighting,
-          taskStatuses,
+        for (const idItem of affectedTaskIds) {
+          alreadyBumpedIds.add(idItem);
+        }
+
+        const depResult = applyDependencyRules(appState.tasks || [], {
+          projectId: pid,
+          today: todayIso,
+          timezone,
+          nowIso,
+          statuses: taskStatuses,
+          previousTasks: preMutationTasks,
         });
-        maybeActivateWaitingParentTasks(
-          appState,
-          task.projectId,
-          todayIso,
-          nowIso,
-          caller,
-          affectedTaskIds
-        );
-        const actNew = maybeAutoActivateWaitingProject(appState, task.projectId, caller, nowIso);
-        if (actNew) activatedProjectsRaw.push(actNew);
+        for (const evt of depResult.events) {
+          if (dependencyEvents.length < MAX_DEPENDENCY_EVENTS) {
+            dependencyEvents.push(evt);
+          }
+        }
+        if (
+          applyTaskDependencyPatches(
+            appState,
+            depResult.patches,
+            nowIso,
+            task.id,
+            affectedTaskIds,
+            alreadyBumpedIds
+          )
+        ) {
+          recomputeProjectProgress(appState, pid, {
+            weighting: progressWeighting,
+            taskStatuses,
+          });
+          maybeActivateWaitingParentTasks(
+            appState,
+            pid,
+            todayIso,
+            nowIso,
+            caller,
+            affectedTaskIds
+          );
+        }
+
+        const actProj = maybeAutoActivateWaitingProject(appState, pid, caller, nowIso);
+        if (actProj) activatedProjectsRaw.push(actProj);
       }
 
       const affectedTasks =
@@ -531,6 +663,7 @@ export function registerTaskRoutes(
         task,
         revision: newRev,
         ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
+        ...(dependencyEvents.length > 0 ? { events: dependencyEvents } : {}),
         ...(activatedProjects.length > 0 ? { activatedProjects } : {}),
       });
     } catch (err: any) {
@@ -582,24 +715,74 @@ export function registerTaskRoutes(
       }
 
       const deletedProjectId = task.projectId;
+      const preDeleteProjectTasks = deletedProjectId
+        ? (appState.tasks || [])
+            .filter((t: any) => t && t.projectId === deletedProjectId)
+            .map((t: any) => ({ ...t }))
+        : [];
       const retentionDays = settingsService.getEffectiveTrashRetentionDays();
       const { trashEntry } = moveTaskToTrash(appState, task, caller, retentionDays, Date.now());
+      const nowIso = new Date().toISOString();
+      const taskStatuses = appState.variables?.taskStatuses;
+      const timezone = settingsService.getEffectiveReminderSettings().timezone;
+      const todayIso = getTodayIsoInTimezone(timezone);
+      const affectedTaskIds = new Set<string>();
+      const alreadyBumpedIds = new Set<string>();
+      let dependencyEvents: string[] = [];
+
       if (deletedProjectId) {
+        const progressWeighting = settingsService.getEffectiveProgressWeighting();
         recomputeProjectProgress(appState, deletedProjectId, {
-          weighting: settingsService.getEffectiveProgressWeighting(),
-          taskStatuses: appState.variables?.taskStatuses,
+          weighting: progressWeighting,
+          taskStatuses,
         });
+        const depResult = applyDependencyRules(appState.tasks || [], {
+          projectId: deletedProjectId,
+          today: todayIso,
+          timezone,
+          nowIso,
+          statuses: taskStatuses,
+          previousTasks: preDeleteProjectTasks,
+          skipParentAutoCompletion: true,
+        });
+        dependencyEvents = depResult.events;
+        if (
+          applyTaskDependencyPatches(
+            appState,
+            depResult.patches,
+            nowIso,
+            null,
+            affectedTaskIds,
+            alreadyBumpedIds
+          )
+        ) {
+          recomputeProjectProgress(appState, deletedProjectId, {
+            weighting: progressWeighting,
+            taskStatuses,
+          });
+        }
         maybeAutoActivateWaitingProject(
           appState,
           deletedProjectId,
           caller,
-          new Date().toISOString()
+          nowIso
         );
       }
+
+      const affectedTasks =
+        affectedTaskIds.size > 0
+          ? (appState.tasks || []).filter((t: any) => affectedTaskIds.has(t.id))
+          : [];
       const newRev = stateStore.bumpStateRevision();
       await stateStore.saveStateAtomicAsync();
 
-      res.json({ success: true, revision: newRev, trashId: trashEntry.id });
+      res.json({
+        success: true,
+        revision: newRev,
+        trashId: trashEntry.id,
+        ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
+        ...(dependencyEvents.length > 0 ? { events: dependencyEvents } : {}),
+      });
     } catch (err: any) {
       if (isDiskFullError(err)) {
         return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });

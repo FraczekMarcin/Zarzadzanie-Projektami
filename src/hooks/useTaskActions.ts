@@ -1,7 +1,8 @@
 import React, { useRef, useState } from 'react';
 import { Task, Project, User, TaskStatus, Comment } from '../types';
 import { getTodayIso, addDaysIso } from '../utils/today';
-import { cascadeScheduleDates } from '../utils/scheduleCascade';
+import { getTodayIsoInTimezone } from '../utils/deadlines';
+import { applyDependencyRules } from '../utils/taskDependencies';
 import type { NotificationToast } from './useAuthSession';
 import { attemptSilentDeviceLogin } from '../utils/deviceLoginClient';
 import {
@@ -12,7 +13,7 @@ import {
 import { canAccessProject, generateTaskCode } from '../utils/access';
 import { can } from '../utils/permissions';
 import { canReparent, reconcileParentCompletionOnReparent } from '../utils/taskTree';
-import { getTaskStatuses } from '../utils/variableSettings';
+import { getAppTimezone, getTaskStatuses } from '../utils/variableSettings';
 import { getTaskStatusMeta, isTaskStatusClosed } from '../utils/taskMeta';
 import {
   normalizeSubmitError,
@@ -60,6 +61,17 @@ export function useTaskActions({
   const tasksRef = useRef<Task[]>(tasks);
   tasksRef.current = tasks;
   const [taskToDelete, setTaskToDelete] = useState<Task | null>(null);
+
+  const mergeServerTaskUpdate = (local: Task, srv: Task): Task => {
+    if (
+      typeof local.revision === 'number' &&
+      typeof srv.revision === 'number' &&
+      srv.revision < local.revision
+    ) {
+      return local;
+    }
+    return srv;
+  };
 
   const restoreFromTrashById = async (trashId: string) => {
     try {
@@ -178,13 +190,13 @@ export function useTaskActions({
           setTasks((prev) =>
             prev.map((t) => {
               const srv = serverUpdates.get(t.id);
-              return srv ? { ...t, ...srv } : t;
+              return srv ? mergeServerTaskUpdate(t, srv) : t;
             })
           );
           setSelectedTaskDetail((prev) => {
             if (!prev) return prev;
             const srv = serverUpdates.get(prev.id);
-            return srv ? { ...prev, ...srv } : prev;
+            return srv ? mergeServerTaskUpdate(prev, srv) : prev;
           });
         }
         if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
@@ -289,13 +301,15 @@ export function useTaskActions({
             const exists = prev.some((t) => t.id === task.id || t.id === data.task.id);
             const nextList = exists
               ? prev.map((t) =>
-                  t.id === task.id || t.id === data.task.id ? { ...t, ...data.task } : t
+                  t.id === task.id || t.id === data.task.id
+                    ? mergeServerTaskUpdate(t, data.task)
+                    : t
                 )
               : [data.task, ...prev];
             return affectedMap.size > 0
               ? nextList.map((t) => {
                   const srv = affectedMap.get(t.id);
-                  return srv ? { ...t, ...srv } : t;
+                  return srv ? mergeServerTaskUpdate(t, srv) : t;
                 })
               : nextList;
           });
@@ -303,7 +317,7 @@ export function useTaskActions({
             setSelectedTaskDetail((prev) => {
               if (!prev) return prev;
               const srv = affectedMap.get(prev.id);
-              return srv ? { ...prev, ...srv } : prev;
+              return srv ? mergeServerTaskUpdate(prev, srv) : prev;
             });
           }
           if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
@@ -460,22 +474,6 @@ export function useTaskActions({
   };
 
   /**
-   * Helper to add days to a date string 'YYYY-MM-DD'
-   */
-  const addDaysToDate = (dateStr: string, daysToAdd: number): string => {
-    try {
-      const d = new Date(dateStr + 'T00:00:00');
-      d.setDate(d.getDate() + daysToAdd);
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      return `${y}-${m}-${day}`;
-    } catch {
-      return dateStr;
-    }
-  };
-
-  /**
    * Safe task selection handler: normalizes all fields to prevent any drawer crash
    */
   const handleSelectTask = (task: Task) => {
@@ -501,90 +499,23 @@ export function useTaskActions({
   /**
    * DEPENDENCY & TREE HIERARCHY ENGINE
    */
-  const processDependencyRules = (currentTasks: Task[]): { updatedTasks: Task[]; triggeredEvents: string[] } => {
+  const processDependencyRules = (
+    currentTasks: Task[],
+    previousTasks?: Task[]
+  ): { updatedTasks: Task[]; triggeredEvents: string[] } => {
     const taskStatuses = getTaskStatuses();
-    // Krok 0: Kaskadowe dostosowanie dat kolejnych etapów (w dzień zakończenia poprzedzającego zadania)
-    const { updatedTasks: cascadedTasks, cascadedEvents } = cascadeScheduleDates(currentTasks);
-    let tasksCopy = [...cascadedTasks];
-    const events: string[] = [...cascadedEvents];
-
-    // Step 1: Check all tasks with blockingTaskIds
-    tasksCopy = tasksCopy.map((task) => {
-      const blockerIds = task.blockingTaskIds || task.dependencies || [];
-      if (blockerIds.length === 0) return task;
-
-      const blockers = tasksCopy.filter((t) => blockerIds.includes(t.id));
-      const allBlockersDone =
-        blockers.length > 0 && blockers.every((b) => isTaskStatusClosed(b.status, taskStatuses));
-
-      // Rule: If all blockers are done, unlock task (transition from 'blocked' to 'in_progress')
-      // and adjust start date to the latest finish date of blockers!
-      if (allBlockersDone && task.status === 'blocked') {
-        let latestBlockerDueDate = task.startDate || getTodayIso();
-        blockers.forEach((b) => {
-          if (b.dueDate && b.dueDate > latestBlockerDueDate) {
-            latestBlockerDueDate = b.dueDate;
-          }
-        });
-
-        const newStartDate = latestBlockerDueDate;
-        const taskDuration = task.durationDays || 7;
-        const newDueDate = addDaysToDate(newStartDate, taskDuration - 1);
-
-        events.push(
-          `Odblokowano zadanie [${task.code}]: po ukończeniu poprzedników przeszło w stan "W toku", a czas trwania (${taskDuration} dni) liczony jest od ${newStartDate}.`
-        );
-
-        return {
-          ...task,
-          status: 'in_progress',
-          startDate: newStartDate,
-          dueDate: newDueDate,
-          updatedAt: new Date().toISOString(),
-        };
-      }
-
-      // Rule: If any blocker is NOT closed and task is not closed, ensure it stays blocked
-      if (!allBlockersDone && !isTaskStatusClosed(task.status, taskStatuses)) {
-        return {
-          ...task,
-          status: 'blocked',
-          updatedAt: new Date().toISOString(),
-        };
-      }
-
-      return task;
+    const timezone = getAppTimezone();
+    const today = getTodayIsoInTimezone(timezone);
+    const res = applyDependencyRules(currentTasks, {
+      today,
+      timezone,
+      statuses: taskStatuses,
+      previousTasks,
     });
-
-    // Step 2: Parent-Subtask Tree Hierarchy Rule (zachowaj automatyczne ukończenie rodzica; wyliczanie postępu pochodzi z progress.ts/serwera)
-    const parentIds = Array.from(new Set(tasksCopy.map((t) => t.parentId).filter(Boolean))) as string[];
-
-    parentIds.forEach((parentId) => {
-      const subtasks = tasksCopy.filter(
-        (t) => t.parentId === parentId && (t.status as string) !== 'cancelled'
-      );
-      const allSubtasksDone =
-        subtasks.length > 0 && subtasks.every((s) => isTaskStatusClosed(s.status, taskStatuses));
-      const parentTask = tasksCopy.find((t) => t.id === parentId);
-
-      if (parentTask && allSubtasksDone && !isTaskStatusClosed(parentTask.status, taskStatuses)) {
-        tasksCopy = tasksCopy.map((t) =>
-          t.id === parentId
-            ? {
-                ...t,
-                status: 'done',
-                progress: 100,
-                updatedAt: new Date().toISOString(),
-              }
-            : t
-        );
-        events.push(
-          `Wszystkie podzadania zostały ukończone! Zadanie nadrzędne [${parentTask.code}] "${parentTask.title}" zostało automatycznie zakończone.`
-        );
-      }
-    });
-
-    return { updatedTasks: tasksCopy, triggeredEvents: events };
+    return {
+      updatedTasks: res.updatedTasks,
+      triggeredEvents: res.events,
+    };
   };
 
   // Task actions
@@ -624,9 +555,9 @@ export function useTaskActions({
         updatedAt: new Date().toISOString(),
       };
       const newTaskList = tasksRef.current.map((t) =>
-        t.id === editingTask.id ? { ...t, ...savedTask } : t
+        t.id === editingTask.id ? savedTask : t
       );
-      const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList);
+      const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList, currentTasks);
       setTasks(updatedTasks);
 
       logActivity(
@@ -679,10 +610,10 @@ export function useTaskActions({
     savedTask = result.data;
     const latestTasks = tasksRef.current;
     const newTaskList = latestTasks.some((t) => t.id === savedTask.id)
-      ? latestTasks.map((t) => (t.id === savedTask.id ? { ...t, ...savedTask } : t))
+      ? latestTasks.map((t) => (t.id === savedTask.id ? savedTask : t))
       : [savedTask, ...latestTasks];
 
-    const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList);
+    const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList, latestTasks);
     setTasks(updatedTasks);
 
     logActivity(
@@ -717,7 +648,7 @@ export function useTaskActions({
     setTaskToDelete(null);
 
     const filtered = tasks.filter((t) => t.id !== taskId);
-    const { updatedTasks } = processDependencyRules(filtered);
+    const { updatedTasks } = processDependencyRules(filtered, tasks);
     setTasks(updatedTasks);
     if (selectedTaskDetail?.id === taskId) {
       setSelectedTaskDetail(null);
@@ -764,7 +695,7 @@ export function useTaskActions({
     };
 
     const newTaskList = tasks.map((t) => (t.id === taskId ? updated : t));
-    const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList);
+    const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList, tasks);
     setTasks(updatedTasks);
 
     const statusPatch: Partial<Task> = isParentTask
@@ -822,7 +753,7 @@ export function useTaskActions({
     };
 
     const newTaskList = tasks.map((t) => (t.id === taskId ? updated : t));
-    const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList);
+    const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList, tasks);
     setTasks(updatedTasks);
 
     if (isActivatingWaiting) {
@@ -892,7 +823,7 @@ export function useTaskActions({
     };
 
     const newTaskList = currentList.map((t) => (t.id === taskId ? updated : t));
-    const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList);
+    const { updatedTasks, triggeredEvents } = processDependencyRules(newTaskList, currentList);
     tasksRef.current = updatedTasks;
     setTasks(updatedTasks);
 
@@ -1111,7 +1042,7 @@ export function useTaskActions({
         setTasks((prev) =>
           prev.map((t) => {
             const srv = serverUpdates.get(t.id);
-            return srv ? { ...t, ...srv } : t;
+            return srv ? mergeServerTaskUpdate(t, srv) : t;
           })
         );
       }
