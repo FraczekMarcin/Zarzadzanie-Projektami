@@ -9,16 +9,22 @@ import { canEditFinance, canViewFinance, filterProjectForUser } from '../utils/a
 import { parseDeepLink, buildUrlWithoutDeepLinkParams } from '../utils/deepLink.js';
 import { computeProjectFinance } from '../utils/finance.js';
 import {
+  EconomySortField,
   buildEconomyRows,
   buildPaymentTaskPayload,
   computeEconomyTotals,
   computeEconomyTotalsByCompany,
   computeEconomyTypeAggregations,
   computeEconomyTypeByCompanyMatrix,
+  computeMarginPercent,
   exportEconomyCsv,
   extractProjectYear,
   filterEconomyRows,
+  formatMarginPercent,
+  getCompanyMargin,
   getProjectPaymentCandidates,
+  getRowMargin,
+  getTotalsMargin,
   getUpcomingUnscheduledPayments,
   sanitizeCsvFormula,
   schedulePaymentItemOnServer,
@@ -1266,5 +1272,227 @@ describe('Ekonomia — testy integracyjne API i synchronizacji z harmonogramem',
     expect(summaryLines.some((l) => l.startsWith('G - Gamma ZW;1;6000,00;1230,00;4770,00;'))).toBe(true);
     expect(summaryLines.some((l) => l.startsWith('Bez firmy;1;3000,00;'))).toBe(true);
     expect(summaryLines[summaryLines.length - 1]).toMatch(/^Razem;3;19000,00;1230,00;17770,00;/);
+  });
+
+  it('P121: computeMarginPercent obsługuje dodatnie, ujemne, zero, wartość <= 0, nieliczby, grosze i duże kwoty', () => {
+    expect(computeMarginPercent(2340, 10000)).toBe(23.4);
+    expect(computeMarginPercent(-520, 10000)).toBe(-5.2);
+    expect(computeMarginPercent(0, 10000)).toBe(0);
+    expect(Object.is(computeMarginPercent(-0, 10000), 0)).toBe(true);
+    expect(Object.is(computeMarginPercent(-0.01, 1000), 0)).toBe(true);
+
+    // Zaokrąglanie połówkowe (0.05 -> 0.1 oraz -0.05 -> -0.1) bez błędów zmiennoprzecinkowych
+    expect(computeMarginPercent(5, 10000)).toBe(0.1);
+    expect(computeMarginPercent(-5, 10000)).toBe(-0.1);
+    expect(computeMarginPercent(4, 10000)).toBe(0);
+    expect(computeMarginPercent(0.1 + 0.2, 1)).toBe(30);
+
+    // Bardzo duże kwoty
+    expect(computeMarginPercent(250_000_000_000, 1_000_000_000_000)).toBe(25);
+
+    // Wartość <= 0 lub wartości niefinityczne -> null
+    expect(computeMarginPercent(500, 0)).toBeNull();
+    expect(computeMarginPercent(0, 0)).toBeNull();
+    expect(computeMarginPercent(500, -100)).toBeNull();
+    expect(computeMarginPercent(Number.NaN, 1000)).toBeNull();
+    expect(computeMarginPercent(1000, Number.POSITIVE_INFINITY)).toBeNull();
+    expect(computeMarginPercent(Number.NEGATIVE_INFINITY, 1000)).toBeNull();
+
+    // Formatowanie
+    expect(formatMarginPercent(23.4)).toBe('23,4 %');
+    expect(formatMarginPercent(0)).toBe('0,0 %');
+    expect(formatMarginPercent(-5.2)).toBe('−5,2 %');
+    expect(formatMarginPercent(null)).toBe('—');
+  });
+
+  it('P121: marża w trybie netto/brutto, firma zwolniona z VAT (ZW), sortowanie z null na końcu, suma ważona i CSV', () => {
+    const vatComp: Company = {
+      id: 'cmp-m-vat',
+      letter: 'A',
+      name: 'Biuro VAT',
+      color: 'blue',
+      isActive: true,
+      vatPayer: true,
+    };
+    const zwComp: Company = {
+      id: 'cmp-m-zw',
+      letter: 'B',
+      name: 'Pracownia ZW',
+      color: 'emerald',
+      isActive: true,
+      isVatPayer: false,
+      vatExemptionBasis: 'art. 113 ust. 1',
+    };
+
+    const pHighMargin: Project = {
+      ...SAMPLE_PROJECTS[0],
+      id: 'pm-1',
+      key: '2026-1_A',
+      name: 'Projekt Zyskowny',
+      companyId: 'cmp-m-vat',
+      projectValue: 10000, // gross 12300
+      projectVatRate: 23,
+      costs: [
+        {
+          id: 'cm-1',
+          projectId: 'pm-1',
+          title: 'Koszt bez VAT',
+          category: 'inne',
+          amountNet: 2000,
+          amountGross: 2000,
+          vatRate: 0,
+          status: 'paid',
+          isPaid: true,
+          date: '2026-04-01',
+        },
+      ],
+      paymentTranches: [],
+      quotations: [],
+    };
+    const pNegativeMargin: Project = {
+      ...SAMPLE_PROJECTS[0],
+      id: 'pm-2',
+      key: '2026-2_A',
+      name: 'Projekt Stratny',
+      companyId: 'cmp-m-vat',
+      projectValue: 4000, // gross 4920
+      projectVatRate: 23,
+      costs: [
+        {
+          id: 'cm-2',
+          projectId: 'pm-2',
+          title: 'Koszt przewyższający',
+          category: 'inne',
+          amountNet: 5000,
+          amountGross: 5000,
+          vatRate: 0,
+          status: 'paid',
+          isPaid: true,
+          date: '2026-04-02',
+        },
+      ],
+      paymentTranches: [],
+      quotations: [],
+    };
+    const pZw: Project = {
+      ...SAMPLE_PROJECTS[0],
+      id: 'pm-3',
+      key: '2026-3_B',
+      name: 'Projekt ZW',
+      companyId: 'cmp-m-zw',
+      projectValue: 6000,
+      projectVatRate: 23,
+      costs: [
+        {
+          id: 'cm-3',
+          projectId: 'pm-3',
+          title: 'Koszt z VAT 23%',
+          category: 'podwykonawca',
+          amountNet: 1000,
+          amountGross: 1230,
+          vatRate: 23, // ZW liczy koszt brutto = 1230
+          status: 'paid',
+          isPaid: true,
+          date: '2026-04-03',
+        },
+      ],
+      paymentTranches: [],
+      quotations: [],
+    };
+    const pZeroVal: Project = {
+      ...SAMPLE_PROJECTS[0],
+      id: 'pm-4',
+      key: '2026-4_B',
+      name: 'Projekt Zerowy',
+      companyId: 'cmp-m-zw',
+      projectValue: 0,
+      projectVatRate: 23,
+      costs: [
+        {
+          id: 'cm-4',
+          projectId: 'pm-4',
+          title: 'Koszt bez przychodu',
+          category: 'inne',
+          amountNet: 500,
+          amountGross: 500,
+          vatRate: 0,
+          status: 'paid',
+          isPaid: true,
+          date: '2026-04-04',
+        },
+      ],
+      paymentTranches: [],
+      quotations: [],
+    };
+
+    const rows = buildEconomyRows(
+      [pHighMargin, pNegativeMargin, pZw, pZeroVal],
+      [vatComp, zwComp],
+      ADMIN_USER,
+      '2026-05-01'
+    );
+
+    const r1 = rows.find((r) => r.project.id === 'pm-1')!;
+    const r2 = rows.find((r) => r.project.id === 'pm-2')!;
+    const r3 = rows.find((r) => r.project.id === 'pm-3')!;
+    const r4 = rows.find((r) => r.project.id === 'pm-4')!;
+
+    expect(getRowMargin(r1, 'net')).toBe(80);
+    expect(getRowMargin(r1, 'gross')).toBe(83.7);
+    expect(getRowMargin(r2, 'net')).toBe(-25);
+    expect(getRowMargin(r2, 'gross')).toBe(-1.6);
+    expect(getRowMargin(r3, 'net')).toBe(79.5);
+    expect(getRowMargin(r3, 'gross')).toBe(79.5);
+    expect(getRowMargin(r4, 'net')).toBeNull();
+    expect(getRowMargin(r4, 'gross')).toBeNull();
+
+    // Suma łączna = suma(bilans) / suma(wartość), NIE średnia arytmetyczna marż wierszy
+    const totals = computeEconomyTotals(rows);
+    expect(getTotalsMargin(totals, 'net')).toBe(56.4); // 11270 / 20000 * 100 = 56.35 -> 56.4
+    expect(getTotalsMargin(totals, 'gross')).toBe(62.4); // 14490 / 23220 * 100 = 62.36... -> 62.4
+
+    const byCompany = computeEconomyTotalsByCompany(rows, [vatComp, zwComp]);
+    const compAGroup = byCompany.groups.find((g) => g.companyId === 'cmp-m-vat')!;
+    const compBGroup = byCompany.groups.find((g) => g.companyId === 'cmp-m-zw')!;
+    // Firma A: (8000 - 1000) / (10000 + 4000) = 7000 / 14000 = 50% (średnia arytm. byłaby (80 - 25)/2 = 27.5%)
+    expect(getCompanyMargin(compAGroup, 'net')).toBe(50);
+    expect(getCompanyMargin(compAGroup, 'gross')).toBe(59.3); // 10220 / 17220 = 59.349 -> 59.3
+    expect(getCompanyMargin(compBGroup, 'net')).toBe(71.2); // 4270 / 6000 = 71.166 -> 71.2
+    expect(getCompanyMargin(byCompany.total, 'net')).toBe(56.4);
+    expect(getCompanyMargin(byCompany.total, 'gross')).toBe(62.4);
+
+    // Sortowanie asc/desc: wartości null zawsze na końcu
+    const marginField: EconomySortField = 'margin';
+    const sortedAsc = sortEconomyRows(rows, marginField, 'asc', 'net');
+    expect(sortedAsc.map((r) => r.project.id)).toEqual(['pm-2', 'pm-3', 'pm-1', 'pm-4']);
+
+    const sortedDesc = sortEconomyRows(rows, marginField, 'desc', 'net');
+    expect(sortedDesc.map((r) => r.project.id)).toEqual(['pm-1', 'pm-3', 'pm-2', 'pm-4']);
+
+    // Eksport CSV zawiera kolumnę 'Marża (%)' tuż za 'Bilans (...)' w projektach i w Podsumowaniu wg firm
+    const csvNet = exportEconomyCsv(rows, 'net', null, null, [vatComp, zwComp]);
+    const lines = csvNet.slice(1).split('\r\n');
+    const projHeaders = lines[0].split(';');
+    const balIdx = projHeaders.indexOf('Bilans (netto)');
+    expect(balIdx).toBeGreaterThan(-1);
+    expect(projHeaders[balIdx + 1]).toBe('Marża (%)');
+
+    const rowNeg = lines.find((l) => l.startsWith('2026-2_A;'))!.split(';');
+    expect(rowNeg[balIdx]).toBe("'-1000,00");
+    expect(rowNeg[balIdx + 1]).toBe("'-25,0");
+
+    const rowZero = lines.find((l) => l.startsWith('2026-4_B;'))!.split(';');
+    expect(rowZero[balIdx + 1]).toBe('');
+
+    const sumIdx = lines.indexOf('Podsumowanie wg firm');
+    const sumHeaders = lines[sumIdx + 1].split(';');
+    const sumBalIdx = sumHeaders.indexOf('Bilans (netto)');
+    expect(sumBalIdx).toBeGreaterThan(-1);
+    expect(sumHeaders[sumBalIdx + 1]).toBe('Marża (%)');
+
+    const compALine = lines.find((l) => l.startsWith('A - Biuro VAT;'))!.split(';');
+    expect(compALine[sumBalIdx + 1]).toBe('50,0');
+    const razemLine = lines.find((l) => l.startsWith('Razem;'))!.split(';');
+    expect(razemLine[sumBalIdx + 1]).toBe('56,4');
   });
 });

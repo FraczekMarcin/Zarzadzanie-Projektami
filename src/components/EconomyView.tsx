@@ -62,9 +62,13 @@ import {
   computeEconomyTypeByCompanyMatrix,
   exportEconomyCsv,
   filterEconomyRows,
+  formatMarginPercent,
   formatPln,
   formatSignedPln,
   getAvailableEconomyYears,
+  getCompanyMargin,
+  getRowMargin,
+  getTotalsMargin,
   getUpcomingUnscheduledPayments,
   loadEconomyAmountsPref,
   saveEconomyAmountsPref,
@@ -2651,6 +2655,24 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                     <ArrowUpDown className="w-3 h-3" aria-hidden="true" />
                   </button>
                 </th>
+                <th
+                  scope="col"
+                  aria-sort={getAriaSort('margin')}
+                  title="Marża = bilans ÷ wartość projektu"
+                  className="px-3 py-2.5 whitespace-nowrap text-right"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleSort('margin')}
+                    className="inline-flex items-center justify-end gap-1 font-bold hover:text-sky-700 dark:hover:text-sky-400 w-full"
+                  >
+                    <span>
+                      Marża
+                      <span className="sr-only"> (= bilans ÷ wartość projektu)</span>
+                    </span>
+                    <ArrowUpDown className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </th>
                 <th scope="col" aria-sort={getAriaSort('expectedBalance')} className="px-3 py-2.5 whitespace-nowrap text-right">
                   <button
                     type="button"
@@ -2677,7 +2699,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {paginatedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="px-4 py-8 text-center text-xs text-slate-600 dark:text-slate-400">
+                  <td colSpan={10} className="px-4 py-8 text-center text-xs text-slate-600 dark:text-slate-400">
                     Brak projektów spełniających wybrane kryteria filtrowania.
                   </td>
                 </tr>
@@ -2697,6 +2719,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                   return (
                     <tr
                       key={row.project.id}
+                      data-testid={`economy-project-row-${row.project.id}`}
                       onClick={(e) => {
                         const target = e.target as HTMLElement | null;
                         if (target && target.closest('button, a, input, select')) return;
@@ -2834,6 +2857,35 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                           <span>{formatSignedPln(balance)}</span>
                         </span>
                       </td>
+                      {(() => {
+                        const rowMargin = getRowMargin(row, amountMode);
+                        if (rowMargin === null) {
+                          return (
+                            <td className="px-3 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                              <span aria-label="Brak marży: wartość projektu wynosi zero">—</span>
+                            </td>
+                          );
+                        }
+                        const isNegative = rowMargin < 0;
+                        return (
+                          <td
+                            className={`px-3 py-2.5 text-right tabular-nums font-bold whitespace-nowrap ${
+                              isNegative
+                                ? 'text-rose-700 dark:text-rose-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                            }`}
+                          >
+                            <span className="inline-flex items-center justify-end gap-1">
+                              {isNegative ? (
+                                <TrendingDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              ) : (
+                                <TrendingUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              )}
+                              <span>{formatMarginPercent(rowMargin)}</span>
+                            </span>
+                          </td>
+                        );
+                      })()}
                       <td
                         title={breakdownTitle}
                         className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap"
@@ -2873,7 +2925,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
 
             {filteredRows.length > 0 && (
               <tfoot className="sticky bottom-0 z-10 bg-slate-100 dark:bg-slate-800 border-t-2 border-slate-300 dark:border-slate-700 font-bold text-slate-900 dark:text-white">
-                <tr>
+                <tr data-testid="economy-projects-total-row">
                   <th scope="row" colSpan={4} className="px-3 py-3 text-left">
                     Suma dla bieżącego filtra ({totals.count}{' '}
                     {totals.count === 1 ? 'projekt' : totals.count < 5 ? 'projekty' : 'projektów'})
@@ -2895,6 +2947,35 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                       amountMode === 'gross' ? totals.balanceGross : totals.balanceNet
                     )}
                   </td>
+                  {(() => {
+                    const totalMargin = getTotalsMargin(totals, amountMode);
+                    if (totalMargin === null) {
+                      return (
+                        <td className="px-3 py-3 text-right tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                          <span aria-label="Brak marży: wartość projektu wynosi zero">—</span>
+                        </td>
+                      );
+                    }
+                    const isNegative = totalMargin < 0;
+                    return (
+                      <td
+                        className={`px-3 py-3 text-right tabular-nums whitespace-nowrap ${
+                          isNegative
+                            ? 'text-rose-700 dark:text-rose-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        <span className="inline-flex items-center justify-end gap-1">
+                          {isNegative ? (
+                            <TrendingDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <TrendingUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>{formatMarginPercent(totalMargin)}</span>
+                        </span>
+                      </td>
+                    );
+                  })()}
                   <td
                     title={`wpływy: ${formatPln(amountMode === 'gross' ? totals.expectedInflowGross : totals.expectedInflowNet)}, wydatki: ${formatPln(amountMode === 'gross' ? totals.expectedOutflowGross : totals.expectedOutflowNet)}`}
                     className="px-3 py-3 text-right tabular-nums whitespace-nowrap"
@@ -3079,6 +3160,14 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                     <th scope="col" className="px-3 py-2 font-semibold text-right">Wartość</th>
                     <th scope="col" className="px-3 py-2 font-semibold text-right">Koszty</th>
                     <th scope="col" className="px-3 py-2 font-semibold text-right">Bilans</th>
+                    <th
+                      scope="col"
+                      title="Marża = bilans ÷ wartość projektu"
+                      className="px-3 py-2 font-semibold text-right whitespace-nowrap"
+                    >
+                      Marża
+                      <span className="sr-only"> (= bilans ÷ wartość projektu)</span>
+                    </th>
                     <th scope="col" className="px-3 py-2 font-semibold text-right">Przewidywane płatności</th>
                     <th scope="col" className="px-3 py-2 font-semibold">Podstawa liczenia</th>
                   </tr>
@@ -3163,6 +3252,35 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                         >
                           {formatSignedPln(bal)}
                         </td>
+                        {(() => {
+                          const groupMargin = getCompanyMargin(group, amountMode);
+                          if (groupMargin === null) {
+                            return (
+                              <td className="px-3 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                                <span aria-label="Brak marży: wartość projektu wynosi zero">—</span>
+                              </td>
+                            );
+                          }
+                          const isNegative = groupMargin < 0;
+                          return (
+                            <td
+                              className={`px-3 py-2.5 text-right tabular-nums font-bold whitespace-nowrap ${
+                                isNegative
+                                  ? 'text-rose-700 dark:text-rose-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              <span className="inline-flex items-center justify-end gap-1">
+                                {isNegative ? (
+                                  <TrendingDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                ) : (
+                                  <TrendingUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                )}
+                                <span>{formatMarginPercent(groupMargin)}</span>
+                              </span>
+                            </td>
+                          );
+                        })()}
                         <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
                           <div
                             className={`font-bold ${
@@ -3233,6 +3351,35 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                           : totalsByCompany.total.balanceNet
                       )}
                     </td>
+                    {(() => {
+                      const grandMargin = getCompanyMargin(totalsByCompany.total, amountMode);
+                      if (grandMargin === null) {
+                        return (
+                          <td className="px-3 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                            <span aria-label="Brak marży: wartość projektu wynosi zero">—</span>
+                          </td>
+                        );
+                      }
+                      const isNegative = grandMargin < 0;
+                      return (
+                        <td
+                          className={`px-3 py-2.5 text-right tabular-nums whitespace-nowrap ${
+                            isNegative
+                              ? 'text-rose-700 dark:text-rose-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          <span className="inline-flex items-center justify-end gap-1">
+                            {isNegative ? (
+                              <TrendingDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <TrendingUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            )}
+                            <span>{formatMarginPercent(grandMargin)}</span>
+                          </span>
+                        </td>
+                      );
+                    })()}
                     <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
                       <div
                         className={

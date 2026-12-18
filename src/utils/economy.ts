@@ -12,7 +12,7 @@ import type {
 } from '../types/index.js';
 import { FIELD_LIMITS, canEditFinance, canViewFinance } from './access.js';
 import { ProjectFinanceSummary, computeProjectFinance, isPaymentOverdue } from './finance.js';
-import { addMoney, calcGrossFromNet, formatMoney, subtractMoney } from './money.js';
+import { addMoney, calcGrossFromNet, formatMoney, subtractMoney, toGrosze } from './money.js';
 import {
   compareProjectDisplayNames,
   getProjectDisplayName,
@@ -33,8 +33,10 @@ export type EconomySortKey =
   | 'value'
   | 'costs'
   | 'balance'
+  | 'margin'
   | 'expectedBalance'
   | 'nextPaymentDate';
+export type EconomySortField = EconomySortKey;
 export type EconomySortDirection = 'asc' | 'desc';
 
 export const ECONOMY_AMOUNTS_PREF_KEY = 'oph_pref_economy_amounts';
@@ -86,6 +88,71 @@ export function formatSignedPln(amount: number): string {
     return `${formatMoney(rounded)} zł`;
   }
   return `+${formatMoney(0)} zł`;
+}
+
+export function computeMarginPercent(balance: number, value: number): number | null {
+  if (!Number.isFinite(balance) || !Number.isFinite(value) || value <= 0) {
+    return null;
+  }
+  const balanceGrosze = toGrosze(balance);
+  const valueGrosze = toGrosze(value);
+  if (valueGrosze <= 0) {
+    return null;
+  }
+  if (balanceGrosze === 0) {
+    return 0;
+  }
+  const sign = balanceGrosze < 0 ? -1 : 1;
+  const absBalanceGrosze = BigInt(Math.abs(balanceGrosze));
+  const absValueGrosze = BigInt(valueGrosze);
+  const scaled = absBalanceGrosze * 1000n;
+  let tenths = scaled / absValueGrosze;
+  const remainder = scaled % absValueGrosze;
+  if (remainder * 2n >= absValueGrosze) {
+    tenths += 1n;
+  }
+  if (tenths === 0n) {
+    return 0;
+  }
+  return (sign * Number(tenths)) / 10;
+}
+
+export function formatMarginPercent(margin: number | null): string {
+  if (margin === null || !Number.isFinite(margin)) {
+    return '—';
+  }
+  const normalized = Object.is(margin, -0) ? 0 : margin;
+  if (normalized < 0) {
+    return `−${Math.abs(normalized).toFixed(1).replace('.', ',')} %`;
+  }
+  return `${normalized.toFixed(1).replace('.', ',')} %`;
+}
+
+export function getRowMargin(
+  row: Pick<EconomyProjectRow, 'valueNet' | 'valueGross' | 'balanceNet' | 'balanceGross'>,
+  mode: EconomyAmountMode
+): number | null {
+  return mode === 'gross'
+    ? computeMarginPercent(row.balanceGross, row.valueGross)
+    : computeMarginPercent(row.balanceNet, row.valueNet);
+}
+
+export function getTotalsMargin(
+  totals: Pick<EconomyTotals, 'valueNet' | 'valueGross' | 'balanceNet' | 'balanceGross'>,
+  mode: EconomyAmountMode
+): number | null {
+  return mode === 'gross'
+    ? computeMarginPercent(totals.balanceGross, totals.valueGross)
+    : computeMarginPercent(totals.balanceNet, totals.valueNet);
+}
+
+export function getCompanyMargin(
+  row: Pick<EconomyCompanySummaryRow, 'valueNet' | 'valueGross' | 'balanceNet' | 'balanceGross'>,
+  mode: EconomyAmountMode
+): number | null {
+  return mode === 'gross'
+    ? computeMarginPercent(row.balanceGross, row.valueGross)
+    : computeMarginPercent(row.balanceNet, row.valueNet);
 }
 
 export interface EconomyProjectRow {
@@ -403,6 +470,20 @@ export function sortEconomyRows(
             ? a.balanceGross - b.balanceGross
             : a.balanceNet - b.balanceNet;
         break;
+      case 'margin': {
+        const aMargin = getRowMargin(a, amountMode);
+        const bMargin = getRowMargin(b, amountMode);
+        if (aMargin === null && bMargin === null) {
+          cmp = 0;
+        } else if (aMargin === null) {
+          return 1;
+        } else if (bMargin === null) {
+          return -1;
+        } else {
+          cmp = aMargin - bMargin;
+        }
+        break;
+      }
       case 'expectedBalance':
         cmp =
           amountMode === 'gross'
@@ -1306,6 +1387,14 @@ function formatCsvNumber(amount: number): string {
   return rounded.toFixed(2).replace('.', ',');
 }
 
+function formatMarginCsv(margin: number | null): string {
+  if (margin === null || !Number.isFinite(margin)) {
+    return '';
+  }
+  const normalized = Object.is(margin, -0) ? 0 : margin;
+  return normalized.toFixed(1).replace('.', ',');
+}
+
 export function exportEconomyCsv(
   rows: EconomyProjectRow[],
   amountMode: EconomyAmountMode,
@@ -1323,6 +1412,7 @@ export function exportEconomyCsv(
     `Wartość projektu (${modeLabel})`,
     `Koszty (${modeLabel})`,
     `Bilans (${modeLabel})`,
+    'Marża (%)',
     `Oczekiwane wpływy (${modeLabel})`,
     `Oczekiwane wydatki (${modeLabel})`,
     `Przewidywane płatności (${modeLabel})`,
@@ -1341,6 +1431,7 @@ export function exportEconomyCsv(
     const val = amountMode === 'gross' ? row.valueGross : row.valueNet;
     const cost = amountMode === 'gross' ? row.costsGross : row.costsNet;
     const bal = amountMode === 'gross' ? row.balanceGross : row.balanceNet;
+    const margin = getRowMargin(row, amountMode);
     const inflow = amountMode === 'gross' ? row.expectedInflowGross : row.expectedInflowNet;
     const outflow = amountMode === 'gross' ? row.expectedOutflowGross : row.expectedOutflowNet;
     const expBal = amountMode === 'gross' ? row.expectedBalanceGross : row.expectedBalanceNet;
@@ -1365,6 +1456,7 @@ export function exportEconomyCsv(
       formatCsvNumber(val),
       formatCsvNumber(cost),
       formatCsvNumber(bal),
+      formatMarginCsv(margin),
       formatCsvNumber(inflow),
       formatCsvNumber(outflow),
       formatCsvNumber(expBal),
@@ -1394,6 +1486,7 @@ export function exportEconomyCsv(
     `Wartość projektów (${modeLabel})`,
     `Koszty (${modeLabel})`,
     `Bilans (${modeLabel})`,
+    'Marża (%)',
     `Oczekiwane wpływy (${modeLabel})`,
     `Oczekiwane wydatki (${modeLabel})`,
     `Przewidywane płatności (${modeLabel})`,
@@ -1407,6 +1500,7 @@ export function exportEconomyCsv(
     const val = amountMode === 'gross' ? group.valueGross : group.valueNet;
     const cost = amountMode === 'gross' ? group.costsGross : group.costsNet;
     const bal = amountMode === 'gross' ? group.balanceGross : group.balanceNet;
+    const margin = getCompanyMargin(group, amountMode);
     const inflow = amountMode === 'gross' ? group.expectedInflowGross : group.expectedInflowNet;
     const outflow = amountMode === 'gross' ? group.expectedOutflowGross : group.expectedOutflowNet;
     const expBal = amountMode === 'gross' ? group.expectedBalanceGross : group.expectedBalanceNet;
@@ -1418,6 +1512,7 @@ export function exportEconomyCsv(
       formatCsvNumber(val),
       formatCsvNumber(cost),
       formatCsvNumber(bal),
+      formatMarginCsv(margin),
       formatCsvNumber(inflow),
       formatCsvNumber(outflow),
       formatCsvNumber(expBal),
@@ -1434,6 +1529,7 @@ export function exportEconomyCsv(
     amountMode === 'gross' ? companyTotals.total.costsGross : companyTotals.total.costsNet;
   const grandBal =
     amountMode === 'gross' ? companyTotals.total.balanceGross : companyTotals.total.balanceNet;
+  const grandMargin = getCompanyMargin(companyTotals.total, amountMode);
   const grandInflow =
     amountMode === 'gross'
       ? companyTotals.total.expectedInflowGross
@@ -1459,6 +1555,7 @@ export function exportEconomyCsv(
     formatCsvNumber(grandVal),
     formatCsvNumber(grandCost),
     formatCsvNumber(grandBal),
+    formatMarginCsv(grandMargin),
     formatCsvNumber(grandInflow),
     formatCsvNumber(grandOutflow),
     formatCsvNumber(grandExpBal),
