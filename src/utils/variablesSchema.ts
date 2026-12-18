@@ -856,6 +856,14 @@ export function validateVariablesUpdate(body: any): VariablesValidationResult {
           errors.push('Systemowy stan zadania "Ukończone" (done) musi mieć ustawione isClosed: true.');
           break;
         }
+        if (rawId === 'cancelled' && !isClosed) {
+          errors.push('Systemowy stan zadania "Anulowane" (cancelled) musi mieć ustawione isClosed: true.');
+          break;
+        }
+        if (rawId === 'cancelled' && isDefault) {
+          errors.push('Systemowy stan zadania "Anulowane" (cancelled) nie może być stanem domyślnym.');
+          break;
+        }
 
         const isSystem = SYSTEM_TASK_STATUS_IDS.has(rawId);
         const rec: TaskStatusOption = {

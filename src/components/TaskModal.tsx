@@ -10,7 +10,10 @@ import { getProjectDisplayName } from '../utils/projectMeta';
 import {
   getDefaultTaskStatusId,
   getOrderedTaskStatuses,
+  getSelectableTaskStatuses,
   getTaskStatusMeta,
+  isTaskCancelled,
+  isTaskCompleted,
   isTaskStatusClosed,
 } from '../utils/taskMeta';
 import { useFocusTrap } from '../utils/useFocusTrap';
@@ -335,7 +338,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
     // Zgodnie z wymaganiem: przy dodawaniu zadania blokowanego przez inne dostosuj datę
     // poprzez propozycję daty w dzień zakończenia poprzedzającego zadania
     if (nextBlocking.length > 0) {
-      const blockers = allTasks.filter((t) => nextBlocking.includes(t.id));
+      const blockers = allTasks.filter((t) => nextBlocking.includes(t.id) && !isTaskCancelled(t));
       let maxBlockerDueDate = '';
       for (const b of blockers) {
         if (b.dueDate && (!maxBlockerDueDate || b.dueDate > maxBlockerDueDate)) {
@@ -351,9 +354,15 @@ export const TaskModal: React.FC<TaskModalProps> = ({
 
   if (!isOpen) return null;
 
+  const selectableStatuses = getSelectableTaskStatuses(orderedStatuses);
+  const isCancelledTask = isTaskCancelled(initialTask) || isTaskCancelled(status);
+
   // Other tasks in the same project available to block this task (prevent self-selection)
   const availableBlockers = allTasks.filter(
-    (t) => t.projectId === projectId && (!initialTask || t.id !== initialTask.id)
+    (t) =>
+      t.projectId === projectId &&
+      (!initialTask || t.id !== initialTask.id) &&
+      (!isTaskCancelled(t) || blockingTaskIds.includes(t.id))
   );
 
   // Available parent tasks
@@ -556,8 +565,10 @@ export const TaskModal: React.FC<TaskModalProps> = ({
               <select
                 id={`${baseId}-status`}
                 value={status}
+                disabled={isCancelledTask}
                 onChange={(e) => {
                   const val = e.target.value as TaskStatus;
+                  if (isCancelledTask || isTaskCancelled(val)) return;
                   const hasUnfinished = blockingTaskIds.some((id) => {
                     const b = allTasks.find((t) => t.id === id);
                     return b && !isTaskStatusClosed(b.status, orderedStatuses);
@@ -570,14 +581,14 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                   setStatusError(null);
                   setStatus(val);
                 }}
-                className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 rounded px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 rounded px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {orderedStatuses.map((st) => (
+                {selectableStatuses.map((st) => (
                   <option key={st.id} value={st.id}>
                     {st.label}
                   </option>
                 ))}
-                {status && !orderedStatuses.some((s) => s.id === status) && (
+                {status && !selectableStatuses.some((s) => s.id === status) && (
                   <option value={status}>{getTaskStatusMeta(status, orderedStatuses).label}</option>
                 )}
               </select>
@@ -703,7 +714,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
               ) : (
                 availableBlockers.map((bTask) => {
                   const isChecked = blockingTaskIds.includes(bTask.id);
-                  const isDone = isTaskStatusClosed(bTask.status, orderedStatuses);
+                  const isDone = isTaskCompleted(bTask, orderedStatuses);
                   const statusLabel = getTaskStatusMeta(bTask.status, orderedStatuses).label;
 
                   return (

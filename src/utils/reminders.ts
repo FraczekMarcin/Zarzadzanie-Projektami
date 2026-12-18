@@ -1,7 +1,7 @@
 import type { Project, ProjectStatusOption, Task, TaskStatusOption, User } from '../types/index.js';
 import { PRIORITY_LABELS, STATUS_LABELS } from './labels.js';
 import { getProjectDisplayName, isProjectStatusClosed } from './projectMeta.js';
-import { isTaskStatusClosed } from './taskMeta.js';
+import { isTaskCancelled, isTaskStatusClosed } from './taskMeta.js';
 
 export const ALLOWED_REMINDER_DAYS: readonly number[] = [0, 1, 2, 3, 7] as const;
 
@@ -218,7 +218,7 @@ export function buildDigests(
     if (!t || !t.assigneeId) continue;
     if (
       (t.status as string) === 'waiting' ||
-      (t.status as string) === 'cancelled' ||
+      isTaskCancelled(t) ||
       isTaskStatusClosed(t.status, taskStatuses)
     ) {
       continue;

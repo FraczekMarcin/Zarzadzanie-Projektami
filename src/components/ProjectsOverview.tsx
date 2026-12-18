@@ -54,7 +54,7 @@ import {
   SHORT_NAME_MAX,
   validateProjectDeliverables,
 } from '../utils/projectMeta';
-import { isTaskStatusClosed } from '../utils/taskMeta';
+import { isTaskCancelled, isTaskCompleted, isTaskStatusClosed } from '../utils/taskMeta';
 import { useAppTimezone, useVariables } from '../hooks/useVariables';
 import type { FinancePatchSaveResult } from '../hooks/useServerSync';
 import { useFormSubmit, type FormSubmitResult } from '../hooks/useFormSubmit';
@@ -1151,7 +1151,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     archiveSubmit.clearError();
     const projectTasks = tasks.filter((t) => t.projectId === project.id);
     const incompleteCount = projectTasks.filter(
-      (t) => !isTaskStatusClosed(t.status, taskStatuses) && (t.status as string) !== 'cancelled'
+      (t) => !isTaskStatusClosed(t.status, taskStatuses) && !isTaskCancelled(t)
     ).length;
     setProjectToArchive({ project, incompleteCount });
   };
@@ -1211,7 +1211,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
           (t) =>
             t.priority === 'critical' &&
             !isTaskStatusClosed(t.status, taskStatuses) &&
-            (t.status as string) !== 'cancelled'
+            !isTaskCancelled(t)
         )
       );
     }).length;
@@ -1234,9 +1234,11 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   const completedProjectsCount = useMemo(() => {
     return activeProjects.filter((p) => {
       const pTasks = tasks.filter((t) => t.projectId === p.id);
+      const nonCancelledTasks = pTasks.filter((t) => !isTaskCancelled(t));
       return (
         isProjectStatusClosed(p.status, projectStatuses) ||
-        (pTasks.length > 0 && pTasks.every((t) => isTaskStatusClosed(t.status, taskStatuses)))
+        (nonCancelledTasks.length > 0 &&
+          nonCancelledTasks.every((t) => isTaskCompleted(t, taskStatuses)))
       );
     }).length;
   }, [activeProjects, tasks, projectStatuses, taskStatuses]);
@@ -1263,7 +1265,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
               (t) =>
                 t.priority === 'critical' &&
                 !isTaskStatusClosed(t.status, taskStatuses) &&
-                (t.status as string) !== 'cancelled'
+                !isTaskCancelled(t)
             )
           );
         });
@@ -1280,9 +1282,11 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
       } else if (projectStatusFilter === 'completed') {
         list = list.filter((p) => {
           const pTasks = tasks.filter((t) => t.projectId === p.id);
+          const nonCancelledTasks = pTasks.filter((t) => !isTaskCancelled(t));
           return (
             isProjectStatusClosed(p.status, projectStatuses) ||
-            (pTasks.length > 0 && pTasks.every((t) => isTaskStatusClosed(t.status, taskStatuses)))
+            (nonCancelledTasks.length > 0 &&
+              nonCancelledTasks.every((t) => isTaskCompleted(t, taskStatuses)))
           );
         });
       }
@@ -2247,7 +2251,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
       {projectToDelete && (() => {
         const projTasks = tasks.filter((t) => t.projectId === projectToDelete.id);
         const incompleteCount = projTasks.filter(
-          (t) => !isTaskStatusClosed(t.status, taskStatuses) && (t.status as string) !== 'cancelled'
+          (t) => !isTaskStatusClosed(t.status, taskStatuses) && !isTaskCancelled(t)
         ).length;
 
         return (

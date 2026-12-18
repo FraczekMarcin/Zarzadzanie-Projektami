@@ -10,7 +10,7 @@ import { PRIORITY_LABELS, STATUS_LABELS } from './labels.js';
 import { can } from './permissions.js';
 import { getProjectDisplayName, isProjectStatusClosed } from './projectMeta.js';
 import { escapeHtml, isValidIanaTimezone, localDateString } from './reminders.js';
-import { isTaskStatusClosed } from './taskMeta.js';
+import { isTaskCancelled, isTaskStatusClosed } from './taskMeta.js';
 
 export interface WeeklySummarySettings {
   enabled: boolean;
@@ -509,7 +509,7 @@ export function buildWeeklySummary(
     if (!t || !t.id) continue;
     if (
       (t.status as string) === 'waiting' ||
-      (t.status as string) === 'cancelled' ||
+      isTaskCancelled(t) ||
       isTaskStatusClosed(t.status, taskStatuses)
     ) {
       continue;

@@ -126,6 +126,7 @@ describe('P110: Konfigurowalne stany zadań oraz stan Oczekujący (waiting)', ()
       'review',
       'blocked',
       'done',
+      'cancelled',
     ]);
     const waitingDef = DEFAULT_TASK_STATUSES.find((s) => s.id === 'waiting')!;
     expect(waitingDef.label).toBe('Oczekujący');
@@ -142,8 +143,9 @@ describe('P110: Konfigurowalne stany zadań oraz stan Oczekujący (waiting)', ()
     const normalizedVars = normalizeVariablesState({
       deadlineWarningDays: 5,
     });
-    expect(normalizedVars.taskStatuses).toHaveLength(6);
+    expect(normalizedVars.taskStatuses).toHaveLength(7);
     expect(normalizedVars.taskStatuses.find((s) => s.id === 'waiting')?.label).toBe('Oczekujący');
+    expect(normalizedVars.taskStatuses.find((s) => s.id === 'cancelled')?.label).toBe('Anulowane');
 
     // Starszy app_state bez variables.taskStatuses oraz z częściową listą
     const legacyState = normalizeStateStructure({
@@ -161,6 +163,7 @@ describe('P110: Konfigurowalne stany zadań oraz stan Oczekujący (waiting)', ()
     expect(ids).toContain('waiting');
     expect(ids).toContain('to_do');
     expect(ids).toContain('done');
+    expect(ids).toContain('cancelled');
     expect(ids).toContain('custom_qa');
     expect((legacyState.variables?.taskStatuses || []).filter((s: any) => s.isDefault)).toHaveLength(1);
 
@@ -169,9 +172,11 @@ describe('P110: Konfigurowalne stany zadań oraz stan Oczekujący (waiting)', ()
       ...DEFAULT_TASK_STATUSES.map((s) => (s.id === 'done' ? { ...s, isClosed: false } : s)),
     ]);
     expect(forcedDone.find((s) => s.id === 'done')?.isClosed).toBe(true);
+    expect(forcedDone.find((s) => s.id === 'cancelled')?.isClosed).toBe(true);
     expect(getTaskStatusMeta('waiting', forcedDone).label).toBe('Oczekujący');
     expect(isValidTaskStatus('cancelled', forcedDone, { allowCancelled: true })).toBe(true);
-    expect(isValidTaskStatus('cancelled', forcedDone)).toBe(false);
+    expect(isValidTaskStatus('cancelled', forcedDone)).toBe(true);
+    expect(isValidTaskStatus('bogus_status', forcedDone)).toBe(false);
   });
 
   it('activateWaitingTask wylicza startDate, dueDate (w tym na granicy miesiąca) i startedAt tylko dla statusu waiting', () => {
@@ -425,7 +430,7 @@ describe('P110: Konfigurowalne stany zadań oraz stan Oczekujący (waiting)', ()
         color: 'sky',
         order: i + 1,
         isDefault: i === 1,
-        isClosed: i === 5,
+        isClosed: i === 5 || i === 6,
       })),
     });
     await expectBad({
@@ -460,6 +465,16 @@ describe('P110: Konfigurowalne stany zadań oraz stan Oczekujący (waiting)', ()
     await expectBad({
       taskStatuses: DEFAULT_TASK_STATUSES.map((s) =>
         s.id === 'done' ? { ...s, isClosed: false } : s
+      ),
+    });
+    await expectBad({
+      taskStatuses: DEFAULT_TASK_STATUSES.map((s) =>
+        s.id === 'cancelled' ? { ...s, isClosed: false } : s
+      ),
+    });
+    await expectBad({
+      taskStatuses: DEFAULT_TASK_STATUSES.map((s) =>
+        s.id === 'cancelled' ? { ...s, isDefault: true } : { ...s, isDefault: false }
       ),
     });
     await expectBad({

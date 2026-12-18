@@ -16,7 +16,7 @@ import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { ProjectNameLabel } from './ProjectNameLabel';
 import { useVariables } from '../hooks/useVariables';
-import { getOrderedTaskStatuses, isTaskStatusClosed } from '../utils/taskMeta';
+import { getOrderedTaskStatuses, isTaskCancelled, isTaskStatusClosed } from '../utils/taskMeta';
 
 interface TaskFilterModalProps {
   isOpen: boolean;
@@ -61,7 +61,7 @@ export const TaskFilterModal: React.FC<TaskFilterModalProps> = ({
     (t) =>
       t.priority === 'critical' &&
       !isTaskStatusClosed(t.status, orderedStatuses) &&
-      (t.status as string) !== 'cancelled'
+      !isTaskCancelled(t)
   );
 
   const currentList = activeFilter === 'blocked' ? blockedTasks : criticalTasks;

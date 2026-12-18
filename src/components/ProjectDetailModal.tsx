@@ -14,7 +14,7 @@ import {
   resolveProjectSubtype,
   resolveProjectType,
 } from '../utils/projectMeta';
-import { isTaskStatusClosed } from '../utils/taskMeta';
+import { isTaskCancelled, isTaskCompleted, isTaskStatusClosed } from '../utils/taskMeta';
 import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
 import { evaluateProjectDeadline, formatWaitingProjectDeadlineText } from '../utils/deadlines';
@@ -120,17 +120,18 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
 
   const projectTasks = tasks.filter((t) => t.projectId === project.id);
   const completedTasksCount = projectTasks.filter((t) =>
-    isTaskStatusClosed(t.status, taskStatuses)
+    isTaskCompleted(t, taskStatuses)
   ).length;
+  const nonCancelledTasksCount = projectTasks.filter((t) => !isTaskCancelled(t)).length;
   const inProgressTasksCount = projectTasks.filter((t) => t.status === 'in_progress').length;
   const blockedTasksCount = projectTasks.filter((t) => t.status === 'blocked').length;
   const criticalTasksCount = projectTasks.filter(
     (t) =>
       t.priority === 'critical' &&
       !isTaskStatusClosed(t.status, taskStatuses) &&
-      (t.status as string) !== 'cancelled'
+      !isTaskCancelled(t)
   ).length;
-  const allTasksDone = projectTasks.length > 0 && completedTasksCount === projectTasks.length;
+  const allTasksDone = nonCancelledTasksCount > 0 && completedTasksCount === nonCancelledTasksCount;
 
   const assignedMembers = users.filter((u) => project.memberIds?.includes(u.id));
 

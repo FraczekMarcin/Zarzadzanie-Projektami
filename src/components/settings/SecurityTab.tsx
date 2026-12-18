@@ -57,6 +57,8 @@ const SECURITY_EVENT_LABELS: Record<SecurityEventType, string> = {
   company_deleted: 'Usunięcie firmy',
   finance_changed: 'Zmiana danych finansowych projektu',
   task_deleted: 'Usunięcie zadania',
+  task_cancelled: 'Anulowanie zadania',
+  task_restored: 'Przywrócenie anulowanego zadania',
   tender_created: 'Utworzenie przetargu',
   tender_updated: 'Aktualizacja przetargu',
   tender_deleted: 'Usunięcie przetargu',

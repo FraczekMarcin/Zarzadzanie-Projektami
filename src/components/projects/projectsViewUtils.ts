@@ -17,7 +17,7 @@ import {
   resolveProjectSubtype,
   resolveProjectType,
 } from '../../utils/projectMeta';
-import { isTaskStatusClosed } from '../../utils/taskMeta';
+import { isTaskCancelled, isTaskCompleted, isTaskStatusClosed } from '../../utils/taskMeta';
 
 export const PROJECTS_VIEW_PREF_KEY = 'oph_pref_projects_view';
 
@@ -111,9 +111,9 @@ export function getProjectTaskMetrics(
   let criticalOpenCount = 0;
 
   for (const t of projectTasks) {
-    if (isTaskStatusClosed(t.status, taskStatuses)) {
+    if (isTaskCompleted(t, taskStatuses)) {
       completedCount += 1;
-    } else if ((t.status as string) !== 'cancelled') {
+    } else if (!isTaskCancelled(t) && !isTaskStatusClosed(t.status, taskStatuses)) {
       openCount += 1;
       if (t.status !== 'waiting' && t.dueDate && t.dueDate < todayIso) {
         overdueCount += 1;

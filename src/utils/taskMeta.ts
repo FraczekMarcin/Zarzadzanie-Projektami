@@ -18,6 +18,7 @@ export const SYSTEM_TASK_STATUS_IDS = new Set([
   'review',
   'blocked',
   'done',
+  'cancelled',
 ]);
 
 export const DEFAULT_TASK_STATUSES: TaskStatusOption[] = [
@@ -75,6 +76,15 @@ export const DEFAULT_TASK_STATUSES: TaskStatusOption[] = [
     isClosed: true,
     isSystem: true,
   },
+  {
+    id: 'cancelled',
+    label: 'Anulowane',
+    color: 'slate',
+    order: 7,
+    isDefault: false,
+    isClosed: true,
+    isSystem: true,
+  },
 ];
 
 export function normalizeTaskStatuses(raw: unknown): TaskStatusOption[] {
@@ -106,18 +116,19 @@ export function normalizeTaskStatuses(raw: unknown): TaskStatusOption[] {
         : defFallback?.order ?? byId.size + 1;
     const isSystem = SYSTEM_TASK_STATUS_IDS.has(id) || Boolean(rawObj.isSystem);
     const isClosed =
-      id === 'done'
+      id === 'done' || id === 'cancelled'
         ? true
         : typeof rawObj.isClosed === 'boolean'
           ? rawObj.isClosed
           : Boolean(defFallback?.isClosed);
+    const isDefault = id === 'cancelled' ? false : Boolean(rawObj.isDefault);
 
     byId.set(id, {
       id,
       label,
       color,
       order,
-      isDefault: Boolean(rawObj.isDefault),
+      isDefault,
       isClosed,
       ...(isSystem ? { isSystem: true } : {}),
     });
@@ -135,6 +146,12 @@ export function normalizeTaskStatuses(raw: unknown): TaskStatusOption[] {
 
   let foundDefault = false;
   for (const item of list) {
+    if (item.id === 'cancelled') {
+      item.isDefault = false;
+      item.isClosed = true;
+      item.isSystem = true;
+      continue;
+    }
     if (item.isDefault && !foundDefault) {
       foundDefault = true;
     } else {
@@ -142,12 +159,19 @@ export function normalizeTaskStatuses(raw: unknown): TaskStatusOption[] {
     }
   }
   if (!foundDefault && list.length > 0) {
-    const todo = list.find((item) => item.id === 'to_do') || list[0];
-    todo.isDefault = true;
+    const todo =
+      list.find((item) => item.id === 'to_do') ||
+      list.find((item) => item.id !== 'cancelled') ||
+      list[0];
+    if (todo && todo.id !== 'cancelled') {
+      todo.isDefault = true;
+    }
   }
 
   if (list.length > 0 && !list.some((item) => !item.isClosed)) {
-    const openCandidate = list.find((item) => item.id === 'to_do') || list.find((item) => item.id !== 'done');
+    const openCandidate =
+      list.find((item) => item.id === 'to_do') ||
+      list.find((item) => item.id !== 'done' && item.id !== 'cancelled');
     if (openCandidate) {
       openCandidate.isClosed = false;
     }
@@ -196,7 +220,7 @@ export function getTaskStatusMeta(
     id,
     label: match?.label || (id === 'cancelled' ? 'Anulowane' : id),
     color,
-    isClosed: match ? Boolean(match.isClosed) : id === 'done',
+    isClosed: match ? Boolean(match.isClosed) : id === 'done' || id === 'cancelled',
     badgeClass: palette.badgeClass,
     textClass: palette.textClass,
     barClass: palette.barClass,
@@ -227,12 +251,22 @@ export function getTaskStatusBorderClass(color: ProjectMetaColorKey): string {
 
 export const resolveTaskStatus = getTaskStatusMeta;
 
+export function isTaskCancelled(
+  taskOrStatus: { status?: unknown } | string | null | undefined
+): boolean {
+  if (!taskOrStatus) return false;
+  if (typeof taskOrStatus === 'string') {
+    return taskOrStatus.trim() === 'cancelled';
+  }
+  return typeof taskOrStatus.status === 'string' && taskOrStatus.status.trim() === 'cancelled';
+}
+
 export function isTaskStatusClosed(
   statusId: string | undefined | null,
   statuses?: readonly TaskStatusOption[] | null
 ): boolean {
   if (!statusId) return false;
-  if (statusId === 'done') return true;
+  if (statusId === 'done' || statusId === 'cancelled') return true;
   const source =
     Array.isArray(statuses) && statuses.length > 0 ? statuses : DEFAULT_TASK_STATUSES;
   const match = source.find((s) => s.id === statusId);
@@ -240,6 +274,21 @@ export function isTaskStatusClosed(
     return Boolean(match.isClosed);
   }
   return false;
+}
+
+export function isTaskCompleted(
+  task: { status?: unknown } | null | undefined,
+  statuses?: readonly TaskStatusOption[] | null
+): boolean {
+  if (!task || isTaskCancelled(task)) return false;
+  if (typeof task.status !== 'string') return false;
+  return isTaskStatusClosed(task.status, statuses);
+}
+
+export function getSelectableTaskStatuses(
+  statuses?: readonly TaskStatusOption[] | null
+): TaskStatusOption[] {
+  return getOrderedTaskStatuses(statuses).filter((s) => s.id !== 'cancelled');
 }
 
 export function isValidTaskStatus(

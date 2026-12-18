@@ -33,8 +33,11 @@ import { useVariables } from '../hooks/useVariables';
 import {
   formatWaitingTaskDeadlineText,
   getOrderedTaskStatuses,
+  getSelectableTaskStatuses,
   getTaskStatusBorderClass,
   getTaskStatusMeta,
+  isTaskCancelled,
+  isTaskCompleted,
   isTaskStatusClosed,
 } from '../utils/taskMeta';
 
@@ -70,20 +73,25 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
     [rawTaskStatuses]
   );
 
+  const selectableStatuses = useMemo(
+    () => getSelectableTaskStatuses(orderedStatuses),
+    [orderedStatuses]
+  );
+
   const allColumns = useMemo(
     () =>
-      orderedStatuses.map((s) => ({
+      selectableStatuses.map((s) => ({
         id: s.id as TaskStatus,
         label: s.label,
         headerColor: getTaskStatusBorderClass(s.color),
         isCompletedCol: Boolean(s.isClosed),
       })),
-    [orderedStatuses]
+    [selectableStatuses]
   );
 
   const flowStatusOrder = useMemo(
-    () => orderedStatuses.filter((s) => s.id !== 'blocked').map((s) => s.id as TaskStatus),
-    [orderedStatuses]
+    () => selectableStatuses.filter((s) => s.id !== 'blocked').map((s) => s.id as TaskStatus),
+    [selectableStatuses]
   );
 
   const canCreateTask = useMemo(() => {
@@ -179,11 +187,14 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
   }, [tasks, selectedProjectId]);
 
   const activeTasks = useMemo(
-    () => projectTasks.filter((t) => !isTaskStatusClosed(t.status, orderedStatuses)),
+    () =>
+      projectTasks.filter(
+        (t) => !isTaskStatusClosed(t.status, orderedStatuses) && !isTaskCancelled(t)
+      ),
     [projectTasks, orderedStatuses]
   );
   const completedTasks = useMemo(
-    () => projectTasks.filter((t) => isTaskStatusClosed(t.status, orderedStatuses)),
+    () => projectTasks.filter((t) => isTaskCompleted(t, orderedStatuses)),
     [projectTasks, orderedStatuses]
   );
 
@@ -249,6 +260,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
   };
 
   const handleMoveStatus = (task: Task, targetStatus: TaskStatus): boolean => {
+    if (isTaskCancelled(task) || isTaskCancelled(targetStatus)) return false;
     const blockerIds = task.blockingTaskIds || task.dependencies || [];
     const unfinishedBlockers = tasks.filter(
       (t) => blockerIds.includes(t.id) && !isTaskStatusClosed(t.status, orderedStatuses)
@@ -488,7 +500,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                       const isOverdue =
                         !isWaiting &&
                         !isClosed &&
-                        (task.status as string) !== 'cancelled' &&
+                        !isTaskCancelled(task) &&
                         task.dueDate < getTodayIso();
                       const isBlocked = task.status === 'blocked';
                       const isOfficialWarning = isApproachingOfficialDeadline(

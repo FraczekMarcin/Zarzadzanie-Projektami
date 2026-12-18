@@ -1,5 +1,5 @@
 import type { TaskStatusOption } from '../types/index.js';
-import { isTaskStatusClosed } from './taskMeta.js';
+import { isTaskCancelled, isTaskCompleted } from './taskMeta.js';
 
 export type ProgressWeighting = 'estimate' | 'equal';
 
@@ -34,7 +34,7 @@ export function normalizeProgressWeighting(raw: unknown): ProgressWeighting {
 }
 
 export function isCancelledTask(task: { status?: unknown } | null | undefined): boolean {
-  return Boolean(task && (task.status as string) === 'cancelled');
+  return isTaskCancelled(task);
 }
 
 function parseIsoDateUtcMs(raw?: string): number | null {
@@ -87,7 +87,8 @@ function clampLeafProgress(
   task: ProgressTaskLike,
   taskStatuses?: readonly TaskStatusOption[] | null
 ): number {
-  if (isTaskStatusClosed(task.status, taskStatuses)) return 100;
+  if (isTaskCancelled(task)) return 0;
+  if (isTaskCompleted(task, taskStatuses)) return 100;
   const raw = Number(task.progress);
   if (!Number.isFinite(raw)) return 0;
   return Math.max(0, Math.min(100, Math.round(raw)));
@@ -99,7 +100,7 @@ function computeWeightedAverage(
 ): number {
   if (entries.length === 0) return 0;
 
-  const allDone = entries.every((entry) => isTaskStatusClosed(entry.status, taskStatuses));
+  const allDone = entries.every((entry) => isTaskCompleted({ status: entry.status }, taskStatuses));
   if (allDone) return 100;
 
   let weightedSum = 0;
@@ -278,7 +279,7 @@ export function getSubtaskProgressSummary(
       (!target || sameProjectScope(t, target))
   );
 
-  const done = direct.filter((t) => isTaskStatusClosed(t.status, taskStatuses)).length;
+  const done = direct.filter((t) => isTaskCompleted(t, taskStatuses)).length;
   const weightLabel = normalizedWeighting === 'equal' ? 'wagi: równe' : 'wagi: godziny';
   return {
     total: direct.length,
@@ -386,8 +387,8 @@ export function reconcileLeafTaskConsistency(
   const taskStatuses = options.taskStatuses;
   const prevStatusStr = typeof options.previousStatus === 'string' ? options.previousStatus : undefined;
   const currStatusStr = typeof task.status === 'string' ? task.status : undefined;
-  const wasClosed = isTaskStatusClosed(prevStatusStr, taskStatuses);
-  const isClosedNow = isTaskStatusClosed(currStatusStr, taskStatuses);
+  const wasClosed = isTaskCompleted({ status: prevStatusStr }, taskStatuses);
+  const isClosedNow = isTaskCompleted({ status: currStatusStr }, taskStatuses);
 
   if (wasClosed && !isClosedNow) {
     let changed = false;

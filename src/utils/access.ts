@@ -181,6 +181,131 @@ export function canDeleteTasks(
   return Boolean(user && user.role === 'admin');
 }
 
+function canManageTaskCancellation(
+  user: {
+    id: string;
+    role?: string;
+    groupIds?: string[];
+    companyIds?: string[];
+    permissionGrants?: any[];
+    permissionDenials?: any[];
+    effectivePermissions?: any[];
+  } | null | undefined,
+  task: {
+    id?: string;
+    projectId?: string;
+    assigneeId?: string | null;
+    reporterId?: string | null;
+    status?: string;
+  } | null | undefined,
+  projectOrContext?:
+    | { id?: string; ownerId?: string | null; memberIds?: string[]; companyId?: string | null }
+    | PermissionCheckContext
+    | {
+        project?: { id?: string; ownerId?: string | null; memberIds?: string[]; companyId?: string | null } | null;
+        permissionConfig?: PermissionConfig | null;
+      }
+    | null,
+  contextArg?: PermissionCheckContext
+): boolean {
+  if (!user || !user.role || !task) return false;
+  if (user.role === 'admin') return true;
+  if (user.role === 'viewer') return false;
+  if (!user.id || task.assigneeId !== user.id) return false;
+
+  let project: { id?: string; ownerId?: string | null; memberIds?: string[]; companyId?: string | null } | null = null;
+  let permConfig: PermissionCheckContext = contextArg;
+
+  if (projectOrContext && typeof projectOrContext === 'object') {
+    const obj = projectOrContext as Record<string, any>;
+    if ('permissionConfig' in obj || 'rolePermissions' in obj) {
+      if (permConfig === undefined) {
+        permConfig = projectOrContext as PermissionCheckContext;
+      }
+      if (obj.project && typeof obj.project === 'object') {
+        project = obj.project;
+      }
+    } else {
+      project = obj as any;
+    }
+  }
+
+  return can(
+    user,
+    'tasks.edit',
+    { type: 'task', task, project: project || null },
+    permConfig
+  );
+}
+
+/**
+ * Sprawdza, czy użytkownik może anulować zadanie:
+ * wyłącznie administrator lub przypisana osoba (assigneeId === user.id, z wyłączeniem viewer).
+ */
+export function canCancelTask(
+  user: {
+    id: string;
+    role?: string;
+    groupIds?: string[];
+    companyIds?: string[];
+    permissionGrants?: any[];
+    permissionDenials?: any[];
+    effectivePermissions?: any[];
+  } | null | undefined,
+  task: {
+    id?: string;
+    projectId?: string;
+    assigneeId?: string | null;
+    reporterId?: string | null;
+    status?: string;
+  } | null | undefined,
+  projectOrContext?:
+    | { id?: string; ownerId?: string | null; memberIds?: string[]; companyId?: string | null }
+    | PermissionCheckContext
+    | {
+        project?: { id?: string; ownerId?: string | null; memberIds?: string[]; companyId?: string | null } | null;
+        permissionConfig?: PermissionConfig | null;
+      }
+    | null,
+  contextArg?: PermissionCheckContext
+): boolean {
+  return canManageTaskCancellation(user, task, projectOrContext, contextArg);
+}
+
+/**
+ * Sprawdza, czy użytkownik może przywrócić anulowane zadanie:
+ * wyłącznie administrator lub przypisana osoba (assigneeId === user.id, z wyłączeniem viewer).
+ */
+export function canRestoreCancelledTask(
+  user: {
+    id: string;
+    role?: string;
+    groupIds?: string[];
+    companyIds?: string[];
+    permissionGrants?: any[];
+    permissionDenials?: any[];
+    effectivePermissions?: any[];
+  } | null | undefined,
+  task: {
+    id?: string;
+    projectId?: string;
+    assigneeId?: string | null;
+    reporterId?: string | null;
+    status?: string;
+  } | null | undefined,
+  projectOrContext?:
+    | { id?: string; ownerId?: string | null; memberIds?: string[]; companyId?: string | null }
+    | PermissionCheckContext
+    | {
+        project?: { id?: string; ownerId?: string | null; memberIds?: string[]; companyId?: string | null } | null;
+        permissionConfig?: PermissionConfig | null;
+      }
+    | null,
+  contextArg?: PermissionCheckContext
+): boolean {
+  return canManageTaskCancellation(user, task, projectOrContext, contextArg);
+}
+
 /**
  * Sprawdza, czy użytkownik ma dostęp do podglądu danego projektu.
  */
@@ -487,6 +612,7 @@ export const FIELD_LIMITS = {
   tagsMaxCount: 30,
   tagLength: 50,
   comment: 5000,
+  cancelReason: 300,
 } as const;
 
 export interface FieldSanitizeOptions {

@@ -395,17 +395,24 @@ describe('P118: Usuwanie zadań wyłącznie przez administratora', () => {
     expect(delBlockerBody.events?.some((e: string) => e.includes('Odblokowano zadanie'))).toBe(true);
 
     // Zadanie anulowane: przypisany developer -> 403, admin -> 200
-    const cancelTaskRes = await fetch(`${ctx.baseUrl}/api/tasks`, {
+    const createForCancelRes = await fetch(`${ctx.baseUrl}/api/tasks`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
       body: JSON.stringify({
         projectId: project.id,
         title: 'Zadanie anulowane',
-        status: 'cancelled',
         assigneeId: dev.user.id,
       }),
     });
-    expect([200, 201]).toContain(cancelTaskRes.status);
+    expect([200, 201]).toContain(createForCancelRes.status);
+    const createdForCancel = (await createForCancelRes.json()).task;
+
+    const cancelTaskRes = await fetch(`${ctx.baseUrl}/api/tasks/${createdForCancel.id}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ expectedRevision: createdForCancel.revision }),
+    });
+    expect(cancelTaskRes.status).toBe(200);
     const cancelledTask = (await cancelTaskRes.json()).task;
 
     const devDelCancelRes = await fetch(`${ctx.baseUrl}/api/tasks/${cancelledTask.id}`, {

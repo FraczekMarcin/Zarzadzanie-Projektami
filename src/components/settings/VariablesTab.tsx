@@ -810,7 +810,9 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
     setEditingTaskStatusId(item.id);
     setEditTaskStatusLabel(item.label);
     setEditTaskStatusColor(item.color);
-    setEditTaskStatusClosed(item.id === 'done' ? true : Boolean(item.isClosed));
+    setEditTaskStatusClosed(
+      item.id === 'done' || item.id === 'cancelled' ? true : Boolean(item.isClosed)
+    );
   };
 
   const handleSaveEditTaskStatus = async (id: string) => {
@@ -826,7 +828,7 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
             ...item,
             label,
             color: editTaskStatusColor,
-            isClosed: id === 'done' ? true : editTaskStatusClosed,
+            isClosed: id === 'done' || id === 'cancelled' ? true : editTaskStatusClosed,
           }
         : item
     );
@@ -837,7 +839,7 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
   };
 
   const handleSetDefaultTaskStatus = async (id: string) => {
-    if (!isAdmin) return;
+    if (!isAdmin || id === 'cancelled') return;
     const updated = taskStatuses.map((item) => ({
       ...item,
       isDefault: item.id === id,
@@ -1964,7 +1966,7 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
                         name="default-task-status"
                         aria-label={`Ustaw stan zadania ${st.label} jako domyślny`}
                         checked={Boolean(st.isDefault)}
-                        disabled={!isAdmin || isSaving}
+                        disabled={!isAdmin || isSaving || st.id === 'cancelled'}
                         onChange={() => handleSetDefaultTaskStatus(st.id)}
                       />
                     </td>
@@ -1972,14 +1974,18 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
                       {isEditing ? (
                         <label
                           className={`inline-flex items-center gap-1 ${
-                            st.id === 'done' ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                            st.id === 'done' || st.id === 'cancelled'
+                              ? 'opacity-60 cursor-not-allowed'
+                              : 'cursor-pointer'
                           }`}
                         >
                           <input
                             type="checkbox"
                             aria-label={`Stan zamknięty dla ${st.label}`}
-                            checked={st.id === 'done' ? true : editTaskStatusClosed}
-                            disabled={st.id === 'done'}
+                            checked={
+                              st.id === 'done' || st.id === 'cancelled' ? true : editTaskStatusClosed
+                            }
+                            disabled={st.id === 'done' || st.id === 'cancelled'}
                             onChange={(e) => setEditTaskStatusClosed(e.target.checked)}
                           />
                           <span className="text-[11px] text-slate-700 dark:text-slate-300">Zamknięty</span>

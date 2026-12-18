@@ -63,7 +63,7 @@ import { sortTasksByPriorityAndDueDate } from './utils/taskSorting';
 import { canViewFinance } from './utils/access';
 import { can, canUserUseCompanyPermission } from './utils/permissions';
 import { getProjectDisplayName, isProjectStatusClosed } from './utils/projectMeta';
-import { isTaskStatusClosed } from './utils/taskMeta';
+import { isTaskCancelled, isTaskStatusClosed } from './utils/taskMeta';
 import { getCompanyBadgeColors } from './utils/colorContrast';
 import { useIsDarkTheme } from './hooks/useIsDarkTheme';
 import { evaluateProjectDeadline, formatWaitingProjectDeadlineText } from './utils/deadlines';
@@ -1102,7 +1102,7 @@ export default function App() {
     (t) =>
       t.priority === 'critical' &&
       !isTaskStatusClosed(t.status, taskStatuses) &&
-      (t.status as string) !== 'cancelled'
+      !isTaskCancelled(t)
   ).length;
   const blockedTasksCount = activeTasks.filter((t) => t.status === 'blocked').length;
   const pendingUsersCount = users.filter((u) => u.isApproved === false).length;
@@ -2413,7 +2413,7 @@ export default function App() {
           const bIds = t.blockingTaskIds || t.dependencies || [];
           return bIds.includes(taskToDelete.id);
         }).length;
-        const isCancelledTask = (taskToDelete.status as string) === 'cancelled';
+        const isCancelledTask = isTaskCancelled(taskToDelete);
 
         return (
           <div

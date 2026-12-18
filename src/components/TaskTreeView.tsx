@@ -39,6 +39,7 @@ import {
   formatWaitingTaskDeadlineText,
   getOrderedTaskStatuses,
   getTaskStatusMeta,
+  isTaskCancelled,
   isTaskStatusClosed,
 } from '../utils/taskMeta';
 
@@ -493,12 +494,12 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
     const isOverdue =
       !isWaiting &&
       !isClosed &&
-      (task.status as string) !== 'cancelled' &&
+      !isTaskCancelled(task) &&
       (task.dueDate ? task.dueDate < today : false);
     const isApproaching =
       !isWaiting &&
       !isClosed &&
-      (task.status as string) !== 'cancelled' &&
+      !isTaskCancelled(task) &&
       !isOverdue &&
       diffDays >= 0 &&
       diffDays <= warningDays;

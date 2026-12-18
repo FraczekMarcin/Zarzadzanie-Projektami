@@ -628,7 +628,14 @@ describe('P69: Spójność postępu i statusu zadania (serwer, migracja, import,
     const parent = await createTask({ title: 'Etap nadrzędny', status: 'in_progress' });
     const sub1 = await createTask({ title: 'Podzadanie A', parentId: parent.id, status: 'in_progress', progress: 40 });
     const sub2 = await createTask({ title: 'Podzadanie B', parentId: parent.id, status: 'to_do', progress: 20 });
-    const cancelledTask = await createTask({ title: 'Anulowane', status: 'cancelled', progress: 30 });
+    const cancelledDraft = await createTask({ title: 'Anulowane', progress: 30 });
+    const cancelRes = await fetch(`${ctx.baseUrl}/api/tasks/${cancelledDraft.id}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ expectedRevision: cancelledDraft.revision }),
+    });
+    expect(cancelRes.status).toBe(200);
+    const cancelledTask = (await cancelRes.json()).task;
 
     // 1. status: 'done' bez podania progress ustawia progress: 100
     const doneRes = await fetch(`${ctx.baseUrl}/api/tasks/${sub1.id}`, {

@@ -8,7 +8,7 @@ export type TaskType =
   | 'task' | 'milestone' | 'bug' | 'feature' | 'phase' // Kompatybilność wsteczna
   | string;
 
-export type TaskStatus = 'to_do' | 'in_progress' | 'review' | 'done' | 'blocked' | 'waiting' | string;
+export type TaskStatus = 'to_do' | 'in_progress' | 'review' | 'done' | 'blocked' | 'waiting' | 'cancelled' | string;
 
 export type UserRole = 'admin' | 'project_manager' | 'developer' | 'tester' | 'viewer';
 
@@ -511,6 +511,10 @@ export interface Task {
   dependencies?: string[]; // Alias for backward compatibility
   parentId?: string; // ID of higher-level parent task in hierarchy
   completedAt?: string;
+  cancelledAt?: string;
+  cancelledBy?: string;
+  cancelReason?: string;
+  cancelledWithParentId?: string;
   tags?: string[];
   costIds?: string[]; // Powiązane koszty
   // Rewizja zasobu (współbieżna synchronizacja)

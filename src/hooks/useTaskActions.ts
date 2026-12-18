@@ -14,7 +14,12 @@ import { canAccessProject, canDeleteTasks, generateTaskCode } from '../utils/acc
 import { can } from '../utils/permissions';
 import { canReparent, reconcileParentCompletionOnReparent } from '../utils/taskTree';
 import { getAppTimezone, getTaskStatuses } from '../utils/variableSettings';
-import { getTaskStatusMeta, isTaskStatusClosed } from '../utils/taskMeta';
+import {
+  getTaskStatusMeta,
+  isTaskCancelled,
+  isTaskCompleted,
+  isTaskStatusClosed,
+} from '../utils/taskMeta';
 import {
   normalizeSubmitError,
   parseApiErrorResponse,
@@ -182,8 +187,8 @@ export function useTaskActions({
     const taskStatuses = getTaskStatuses();
     if (serverTask && serverTask.id) {
       const prevPrimary = prevById.get(serverTask.id);
-      const prevClosed = prevPrimary ? isTaskStatusClosed(prevPrimary.status, taskStatuses) : false;
-      const nextClosed = isTaskStatusClosed(serverTask.status, taskStatuses);
+      const prevClosed = prevPrimary ? isTaskCompleted(prevPrimary, taskStatuses) : false;
+      const nextClosed = isTaskCompleted(serverTask, taskStatuses);
       if (
         prevPrimary &&
         !prevClosed &&
@@ -216,7 +221,7 @@ export function useTaskActions({
     }
 
     const isPrimaryClosed = serverTask
-      ? isTaskStatusClosed(serverTask.status, taskStatuses)
+      ? isTaskCompleted(serverTask, taskStatuses)
       : false;
     const prefix = serverTask?.code
       ? isPrimaryClosed
@@ -929,6 +934,7 @@ export function useTaskActions({
   const handleUpdateStatus = async (taskId: string, newStatus: TaskStatus, immediate = false) => {
     const task = tasks.find((t) => t.id === taskId);
     if (!task) return;
+    if (newStatus === 'cancelled' || isTaskCancelled(task)) return;
 
     const taskStatuses = getTaskStatuses();
     const blockerIds = task.blockingTaskIds || task.dependencies || [];
@@ -951,10 +957,10 @@ export function useTaskActions({
 
     const isParentTask = hasDirectSubtasks(tasks, taskId);
     const nextIsClosed = isTaskStatusClosed(newStatus, taskStatuses);
-    const prevIsClosed = isTaskStatusClosed(task.status, taskStatuses);
+    const prevIsClosed = isTaskCompleted(task, taskStatuses);
     const progress = nextIsClosed
       ? 100
-      : prevIsClosed && task.progress === 100 && (newStatus as string) !== 'cancelled'
+      : prevIsClosed && task.progress === 100 && !isTaskCancelled(newStatus)
         ? 99
         : task.progress;
     const updated: Task = {
@@ -1012,11 +1018,12 @@ export function useTaskActions({
     const task = tasks.find((t) => t.id === taskId);
     if (!task) return;
     if (hasDirectSubtasks(tasks, taskId)) return;
+    if (isTaskCancelled(task)) return;
 
     const taskStatuses = getTaskStatuses();
     const isActivatingWaiting = task.status === 'waiting' && progress > 1;
     const status: TaskStatus =
-      progress === 100 && (task.status as string) !== 'cancelled'
+      progress === 100 && !isTaskCancelled(task)
         ? isTaskStatusClosed(task.status, taskStatuses)
           ? task.status
           : 'done'
@@ -1206,7 +1213,7 @@ export function useTaskActions({
                 t.projectId === task.projectId &&
                 typeof t.parentId === 'string' &&
                 t.parentId.trim() === leaf.id &&
-                (t.status as string) !== 'cancelled'
+                !isTaskCancelled(t)
             );
             return !hasRemainingSubtasks;
           })
@@ -1237,7 +1244,7 @@ export function useTaskActions({
             t.projectId === task.projectId &&
             typeof t.parentId === 'string' &&
             t.parentId.trim() === pid &&
-            (t.status as string) !== 'cancelled'
+            !isTaskCancelled(t)
         );
         if (!hadSubtasksBefore) {
           const prevLeaf = previousTasks.find((t) => t.id === pid);

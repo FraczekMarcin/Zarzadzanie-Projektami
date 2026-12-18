@@ -3,7 +3,7 @@ import {
   type ProgressOptions,
   type ProgressTaskLike,
 } from './progress.js';
-import { isTaskStatusClosed } from './taskMeta.js';
+import { isTaskCancelled, isTaskCompleted } from './taskMeta.js';
 
 export const MAX_TASK_DEPTH = 6;
 
@@ -280,14 +280,14 @@ export function reconcileParentCompletionOnReparent<
     const idx = working.findIndex((t) => t.id === pid && t.projectId === projectId);
     if (idx === -1) continue;
     const parent = working[idx];
-    if (!parent || (parent.status as string) === 'cancelled') continue;
+    if (!parent || isTaskCancelled(parent)) continue;
 
     const directSubtasks = working.filter(
       (t) =>
         t.projectId === projectId &&
         typeof t.parentId === 'string' &&
         t.parentId.trim() === pid &&
-        (t.status as string) !== 'cancelled'
+        !isTaskCancelled(t)
     );
 
     if (directSubtasks.length === 0) {
@@ -295,9 +295,9 @@ export function reconcileParentCompletionOnReparent<
     }
 
     const allDone = directSubtasks.every((s) =>
-      isTaskStatusClosed(s.status, progressOptions.taskStatuses)
+      isTaskCompleted(s, progressOptions.taskStatuses)
     );
-    const parentIsClosed = isTaskStatusClosed(parent.status, progressOptions.taskStatuses);
+    const parentIsClosed = isTaskCompleted(parent, progressOptions.taskStatuses);
     if (allDone && !parentIsClosed) {
       working[idx] = {
         ...parent,
@@ -324,7 +324,7 @@ export function reconcileParentCompletionOnReparent<
 
   for (let i = 0; i < working.length; i += 1) {
     const task = working[i];
-    if (!task || task.projectId !== projectId || (task.status as string) === 'cancelled') continue;
+    if (!task || task.projectId !== projectId || isTaskCancelled(task)) continue;
     const computed = progressMap.get(task.id);
     if (computed !== undefined && task.progress !== computed) {
       working[i] = {

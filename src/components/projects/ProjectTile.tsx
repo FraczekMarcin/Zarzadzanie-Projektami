@@ -9,7 +9,7 @@ import {
   resolveProjectSubtype,
   resolveProjectType,
 } from '../../utils/projectMeta';
-import { isTaskStatusClosed } from '../../utils/taskMeta';
+import { isTaskCancelled, isTaskCompleted, isTaskStatusClosed } from '../../utils/taskMeta';
 import { getCompanyBadgeColors } from '../../utils/colorContrast';
 import { useIsDarkTheme } from '../../hooks/useIsDarkTheme';
 import { evaluateProjectDeadline, formatWaitingProjectDeadlineText } from '../../utils/deadlines';
@@ -86,13 +86,13 @@ export const ProjectTile: React.FC<ProjectTileProps> = ({
   });
 
   const completedTasks = projectTasks.filter((t) =>
-    isTaskStatusClosed(t.status, taskStatuses)
+    isTaskCompleted(t, taskStatuses)
   ).length;
   const criticalTasks = projectTasks.filter(
     (t) =>
       t.priority === 'critical' &&
       !isTaskStatusClosed(t.status, taskStatuses) &&
-      (t.status as string) !== 'cancelled'
+      !isTaskCancelled(t)
   ).length;
 
   const comp = project.companyId

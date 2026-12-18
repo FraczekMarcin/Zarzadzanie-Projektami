@@ -5,7 +5,7 @@ import {
   getTodayIsoInTimezone,
 } from './deadlines.js';
 import { isCancelledTask } from './progress.js';
-import { isTaskStatusClosed } from './taskMeta.js';
+import { isTaskCompleted } from './taskMeta.js';
 import { getDepth } from './taskTree.js';
 
 export const MAX_DEPENDENCY_ITERATIONS = 50;
@@ -117,7 +117,7 @@ function findCyclicTaskIds(
       t &&
       t.id &&
       !isCancelledTask(t) &&
-      !isTaskStatusClosed(t.status, statuses) &&
+      !isTaskCompleted(t, statuses) &&
       t.status !== 'waiting'
   );
   const activeIdSet = new Set(activeNodes.map((t) => t.id));
@@ -302,13 +302,15 @@ export function applyDependencyRules(
       projectById.set(t.id, t);
     }
 
-    // Zbuduj mapę bezpośrednich nieanulowanych podzadań w tym projekcie
+    // Zbuduj mapę bezpośrednich nieanulowanych podzadań oraz zbiór wszystkich rodziców mających jakiekolwiek podzadania (także anulowane)
     const directSubtasksByParent = new Map<string, Task[]>();
+    const allParentIdsWithAnySubtask = new Set<string>();
     for (const t of projectTasks) {
-      if (isCancelledTask(t)) continue;
       const rawParentId = typeof t.parentId === 'string' ? t.parentId.trim() : '';
       if (!rawParentId || rawParentId === t.id) continue;
       if (!projectById.has(rawParentId)) continue;
+      allParentIdsWithAnySubtask.add(rawParentId);
+      if (isCancelledTask(t)) continue;
       const list = directSubtasksByParent.get(rawParentId);
       if (list) {
         list.push(t);
@@ -356,17 +358,23 @@ export function applyDependencyRules(
         if (prev.dueDate !== t.dueDate || prev.startDate !== t.startDate) {
           changedDateTaskIds.add(t.id);
         }
-        if (!arraysEqual(getBlockerIds(prev), getBlockerIds(t))) {
+        const currBlockers = getBlockerIds(t);
+        const blockerWasCancelled = currBlockers.some((bId) => {
+          const prevBlocker = prevById.get(bId);
+          const currBlocker = projectById.get(bId);
+          return Boolean(prevBlocker && !isCancelledTask(prevBlocker) && currBlocker && isCancelledTask(currBlocker));
+        });
+        if (!arraysEqual(getBlockerIds(prev), currBlockers) || blockerWasCancelled) {
           changedBlockersTaskIds.add(t.id);
         }
       }
     }
 
-    // KROK 1A: Ukończenie i ponowne otwarcie zadań liściowych (bez podzadań)
+    // KROK 1A: Ukończenie i ponowne otwarcie zadań liściowych (bez podzadań — także anulowanych)
     for (const task of projectTasks) {
-      if (isCancelledTask(task) || parentIdsWithSubtasks.has(task.id)) continue;
+      if (isCancelledTask(task) || allParentIdsWithAnySubtask.has(task.id)) continue;
 
-      const isClosedNow = isTaskStatusClosed(task.status, statuses);
+      const isClosedNow = isTaskCompleted(task, statuses);
       const isProgress100 = Number(task.progress) === 100;
       const isCompletedNow = isClosedNow || isProgress100;
       const prev = prevById.get(task.id);
@@ -374,12 +382,12 @@ export function applyDependencyRules(
       const wasCompletedBefore = hasPreviousSnapshot
         ? Boolean(
             prev &&
-              (isTaskStatusClosed(prev.status, statuses) || Number(prev.progress) === 100)
+              (isTaskCompleted(prev, statuses) || (!isCancelledTask(prev) && Number(prev.progress) === 100))
           )
         : Boolean(task.completedAt && isClosedNow);
 
       const wasClosedStatusBefore = hasPreviousSnapshot
-        ? Boolean(prev && isTaskStatusClosed(prev.status, statuses))
+        ? Boolean(prev && isTaskCompleted(prev, statuses))
         : Boolean(task.completedAt);
 
       if (isCompletedNow && !wasCompletedBefore) {
@@ -400,7 +408,7 @@ export function applyDependencyRules(
       }
     }
 
-    // KROK 1B: Zadania nadrzędne (bottom-up: najgłębsze dzieci przed rodzicami)
+    // KROK 1B: Zadania nadrzędne (bottom-up: najgłębsze dzieci przed rodzicami; wymaga >= 1 nieanulowanego podzadania)
     if (!options.skipParentAutoCompletion && parentIdsWithSubtasks.size > 0) {
       const sortedParentIds = Array.from(parentIdsWithSubtasks).sort(
         (a, b) => getDepth(projectTasks, b) - getDepth(projectTasks, a)
@@ -414,12 +422,12 @@ export function applyDependencyRules(
         if (directSubtasks.length === 0) continue;
 
         const allSubtasksClosed = directSubtasks.every((s) =>
-          isTaskStatusClosed(s.status, statuses)
+          isTaskCompleted(s, statuses)
         );
         const prevParent = prevById.get(parent.id);
-        const isParentClosedNow = isTaskStatusClosed(parent.status, statuses);
+        const isParentClosedNow = isTaskCompleted(parent, statuses);
         const wasParentClosedBefore = hasPreviousSnapshot
-          ? Boolean(prevParent && isTaskStatusClosed(prevParent.status, statuses))
+          ? Boolean(prevParent && isTaskCompleted(prevParent, statuses))
           : Boolean(parent.completedAt && isParentClosedNow);
 
         if (allSubtasksClosed) {
@@ -469,7 +477,7 @@ export function applyDependencyRules(
       for (const task of projectTasks) {
         if (
           isCancelledTask(task) ||
-          isTaskStatusClosed(task.status, statuses) ||
+          isTaskCompleted(task, statuses) ||
           task.status === 'waiting' ||
           cyclicIds.has(task.id)
         ) {
@@ -483,28 +491,47 @@ export function applyDependencyRules(
           .filter((b): b is Task => Boolean(b) && !isCancelledTask(b));
 
         if (blockers.length === 0) {
-          // Jeśli zadanie miało wcześniej blokujące w tym projekcie (np. zostały usunięte) i było 'blocked' -> odblokuj
-          if (hasPreviousSnapshot && !isParent && task.status === 'blocked') {
-            const prev = prevById.get(task.id);
+          // Jeśli zadanie miało wcześniej blokujące w tym projekcie (usunięte lub anulowane) i było 'blocked' -> odblokuj i przelicz daty
+          if (!isParent && task.status === 'blocked') {
+            const hasCancelledBlockerInProject = blockerIds.some((bId) => {
+              const bt = projectById.get(bId);
+              return Boolean(bt && isCancelledTask(bt));
+            });
+            const prev = hasPreviousSnapshot ? prevById.get(task.id) : undefined;
             const prevValidBlockersCount = prev
               ? getBlockerIds(prev).filter((bId) => {
                   const pt = prevById.get(bId);
                   return Boolean(pt && pt.projectId === task.projectId && !isCancelledTask(pt));
                 }).length
               : 0;
-            if (prevValidBlockersCount > 0) {
+            if (hasCancelledBlockerInProject || (hasPreviousSnapshot && prevValidBlockersCount > 0)) {
               task.status = 'to_do';
+              const duration = resolveTaskDuration(task);
+              const newStart = todayIso;
+              const newDue = calculateDueDateFromDuration(newStart, duration);
+              if (
+                task.startDate !== newStart ||
+                task.dueDate !== newDue ||
+                task.durationDays !== duration
+              ) {
+                task.startDate = newStart;
+                task.dueDate = newDue;
+                task.durationDays = duration;
+                changedDateTaskIds.add(task.id);
+              }
               changedInPass = true;
               pushOrReplaceEvent(
                 `unblock:${task.id}`,
-                `Odblokowano zadanie ${formatTaskLabel(task)}: usunięto zadania blokujące, status Do zrobienia.`
+                hasCancelledBlockerInProject
+                  ? `Odblokowano zadanie ${formatTaskLabel(task)}: poprzednik anulowany, start ${newStart}, status Do zrobienia.`
+                  : `Odblokowano zadanie ${formatTaskLabel(task)}: usunięto zadania blokujące, status Do zrobienia.`
               );
             }
           }
           continue;
         }
 
-        const allBlockersClosed = blockers.every((b) => isTaskStatusClosed(b.status, statuses));
+        const allBlockersClosed = blockers.every((b) => isTaskCompleted(b, statuses));
         let maxBlockerDueDate = '';
         let latestBlocker: Task | null = null;
         for (const b of blockers) {

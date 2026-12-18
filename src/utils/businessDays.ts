@@ -1,7 +1,7 @@
 import type { Task, TaskStatusOption } from '../types/index.js';
 import { getTodayIso } from './today.js';
 import { isPolishHoliday } from './polishHolidays.js';
-import { isTaskStatusClosed } from './taskMeta.js';
+import { isTaskCancelled, isTaskStatusClosed } from './taskMeta.js';
 
 /**
  * Checks if a given Date is a working business day (not weekend and not a Polish statutory public holiday).
@@ -90,7 +90,7 @@ export function isApproachingOfficialDeadline(
   if (
     !task.isOfficialDeadline ||
     task.status === 'waiting' ||
-    (task.status as string) === 'cancelled' ||
+    isTaskCancelled(task) ||
     isTaskStatusClosed(task.status, taskStatuses)
   ) {
     return false;

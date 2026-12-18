@@ -14,7 +14,10 @@ import { useVariables } from '../hooks/useVariables';
 import {
   formatWaitingTaskDeadlineText,
   getOrderedTaskStatuses,
+  getSelectableTaskStatuses,
   getTaskStatusMeta,
+  isTaskCancelled,
+  isTaskCompleted,
   isTaskStatusClosed,
 } from '../utils/taskMeta';
 import { 
@@ -265,7 +268,10 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   const gCalUrl = generateGoogleCalendarUrl(task, project);
 
   const isWaiting = task.status === 'waiting';
+  const isCancelled = isTaskCancelled(task);
   const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
+  const isCompleted = isTaskCompleted(task, orderedStatuses);
+  const selectableStatuses = getSelectableTaskStatuses(orderedStatuses);
   const isOfficialApproaching = isApproachingOfficialDeadline(task, undefined, orderedStatuses);
 
   // Blocker dependencies analysis
@@ -289,6 +295,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   const hasDerivedProgress = subtaskProgressSummary.total > 0;
 
   const handleStatusChange = (newStatus: TaskStatus) => {
+    if (isCancelled || isTaskCancelled(newStatus)) return;
     setErrorMessage(null);
     if (
       (newStatus === 'in_progress' ||
@@ -545,17 +552,25 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
 
                     <div className="flex items-center gap-2 shrink-0">
                       {(() => {
-                        const blockerClosed = isTaskStatusClosed(b.status, orderedStatuses);
+                        const blockerCompleted = isTaskCompleted(b, orderedStatuses);
+                        const blockerCancelled = isTaskCancelled(b);
+                        const blockerClosed = blockerCompleted || blockerCancelled;
                         const blockerLabel = getTaskStatusMeta(b.status, orderedStatuses).label;
                         return (
                           <span
                             className={`font-mono text-[10px] px-2 py-0.5 rounded font-medium ${
-                              blockerClosed
+                              blockerCompleted
                                 ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-bold'
+                                : blockerClosed
+                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                                 : 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300'
                             }`}
                           >
-                            {blockerClosed ? `${blockerLabel} ✓` : `Status: ${blockerLabel}`}
+                            {blockerCompleted
+                              ? `${blockerLabel} ✓`
+                              : blockerCancelled
+                              ? blockerLabel
+                              : `Status: ${blockerLabel}`}
                           </span>
                         );
                       })()}
@@ -617,7 +632,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                 </div>
               )}
             </div>
-            {(task.startedAt || isClosed || task.completedAt) && (
+            {(task.startedAt || ((isCompleted || task.completedAt) && !isCancelled)) && (
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono font-semibold">
                 {task.startedAt && (
                   <div
@@ -627,7 +642,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                     Rozpoczęte: {task.startedAt.slice(0, 10)}
                   </div>
                 )}
-                {(isClosed || task.completedAt) && (
+                {(isCompleted || task.completedAt) && !isCancelled && (
                   <div
                     data-testid="task-completed-at"
                     className="text-emerald-800 dark:text-emerald-300"
@@ -671,15 +686,16 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               <select
                 id={`${baseId}-status`}
                 value={task.status || 'to_do'}
+                disabled={isCancelled}
                 onChange={(e) => handleStatusChange(e.target.value as TaskStatus)}
-                className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 font-medium focus:ring-1 focus:ring-sky-500"
+                className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 font-medium focus:ring-1 focus:ring-sky-500 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {orderedStatuses.map((st) => (
+                {selectableStatuses.map((st) => (
                   <option key={st.id} value={st.id}>
                     {st.label}
                   </option>
                 ))}
-                {task.status && !orderedStatuses.some((s) => s.id === task.status) && (
+                {task.status && !selectableStatuses.some((s) => s.id === task.status) && (
                   <option value={task.status}>
                     {getTaskStatusMeta(task.status, orderedStatuses).label}
                   </option>
@@ -708,14 +724,14 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                 min={0}
                 max={100}
                 step={5}
-                disabled={hasDerivedProgress}
+                disabled={hasDerivedProgress || isCancelled}
                 title={hasDerivedProgress ? subtaskProgressSummary.tooltip : undefined}
                 value={task.progress || 0}
                 onChange={(e) => {
-                  if (hasDerivedProgress) return;
+                  if (hasDerivedProgress || isCancelled) return;
                   onUpdateProgress(task.id, Number(e.target.value));
                 }}
-                className={`w-full accent-sky-600 ${hasDerivedProgress ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                className={`w-full accent-sky-600 ${hasDerivedProgress || isCancelled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
               />
               {hasDerivedProgress && (
                 <div
@@ -740,7 +756,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                   <span>Podzadania w drzewie zależności ({subtasks.length})</span>
                 </span>
                 <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400">
-                  {subtasks.filter((s) => isTaskStatusClosed(s.status, orderedStatuses)).length}/{subtasks.length} ukończone
+                  {subtasks.filter((s) => isTaskCompleted(s, orderedStatuses)).length}/{subtasks.length} ukończone
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 dark:text-slate-400">
@@ -748,7 +764,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               </p>
               <div className="space-y-1">
                 {subtasks.map((st) => {
-                  const subClosed = isTaskStatusClosed(st.status, orderedStatuses);
+                  const subCompleted = isTaskCompleted(st, orderedStatuses);
                   const subLabel = getTaskStatusMeta(st.status, orderedStatuses).label;
                   return (
                     <div
@@ -761,12 +777,12 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                       </div>
                       <span
                         className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
-                          subClosed
+                          subCompleted
                             ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-bold'
                             : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                         }`}
                       >
-                        {subClosed ? `${subLabel} ✓` : subLabel}
+                        {subCompleted ? `${subLabel} ✓` : subLabel}
                       </span>
                     </div>
                   );

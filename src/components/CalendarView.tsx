@@ -26,6 +26,7 @@ import { useVariables } from '../hooks/useVariables';
 import {
   getOrderedTaskStatuses,
   getTaskStatusMeta,
+  isTaskCancelled,
   isTaskStatusClosed,
 } from '../utils/taskMeta';
 
@@ -326,7 +327,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   const isOverdue =
                     !isWaiting &&
                     !isClosed &&
-                    (task.status as string) !== 'cancelled' &&
+                    !isTaskCancelled(task) &&
                     task.dueDate < todayStr;
                   const isMilestone = task.type === 'milestone';
 

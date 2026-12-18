@@ -34,6 +34,8 @@ import {
   formatWaitingTaskDeadlineText,
   getOrderedTaskStatuses,
   getTaskStatusMeta,
+  isTaskCancelled,
+  isTaskCompleted,
   isTaskStatusClosed,
 } from '../utils/taskMeta';
 
@@ -96,11 +98,14 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
   }, [tasks, selectedProjectId]);
 
   const activeCount = useMemo(
-    () => projectTasks.filter((t) => !isTaskStatusClosed(t.status, orderedStatuses)).length,
+    () =>
+      projectTasks.filter(
+        (t) => !isTaskStatusClosed(t.status, orderedStatuses) && !isTaskCancelled(t)
+      ).length,
     [projectTasks, orderedStatuses]
   );
   const completedCount = useMemo(
-    () => projectTasks.filter((t) => isTaskStatusClosed(t.status, orderedStatuses)).length,
+    () => projectTasks.filter((t) => isTaskCompleted(t, orderedStatuses)).length,
     [projectTasks, orderedStatuses]
   );
 
@@ -109,9 +114,11 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
     return projectTasks
       .filter((t) => {
         const closed = isTaskStatusClosed(t.status, orderedStatuses);
+        const completed = isTaskCompleted(t, orderedStatuses);
+        const cancelled = isTaskCancelled(t);
         // Separation of completed tasks:
-        if (viewFilter === 'active' && closed) return false;
-        if (viewFilter === 'completed' && !closed) return false;
+        if (viewFilter === 'active' && (closed || cancelled)) return false;
+        if (viewFilter === 'completed' && !completed) return false;
 
         if (statusFilter !== 'all' && t.status !== statusFilter) return false;
         if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
@@ -444,11 +451,13 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                 const project = projects.find((p) => p.id === task.projectId);
                 const priorityMeta = getPriorityStyle(task.priority);
                 const isWaiting = task.status === 'waiting';
+                const isCancelled = isTaskCancelled(task);
+                const isCompleted = isTaskCompleted(task, orderedStatuses);
                 const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
                 const isOverdue =
                   !isWaiting &&
                   !isClosed &&
-                  (task.status as string) !== 'cancelled' &&
+                  !isCancelled &&
                   task.dueDate < getTodayIso();
                 const isBlocked = task.status === 'blocked';
                 const isOfficialWarning = isApproachingOfficialDeadline(
@@ -598,8 +607,10 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                           <div
                             style={{ width: `${task.progress}%` }}
                             className={`h-full ${
-                              isClosed
+                              isCompleted
                                 ? 'bg-emerald-500'
+                                : isCancelled
+                                ? 'bg-slate-400'
                                 : isBlocked
                                 ? 'bg-rose-500'
                                 : isWaiting
@@ -619,35 +630,36 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                         const missingTaskPermMsg = 'Brak uprawnienia: tasks.edit. Poproś administratora.';
                         return (
                           <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
-                            {isClosed ? (
-                              <button
-                                type="button"
-                                disabled={!canEditRowTask}
-                                onClick={() => {
-                                  if (!canEditRowTask) return;
-                                  onUpdateStatus(task.id, 'in_progress');
-                                }}
-                                className="p-1 text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 disabled:opacity-40 disabled:cursor-not-allowed rounded transition-colors"
-                                title={canEditRowTask ? 'Przywróć zadanie do aktywnych' : missingTaskPermMsg}
-                                aria-label={`Przywróć zadanie ${task.code} do aktywnych`}
-                              >
-                                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={!canEditRowTask}
-                                onClick={() => {
-                                  if (!canEditRowTask) return;
-                                  onUpdateStatus(task.id, 'done');
-                                }}
-                                className="p-1 text-slate-600 dark:text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed rounded transition-colors"
-                                title={canEditRowTask ? 'Oznacz jako ukończone' : missingTaskPermMsg}
-                                aria-label={`Oznacz zadanie ${task.code} jako ukończone`}
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                            )}
+                            {!isCancelled &&
+                              (isClosed ? (
+                                <button
+                                  type="button"
+                                  disabled={!canEditRowTask}
+                                  onClick={() => {
+                                    if (!canEditRowTask) return;
+                                    onUpdateStatus(task.id, 'in_progress');
+                                  }}
+                                  className="p-1 text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 disabled:opacity-40 disabled:cursor-not-allowed rounded transition-colors"
+                                  title={canEditRowTask ? 'Przywróć zadanie do aktywnych' : missingTaskPermMsg}
+                                  aria-label={`Przywróć zadanie ${task.code} do aktywnych`}
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={!canEditRowTask}
+                                  onClick={() => {
+                                    if (!canEditRowTask) return;
+                                    onUpdateStatus(task.id, 'done');
+                                  }}
+                                  className="p-1 text-slate-600 dark:text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed rounded transition-colors"
+                                  title={canEditRowTask ? 'Oznacz jako ukończone' : missingTaskPermMsg}
+                                  aria-label={`Oznacz zadanie ${task.code} jako ukończone`}
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                              ))}
 
                             <a
                               href={gCalUrl}

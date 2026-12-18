@@ -28,6 +28,7 @@ import { useVariables } from '../hooks/useVariables';
 import {
   formatWaitingTaskDeadlineText,
   getOrderedTaskStatuses,
+  isTaskCancelled,
   isTaskStatusClosed,
 } from '../utils/taskMeta';
 
@@ -527,7 +528,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                 const isOverdue =
                   !isWaiting &&
                   !isClosed &&
-                  (task.status as string) !== 'cancelled' &&
+                  !isTaskCancelled(task) &&
                   task.dueDate < todayStr;
                 const isOfficialWarning = isApproachingOfficialDeadline(task, undefined, orderedStatuses);
                 const businessDaysRemaining = getBusinessDaysRemaining(task.dueDate);
