@@ -168,7 +168,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
       return;
     }
 
-    if (!allTasksDone && projectTasks.length > 0) {
+    if (!allTasksDone && nonCancelledTasksCount > 0) {
       setShowArchiveConfirm(true);
     } else {
       if (onArchiveProject) onArchiveProject(project);
@@ -284,7 +284,7 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                 <div className="space-y-1">
                   <h4 className="font-bold text-sm">Ostrzeżenie: Projekt posiada nieukończone zadania</h4>
                   <p className="text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
-                    W projekcie pozostało {projectTasks.length - completedTasksCount} zadań nieoznaczonych jako zakończone.
+                    W projekcie pozostało {Math.max(0, nonCancelledTasksCount - completedTasksCount)} zadań nieoznaczonych jako zakończone.
                     Czy jako Administrator na pewno chcesz przenieść ten projekt do archiwum?
                   </p>
                 </div>
@@ -553,10 +553,10 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
             <div className="flex items-center justify-between">
               <h4 className="font-bold text-slate-700 dark:text-slate-200 text-xs flex items-center gap-1.5 uppercase tracking-wider">
                 <Layers className="w-4 h-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-                <span>Stan realizacji zadań projektu ({projectTasks.length})</span>
+                <span>Stan realizacji zadań projektu ({nonCancelledTasksCount})</span>
               </h4>
               <span className="font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                Ukończono: {completedTasksCount}/{projectTasks.length}
+                Ukończono: {completedTasksCount}/{nonCancelledTasksCount}
               </span>
             </div>
 

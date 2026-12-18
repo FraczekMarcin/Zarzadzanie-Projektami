@@ -9,6 +9,11 @@ import { useDeepLink } from './hooks/useDeepLink';
 import { useDismissOnOutsideClick } from './hooks/useDismissOnOutsideClick';
 import type { FormSubmitResult } from './hooks/useFormSubmit';
 import { ScrollRegion } from './components/ScrollRegion';
+import { TaskCancelModal, TaskRestoreModal } from './components/TaskCancelRestoreModals';
+import {
+  getShowCancelledTasksPreference,
+  setShowCancelledTasksPreference,
+} from './utils/taskCancelUi';
 
 // Leniwe ładowanie widoków oraz ciężkich modali/szuflad (optymalizacja początkowego rozmiaru paczki)
 const loadLoginGate = () => import('./components/LoginGate').then((m) => ({ default: m.LoginGate }));
@@ -259,6 +264,13 @@ export default function App() {
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('theme');
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getThemePreference());
+  const [showCancelledTasks, setShowCancelledTasks] = useState<boolean>(() =>
+    getShowCancelledTasksPreference()
+  );
+  const handleToggleShowCancelledTasks = useCallback((next: boolean) => {
+    setShowCancelledTasks(next);
+    setShowCancelledTasksPreference(next);
+  }, []);
   const isDarkTheme = useIsDarkTheme();
   const { projectStatuses, projectDeadline, taskStatuses } = useVariables();
   const appTimezone = useAppTimezone();
@@ -662,6 +674,19 @@ export default function App() {
     deleteTaskError,
     isDeletingTask,
     confirmDeleteTask,
+    handleRequestCancelTask,
+    taskToCancel,
+    setTaskToCancel,
+    cancelTaskError,
+    clearCancelTaskError,
+    isCancellingTask,
+    confirmCancelTask,
+    handleRequestRestoreTask,
+    taskToRestore,
+    setTaskToRestore,
+    restoreTaskError,
+    isRestoringTask,
+    confirmRestoreTask,
     handleUpdateStatus,
     handleUpdateProgress,
     handleUpdateTaskFields,
@@ -2009,6 +2034,8 @@ export default function App() {
               users={users}
               currentUser={currentUser}
               selectedProjectId={selectedProjectId}
+              showCancelledTasks={showCancelledTasks}
+              onToggleShowCancelledTasks={handleToggleShowCancelledTasks}
               onSelectTask={handleSelectTask}
               onOpenNewTask={() => handleOpenNewTask()}
             />
@@ -2022,6 +2049,8 @@ export default function App() {
               users={users}
               currentUser={currentUser}
               selectedProjectId={selectedProjectId}
+              showCancelledTasks={showCancelledTasks}
+              onToggleShowCancelledTasks={handleToggleShowCancelledTasks}
               onSelectTask={handleSelectTask}
               onOpenNewTaskWithDate={(dateStr) => handleOpenNewTask(dateStr)}
             />
@@ -2035,9 +2064,13 @@ export default function App() {
               users={users}
               currentUser={currentUser}
               selectedProjectId={selectedProjectId}
+              showCancelledTasks={showCancelledTasks}
+              onToggleShowCancelledTasks={handleToggleShowCancelledTasks}
               onSelectTask={handleSelectTask}
               onOpenNewTask={() => handleOpenNewTask()}
               onDeleteTask={handleDeleteTask}
+              onCancelTask={handleRequestCancelTask}
+              onRestoreTask={handleRequestRestoreTask}
               onUpdateStatus={handleUpdateStatus}
             />
           )}
@@ -2050,6 +2083,8 @@ export default function App() {
               users={users}
               currentUser={currentUser}
               selectedProjectId={selectedProjectId}
+              showCancelledTasks={showCancelledTasks}
+              onToggleShowCancelledTasks={handleToggleShowCancelledTasks}
               onSelectProject={(projId) => setSelectedProjectId(projId)}
               onSelectTask={handleSelectTask}
               onAddTask={(projId, parentTaskId) => handleOpenNewTask(undefined, parentTaskId, projId)}
@@ -2066,6 +2101,8 @@ export default function App() {
               users={users}
               currentUser={currentUser}
               selectedProjectId={selectedProjectId}
+              showCancelledTasks={showCancelledTasks}
+              onToggleShowCancelledTasks={handleToggleShowCancelledTasks}
               recentlyUnblockedTaskIds={recentlyUnblockedTaskIds}
               onSelectTask={handleSelectTask}
               onOpenNewTask={() => handleOpenNewTask()}
@@ -2236,6 +2273,8 @@ export default function App() {
               handleOpenEditTask(task);
             }}
             onDeleteTask={handleDeleteTask}
+            onCancelTask={handleRequestCancelTask}
+            onRestoreTask={handleRequestRestoreTask}
             onUpdateStatus={handleUpdateStatus}
             onUpdateProgress={handleUpdateProgress}
             onUpdateTaskFields={handleUpdateTaskFields}
@@ -2491,6 +2530,30 @@ export default function App() {
           </div>
         );
       })()}
+
+      <TaskCancelModal
+        task={taskToCancel}
+        allTasks={tasks}
+        taskStatuses={taskStatuses}
+        isSubmitting={isCancellingTask}
+        error={cancelTaskError}
+        onClearError={clearCancelTaskError}
+        onClose={() => {
+          if (!isCancellingTask) setTaskToCancel(null);
+        }}
+        onConfirm={confirmCancelTask}
+      />
+
+      <TaskRestoreModal
+        task={taskToRestore}
+        allTasks={tasks}
+        isSubmitting={isRestoringTask}
+        error={restoreTaskError}
+        onClose={() => {
+          if (!isRestoringTask) setTaskToRestore(null);
+        }}
+        onConfirm={confirmRestoreTask}
+      />
 
       {/* Grupa A: Dependency Events Details Modal */}
       {dependencyEventsModal && (

@@ -1957,6 +1957,11 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
                               Bez licznika dni i ostrzeżeń; po przekroczeniu 1% postępu przechodzi w W toku
                             </p>
                           )}
+                          {st.id === 'cancelled' && (
+                            <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                              Ustawiany tylko akcją Anuluj zadanie
+                            </p>
+                          )}
                         </div>
                       )}
                     </td>

@@ -20,14 +20,20 @@ import {
   Filter,
   Lock,
   RotateCcw,
-  ShieldAlert
+  ShieldAlert,
+  Ban
 } from 'lucide-react';
 import { isApproachingOfficialDeadline, getBusinessDaysRemaining } from '../utils/businessDays';
 import { getTodayIso } from '../utils/today';
 import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
 import { ProjectNameLabel } from './ProjectNameLabel';
-import { canDeleteTasks } from '../utils/access';
+import { canCancelTask, canDeleteTasks, canRestoreCancelledTask } from '../utils/access';
+import {
+  formatTaskCancelledDate,
+  getShowCancelledTasksPreference,
+  setShowCancelledTasksPreference,
+} from '../utils/taskCancelUi';
 import { can, canUserUseCompanyPermission } from '../utils/permissions';
 import { useVariables } from '../hooks/useVariables';
 import {
@@ -46,9 +52,13 @@ interface TaskListViewProps {
   users: User[];
   currentUser?: User | null;
   selectedProjectId: string | null;
+  showCancelledTasks?: boolean;
+  onToggleShowCancelledTasks?: (show: boolean) => void;
   onSelectTask: (task: Task) => void;
   onOpenNewTask: () => void;
   onDeleteTask: (taskId: string) => void;
+  onCancelTask?: (taskId: string) => void;
+  onRestoreTask?: (taskId: string) => void;
   onUpdateStatus: (taskId: string, newStatus: TaskStatus) => void;
 }
 
@@ -59,9 +69,13 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
   users,
   currentUser,
   selectedProjectId,
+  showCancelledTasks,
+  onToggleShowCancelledTasks,
   onSelectTask,
   onOpenNewTask,
   onDeleteTask,
+  onCancelTask,
+  onRestoreTask,
   onUpdateStatus,
 }) => {
   const isDark = useIsDarkTheme();
@@ -76,6 +90,19 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
   const [priorityFilter, setPriorityFilter] = useState<Priority | 'all'>('all');
   const [sortBy, setSortBy] = useState<'dueDate' | 'priority' | 'progress' | 'code' | 'durationDays'>('priority');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
+  const [localShowCancelled, setLocalShowCancelled] = useState<boolean>(() =>
+    getShowCancelledTasksPreference()
+  );
+  const effectiveShowCancelled =
+    showCancelledTasks !== undefined ? showCancelledTasks : localShowCancelled;
+  const handleToggleCancelled = (next: boolean) => {
+    if (onToggleShowCancelledTasks) {
+      onToggleShowCancelledTasks(next);
+    } else {
+      setLocalShowCancelled(next);
+      setShowCancelledTasksPreference(next);
+    }
+  };
 
   const canCreateTask = useMemo(() => {
     if (!currentUser) return true;
@@ -108,6 +135,10 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
     () => projectTasks.filter((t) => isTaskCompleted(t, orderedStatuses)).length,
     [projectTasks, orderedStatuses]
   );
+  const cancelledCount = useMemo(
+    () => projectTasks.filter((t) => isTaskCancelled(t)).length,
+    [projectTasks]
+  );
 
   // Filter tasks
   const filteredTasks = useMemo(() => {
@@ -116,9 +147,11 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
         const closed = isTaskStatusClosed(t.status, orderedStatuses);
         const completed = isTaskCompleted(t, orderedStatuses);
         const cancelled = isTaskCancelled(t);
-        // Separation of completed tasks:
-        if (viewFilter === 'active' && (closed || cancelled)) return false;
         if (viewFilter === 'completed' && !completed) return false;
+        if (cancelled && !effectiveShowCancelled) return false;
+        if (viewFilter === 'active' && ((closed && !cancelled) || (!effectiveShowCancelled && cancelled))) {
+          return false;
+        }
 
         if (statusFilter !== 'all' && t.status !== statusFilter) return false;
         if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
@@ -158,7 +191,7 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
         if (pA !== pB) return pB - pA;
         return (a.dueDate || '').localeCompare(b.dueDate || '');
       });
-  }, [projectTasks, viewFilter, statusFilter, priorityFilter, searchQuery, sortBy, sortOrder, orderedStatuses]);
+  }, [projectTasks, viewFilter, statusFilter, priorityFilter, searchQuery, sortBy, sortOrder, orderedStatuses, effectiveShowCancelled]);
 
   const toggleSort = (field: 'dueDate' | 'priority' | 'progress' | 'code' | 'durationDays') => {
     if (sortBy === field) {
@@ -214,6 +247,14 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
 
   const getStatusBadge = (status: TaskStatus) => {
     const meta = getTaskStatusMeta(status, orderedStatuses);
+    if (isTaskCancelled(status)) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold border bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-600">
+          <Ban className="w-3 h-3 shrink-0" aria-hidden="true" />
+          <span>{meta.label}</span>
+        </span>
+      );
+    }
     return (
       <span className={`px-2 py-0.5 rounded text-[11px] font-medium border ${meta.badgeClass}`}>
         {meta.label}
@@ -225,6 +266,7 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
     (viewFilter !== 'active' ? 1 : 0) +
     (statusFilter !== 'all' ? 1 : 0) +
     (priorityFilter !== 'all' ? 1 : 0) +
+    (!effectiveShowCancelled ? 1 : 0) +
     (searchQuery.trim() ? 1 : 0);
 
   return (
@@ -320,7 +362,18 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={effectiveShowCancelled}
+                onChange={(e) => handleToggleCancelled(e.target.checked)}
+                data-testid="toggle-show-cancelled-tasks"
+                className="rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500"
+              />
+              <span>Pokaż anulowane ({cancelledCount})</span>
+            </label>
+
             {/* Status Filter */}
             {viewFilter === 'all' && (
               <select
@@ -459,12 +512,10 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                   !isClosed &&
                   !isCancelled &&
                   task.dueDate < getTodayIso();
-                const isBlocked = task.status === 'blocked';
-                const isOfficialWarning = isApproachingOfficialDeadline(
-                  task,
-                  undefined,
-                  orderedStatuses
-                );
+                const isBlocked = !isCancelled && task.status === 'blocked';
+                const isOfficialWarning =
+                  !isCancelled &&
+                  isApproachingOfficialDeadline(task, undefined, orderedStatuses);
                 const businessDaysRemaining = getBusinessDaysRemaining(task.dueDate);
                 const gCalUrl = generateGoogleCalendarUrl(task, project);
 
@@ -473,48 +524,65 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                     key={task.id}
                     data-testid="task-list-row"
                     data-task-id={task.id}
+                    data-cancelled={isCancelled ? 'true' : undefined}
                     onClick={() => onSelectTask(task)}
-                    className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors ${
-                      isBlocked ? 'task-blocked-style' : ''
-                    } ${isOfficialWarning ? 'animate-official-deadline' : ''}`}
+                    className={`cursor-pointer transition-colors ${
+                      isCancelled
+                        ? 'bg-slate-100/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                    } ${isBlocked ? 'task-blocked-style' : ''} ${
+                      isOfficialWarning ? 'animate-official-deadline' : ''
+                    }`}
                   >
                     <td className="py-2.5 px-4 text-center">
                       <div className="flex items-center justify-center">
-                        {getTypeIcon(task.type)}
+                        {isCancelled ? (
+                          <Ban className="w-4 h-4 text-slate-600 dark:text-slate-300" aria-hidden="true" />
+                        ) : (
+                          getTypeIcon(task.type)
+                        )}
                         <span className="sr-only">{getTypeLabel(task.type)}</span>
                       </div>
                     </td>
 
-                    <td className="py-2.5 px-3 font-mono font-semibold text-slate-600 dark:text-slate-400">
+                    <td className="py-2.5 px-3 font-mono font-semibold text-slate-700 dark:text-slate-300">
                       {task.code}
                     </td>
 
                     <td className="py-2.5 px-4 font-medium text-slate-900 dark:text-white">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             onSelectTask(task);
                           }}
-                          className="text-left hover:text-sky-700 dark:hover:text-sky-400 hover:underline focus:underline"
+                          className={`text-left hover:underline focus:underline ${
+                            isCancelled
+                              ? 'line-through text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                              : 'hover:text-sky-700 dark:hover:text-sky-400'
+                          }`}
                         >
                           {task.title}
                         </button>
                         {task.isOfficialDeadline && (
                           <span
                             className={`text-[10px] font-bold px-1.5 py-0.2 rounded border ${
-                              isOfficialWarning
-                                ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-800'
-                                : 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                              isCancelled
+                                ? 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600'
+                                : isOfficialWarning
+                                  ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-800'
+                                  : 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
                             }`}
                             title={
-                              isWaiting || isClosed
+                              isWaiting || isClosed || isCancelled
                                 ? 'Termin urzędowy'
                                 : `Termin urzędowy. Pozostało ${businessDaysRemaining} dni roboczych`
                             }
                           >
-                            {isWaiting || isClosed ? 'Urzędowy' : `Urzędowy (${businessDaysRemaining}d)`}
+                            {isWaiting || isClosed || isCancelled
+                              ? 'Urzędowy'
+                              : `Urzędowy (${businessDaysRemaining}d)`}
                           </span>
                         )}
                         {isBlocked && (
@@ -582,8 +650,12 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                       )}
                     </td>
 
-                    <td className={`py-2.5 px-3 font-mono ${isOverdue ? 'text-rose-700 dark:text-rose-400 font-bold' : 'text-slate-600 dark:text-slate-400'}`}>
-                      {isWaiting ? (
+                    <td className={`py-2.5 px-3 font-mono ${isOverdue ? 'text-rose-700 dark:text-rose-400 font-bold' : 'text-slate-700 dark:text-slate-300'}`}>
+                      {isCancelled ? (
+                        <span className="text-[11px] font-sans font-medium text-slate-700 dark:text-slate-300">
+                          Anulowano {formatTaskCancelledDate(task)}
+                        </span>
+                      ) : isWaiting ? (
                         <span
                           data-testid="task-waiting-deadline"
                           className="text-[11px] font-sans font-medium text-purple-700 dark:text-purple-300"
@@ -603,19 +675,19 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                     <td className="py-2.5 px-3 text-right">
                       <div className="flex items-center justify-end gap-2">
                         <span className="font-mono text-slate-700 dark:text-slate-300">{task.progress}%</span>
-                        <div className="w-12 bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
+                        <div className="w-12 bg-slate-200 dark:bg-slate-700 rounded-full h-1.5 overflow-hidden">
                           <div
                             style={{ width: `${task.progress}%` }}
                             className={`h-full ${
-                              isCompleted
-                                ? 'bg-emerald-500'
-                                : isCancelled
-                                ? 'bg-slate-400'
-                                : isBlocked
-                                ? 'bg-rose-500'
-                                : isWaiting
-                                ? 'bg-purple-500'
-                                : 'bg-sky-500'
+                              isCancelled
+                                ? 'bg-slate-400 dark:bg-slate-500'
+                                : isCompleted
+                                  ? 'bg-emerald-500'
+                                  : isBlocked
+                                    ? 'bg-rose-500'
+                                    : isWaiting
+                                      ? 'bg-purple-500'
+                                      : 'bg-sky-500'
                             }`}
                           />
                         </div>
@@ -628,6 +700,17 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                           ? can(currentUser, 'tasks.edit', { type: 'task', task, project })
                           : true;
                         const missingTaskPermMsg = 'Brak uprawnienia: tasks.edit. Poproś administratora.';
+                        const showCancelAction = Boolean(
+                          onCancelTask &&
+                            !isCompleted &&
+                            !isCancelled &&
+                            canCancelTask(currentUser, task, project)
+                        );
+                        const showRestoreAction = Boolean(
+                          onRestoreTask &&
+                            isCancelled &&
+                            canRestoreCancelledTask(currentUser, task, project)
+                        );
                         return (
                           <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
                             {!isCancelled &&
@@ -661,16 +744,42 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                                 </button>
                               ))}
 
-                            <a
-                              href={gCalUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="p-1 text-slate-600 dark:text-slate-400 hover:text-sky-700 dark:hover:text-sky-400 rounded transition-colors"
-                              title="Eksportuj do Google Calendar"
-                              aria-label={`Eksportuj zadanie ${task.code} do Google Calendar`}
-                            >
-                              <Calendar className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
-                            </a>
+                            {showCancelAction && (
+                              <button
+                                type="button"
+                                onClick={() => onCancelTask?.(task.id)}
+                                className="p-1 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-700/70 rounded transition-colors"
+                                title="Anuluj zadanie"
+                                aria-label={`Anuluj zadanie ${task.code}`}
+                              >
+                                <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+
+                            {showRestoreAction && (
+                              <button
+                                type="button"
+                                onClick={() => onRestoreTask?.(task.id)}
+                                className="p-1 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-950/60 rounded transition-colors"
+                                title="Przywróć zadanie"
+                                aria-label={`Przywróć zadanie ${task.code}`}
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+
+                            {!isCancelled && (
+                              <a
+                                href={gCalUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="p-1 text-slate-600 dark:text-slate-400 hover:text-sky-700 dark:hover:text-sky-400 rounded transition-colors"
+                                title="Eksportuj do Google Calendar"
+                                aria-label={`Eksportuj zadanie ${task.code} do Google Calendar`}
+                              >
+                                <Calendar className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+                              </a>
+                            )}
 
                             {canDeleteTasks(currentUser) && (
                               <button

@@ -10,7 +10,13 @@ import {
   hasDirectSubtasks,
   type ProgressWeighting,
 } from '../utils/progress';
-import { canAccessProject, canDeleteTasks, generateTaskCode } from '../utils/access';
+import {
+  canAccessProject,
+  canCancelTask,
+  canDeleteTasks,
+  canRestoreCancelledTask,
+  generateTaskCode,
+} from '../utils/access';
 import { can } from '../utils/permissions';
 import { canReparent, reconcileParentCompletionOnReparent } from '../utils/taskTree';
 import { getAppTimezone, getTaskStatuses } from '../utils/variableSettings';
@@ -100,6 +106,23 @@ export function useTaskActions({
     setDeleteTaskError(null);
     setTaskToDeleteState(next);
   };
+  const [taskToCancel, setTaskToCancelState] = useState<Task | null>(null);
+  const [cancelTaskError, setCancelTaskError] = useState<string | null>(null);
+  const [isCancellingTask, setIsCancellingTask] = useState<boolean>(false);
+  const setTaskToCancel = (next: Task | null) => {
+    setCancelTaskError(null);
+    setTaskToCancelState(next);
+  };
+  const clearCancelTaskError = () => {
+    setCancelTaskError(null);
+  };
+  const [taskToRestore, setTaskToRestoreState] = useState<Task | null>(null);
+  const [restoreTaskError, setRestoreTaskError] = useState<string | null>(null);
+  const [isRestoringTask, setIsRestoringTask] = useState<boolean>(false);
+  const setTaskToRestore = (next: Task | null) => {
+    setRestoreTaskError(null);
+    setTaskToRestoreState(next);
+  };
   const [recentlyUnblockedTaskIds, setRecentlyUnblockedTaskIds] = useState<Set<string>>(() => new Set());
   const unblockTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
@@ -161,8 +184,10 @@ export function useTaskActions({
       affectedTasks?: Task[];
       events?: string[];
     },
-    prevSnapshot?: Task[]
+    prevSnapshot?: Task[],
+    options?: { mode?: 'default' | 'cancel' | 'restore' }
   ) => {
+    const mode = options?.mode ?? 'default';
     const baseTasks = prevSnapshot || tasksRef.current;
     const prevById = new Map<string, Task>();
     for (const t of baseTasks) prevById.set(t.id, t);
@@ -205,7 +230,26 @@ export function useTaskActions({
     }
 
     const events = Array.isArray(data.events) ? data.events.filter(Boolean) : [];
-    if (events.length === 0) return;
+    if (events.length === 0) {
+      if (mode === 'cancel' && serverTask) {
+        setNotificationToast({
+          message: serverTask.code
+            ? `Anulowano zadanie [${serverTask.code}].`
+            : 'Anulowano zadanie.',
+          type: 'success',
+          durationMs: 5000,
+        });
+      } else if (mode === 'restore' && serverTask) {
+        setNotificationToast({
+          message: serverTask.code
+            ? `Przywrócono zadanie [${serverTask.code}].`
+            : 'Przywrócono zadanie.',
+          type: 'success',
+          durationMs: 5000,
+        });
+      }
+      return;
+    }
 
     const combinedPool = [...allReturned, ...allCurrentTasks];
     for (const evt of events) {
@@ -224,9 +268,13 @@ export function useTaskActions({
       ? isTaskCompleted(serverTask, taskStatuses)
       : false;
     const prefix = serverTask?.code
-      ? isPrimaryClosed
-        ? `Ukończono [${serverTask.code}]. `
-        : `Zaktualizowano [${serverTask.code}]. `
+      ? mode === 'cancel'
+        ? `Anulowano [${serverTask.code}]. `
+        : mode === 'restore'
+          ? `Przywrócono [${serverTask.code}]. `
+          : isPrimaryClosed
+            ? `Ukończono [${serverTask.code}]. `
+            : `Zaktualizowano [${serverTask.code}]. `
       : '';
 
     let summaryBody = '';
@@ -931,6 +979,245 @@ export function useTaskActions({
     setDeleteTaskError(null);
   };
 
+  const cancelTaskOnServer = async (
+    taskId: string,
+    reason: string,
+    baseRevision?: number,
+    retryCount = 0
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const targetRev = baseRevision !== undefined ? baseRevision : 1;
+      const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': String(targetRev),
+        },
+        body: JSON.stringify({
+          reason,
+          expectedRevision: targetRev,
+        }),
+      });
+      if (res.status === 401) {
+        const deviceAuth = await attemptSilentDeviceLogin();
+        if (deviceAuth.ok && retryCount === 0) {
+          return cancelTaskOnServer(taskId, reason, baseRevision, retryCount + 1);
+        }
+        if (!deviceAuth.ok) {
+          setIsAuthenticated(false);
+        }
+        return { ok: false, error: 'Sesja wygasła. Zaloguj się ponownie.' };
+      }
+      if (!res.ok) {
+        const parsed = await parseApiErrorResponse(res, 'Nie udało się anulować zadania.');
+        return { ok: false, error: parsed.error };
+      }
+      const data = await res.json();
+      if (typeof data.revision === 'number') {
+        applyRevision(data.revision);
+      }
+      const capturedSnapshot = tasksRef.current;
+      const serverUpdates = new Map<string, Task>();
+      if (data.task && data.task.id) {
+        serverUpdates.set(data.task.id, data.task);
+      }
+      if (Array.isArray(data.affectedTasks)) {
+        for (const at of data.affectedTasks) {
+          if (at && at.id) {
+            serverUpdates.set(at.id, at);
+          }
+        }
+      }
+      if (serverUpdates.size > 0) {
+        setTasks((prev) =>
+          prev.map((t) => {
+            const srv = serverUpdates.get(t.id);
+            return srv ? mergeServerTaskUpdate(t, srv) : t;
+          })
+        );
+        setSelectedTaskDetail((prev) => {
+          if (!prev) return prev;
+          const srv = serverUpdates.get(prev.id);
+          return srv ? mergeServerTaskUpdate(prev, srv) : prev;
+        });
+      }
+      const trimmedReason = reason.trim();
+      const taskCode = data.task?.code || capturedSnapshot.find((t) => t.id === taskId)?.code || taskId;
+      logActivity(
+        `${currentUser.name} anulował zadanie [${taskCode}]${trimmedReason ? ` (powód: ${trimmedReason})` : ''}`,
+        taskId
+      );
+      applyServerDependencyEffects(data, capturedSnapshot, { mode: 'cancel' });
+      if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
+        await fetchFreshState(false);
+      }
+      return { ok: true };
+    } catch (err) {
+      const normalized = normalizeSubmitError(err, 'Błąd połączenia z serwerem podczas anulowania zadania.');
+      return { ok: false, error: normalized.error };
+    }
+  };
+
+  const handleRequestCancelTask = (taskId: string) => {
+    const target = tasksRef.current.find((t) => t.id === taskId);
+    if (!target) return;
+    const taskStatuses = getTaskStatuses();
+    if (isTaskCancelled(target) || isTaskCompleted(target, taskStatuses)) {
+      return;
+    }
+    const targetProject = projects.find((p) => p.id === target.projectId) || null;
+    if (!canCancelTask(currentUser, target, targetProject)) {
+      setNotificationToast({
+        message: 'Anulować zadanie może wyłącznie administrator lub osoba przypisana do zadania.',
+        type: 'error',
+      });
+      return;
+    }
+    setCancelTaskError(null);
+    setTaskToCancelState(target);
+  };
+
+  const confirmCancelTask = async (reason: string) => {
+    if (!taskToCancel || isCancellingTask) return;
+    const targetProject = projects.find((p) => p.id === taskToCancel.projectId) || null;
+    if (!canCancelTask(currentUser, taskToCancel, targetProject)) {
+      setCancelTaskError('Anulować zadanie może wyłącznie administrator lub osoba przypisana do zadania.');
+      return;
+    }
+    const queued = taskPatchDebounceTimers.current.get(taskToCancel.id);
+    if (queued) {
+      clearTimeout(queued.timer);
+      taskPatchDebounceTimers.current.delete(taskToCancel.id);
+    }
+    setIsCancellingTask(true);
+    setCancelTaskError(null);
+    const result = await cancelTaskOnServer(
+      taskToCancel.id,
+      reason,
+      taskToCancel.revision || 1
+    );
+    setIsCancellingTask(false);
+    if (!result.ok) {
+      setCancelTaskError(result.error || 'Nie udało się anulować zadania.');
+      return;
+    }
+    setTaskToCancelState(null);
+    setCancelTaskError(null);
+  };
+
+  const restoreTaskOnServer = async (
+    taskId: string,
+    baseRevision?: number,
+    retryCount = 0
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const targetRev = baseRevision !== undefined ? baseRevision : 1;
+      const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/restore`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': String(targetRev),
+        },
+        body: JSON.stringify({ expectedRevision: targetRev }),
+      });
+      if (res.status === 401) {
+        const deviceAuth = await attemptSilentDeviceLogin();
+        if (deviceAuth.ok && retryCount === 0) {
+          return restoreTaskOnServer(taskId, baseRevision, retryCount + 1);
+        }
+        if (!deviceAuth.ok) {
+          setIsAuthenticated(false);
+        }
+        return { ok: false, error: 'Sesja wygasła. Zaloguj się ponownie.' };
+      }
+      if (!res.ok) {
+        const parsed = await parseApiErrorResponse(res, 'Nie udało się przywrócić zadania.');
+        return { ok: false, error: parsed.error };
+      }
+      const data = await res.json();
+      if (typeof data.revision === 'number') {
+        applyRevision(data.revision);
+      }
+      const capturedSnapshot = tasksRef.current;
+      const serverUpdates = new Map<string, Task>();
+      if (data.task && data.task.id) {
+        serverUpdates.set(data.task.id, data.task);
+      }
+      if (Array.isArray(data.affectedTasks)) {
+        for (const at of data.affectedTasks) {
+          if (at && at.id) {
+            serverUpdates.set(at.id, at);
+          }
+        }
+      }
+      if (serverUpdates.size > 0) {
+        setTasks((prev) =>
+          prev.map((t) => {
+            const srv = serverUpdates.get(t.id);
+            return srv ? mergeServerTaskUpdate(t, srv) : t;
+          })
+        );
+        setSelectedTaskDetail((prev) => {
+          if (!prev) return prev;
+          const srv = serverUpdates.get(prev.id);
+          return srv ? mergeServerTaskUpdate(prev, srv) : prev;
+        });
+      }
+      const taskCode = data.task?.code || capturedSnapshot.find((t) => t.id === taskId)?.code || taskId;
+      logActivity(
+        `${currentUser.name} przywrócił anulowane zadanie [${taskCode}]`,
+        taskId
+      );
+      applyServerDependencyEffects(data, capturedSnapshot, { mode: 'restore' });
+      if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
+        await fetchFreshState(false);
+      }
+      return { ok: true };
+    } catch (err) {
+      const normalized = normalizeSubmitError(err, 'Błąd połączenia z serwerem podczas przywracania zadania.');
+      return { ok: false, error: normalized.error };
+    }
+  };
+
+  const handleRequestRestoreTask = (taskId: string) => {
+    const target = tasksRef.current.find((t) => t.id === taskId);
+    if (!target || !isTaskCancelled(target)) return;
+    const targetProject = projects.find((p) => p.id === target.projectId) || null;
+    if (!canRestoreCancelledTask(currentUser, target, targetProject)) {
+      setNotificationToast({
+        message: 'Przywrócić anulowane zadanie może wyłącznie administrator lub osoba przypisana do zadania.',
+        type: 'error',
+      });
+      return;
+    }
+    setRestoreTaskError(null);
+    setTaskToRestoreState(target);
+  };
+
+  const confirmRestoreTask = async () => {
+    if (!taskToRestore || isRestoringTask) return;
+    const targetProject = projects.find((p) => p.id === taskToRestore.projectId) || null;
+    if (!canRestoreCancelledTask(currentUser, taskToRestore, targetProject)) {
+      setRestoreTaskError('Przywrócić anulowane zadanie może wyłącznie administrator lub osoba przypisana do zadania.');
+      return;
+    }
+    setIsRestoringTask(true);
+    setRestoreTaskError(null);
+    const result = await restoreTaskOnServer(
+      taskToRestore.id,
+      taskToRestore.revision || 1
+    );
+    setIsRestoringTask(false);
+    if (!result.ok) {
+      setRestoreTaskError(result.error || 'Nie udało się przywrócić zadania.');
+      return;
+    }
+    setTaskToRestoreState(null);
+    setRestoreTaskError(null);
+  };
+
   const handleUpdateStatus = async (taskId: string, newStatus: TaskStatus, immediate = false) => {
     const task = tasks.find((t) => t.id === taskId);
     if (!task) return;
@@ -1077,7 +1364,7 @@ export function useTaskActions({
   const handleUpdateTaskFields = (taskId: string, patch: Partial<Task>) => {
     const currentList = tasksRef.current;
     const task = currentList.find((t) => t.id === taskId);
-    if (!task) return;
+    if (!task || isTaskCancelled(task)) return;
     const targetProject = projects.find((p) => p.id === task.projectId);
     if (!currentUser || !can(currentUser, 'tasks.edit', { type: 'task', task, project: targetProject })) {
       return;
@@ -1151,6 +1438,9 @@ export function useTaskActions({
     const task = currentTasks.find((t) => t.id === taskId);
     if (!task) {
       return { ok: false, error: 'Nie znaleziono zadania do przeniesienia.' };
+    }
+    if (isTaskCancelled(task)) {
+      return { ok: false, error: 'Zadanie anulowane nie może zostać przeniesione.' };
     }
 
     const targetProject = projects.find((p) => p.id === task.projectId);
@@ -1422,6 +1712,19 @@ export function useTaskActions({
     deleteTaskError,
     isDeletingTask,
     confirmDeleteTask,
+    handleRequestCancelTask,
+    taskToCancel,
+    setTaskToCancel,
+    cancelTaskError,
+    clearCancelTaskError,
+    isCancellingTask,
+    confirmCancelTask,
+    handleRequestRestoreTask,
+    taskToRestore,
+    setTaskToRestore,
+    restoreTaskError,
+    isRestoringTask,
+    confirmRestoreTask,
     handleUpdateStatus,
     handleUpdateProgress,
     handleUpdateTaskFields,

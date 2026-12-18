@@ -22,6 +22,7 @@ import {
   X,
   AlertCircle,
   AlertTriangle,
+  Ban,
 } from 'lucide-react';
 import { useAppTimezone, useVariables } from '../hooks/useVariables';
 import { getCompanyBadgeColors } from '../utils/colorContrast';
@@ -43,6 +44,12 @@ import {
   isTaskStatusClosed,
 } from '../utils/taskMeta';
 
+import {
+  formatTaskCancelledDate,
+  getShowCancelledTasksPreference,
+  setShowCancelledTasksPreference,
+} from '../utils/taskCancelUi';
+
 interface TaskTreeViewProps {
   tasks: Task[];
   projects: Project[];
@@ -50,6 +57,8 @@ interface TaskTreeViewProps {
   users: User[];
   currentUser?: User | null;
   selectedProjectId: string | null;
+  showCancelledTasks?: boolean;
+  onToggleShowCancelledTasks?: (show: boolean) => void;
   onSelectProject: (projectId: string | null) => void;
   onSelectTask: (task: Task) => void;
   onAddTask: (projectId: string, parentTaskId?: string) => void;
@@ -73,6 +82,8 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
   users,
   currentUser,
   selectedProjectId,
+  showCancelledTasks,
+  onToggleShowCancelledTasks,
   onSelectProject,
   onSelectTask,
   onAddTask,
@@ -92,6 +103,19 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
   const isDark = useIsDarkTheme();
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [localShowCancelled, setLocalShowCancelled] = useState<boolean>(() =>
+    getShowCancelledTasksPreference()
+  );
+  const effectiveShowCancelled =
+    showCancelledTasks !== undefined ? showCancelledTasks : localShowCancelled;
+  const handleToggleCancelled = (next: boolean) => {
+    if (onToggleShowCancelledTasks) {
+      onToggleShowCancelledTasks(next);
+    } else {
+      setLocalShowCancelled(next);
+      setShowCancelledTasksPreference(next);
+    }
+  };
   const [expandedNodeIds, setExpandedNodeIds] = useState<Set<string>>(() => {
     return new Set(tasks.map((t) => t.id));
   });
@@ -123,10 +147,20 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
   const currentProject = projects.find((p) => p.id === selectedProjectId) || projects[0] || null;
 
   // Zadania w aktywnym projekcie
-  const projectTasks = useMemo(() => {
+  const allProjectTasks = useMemo(() => {
     if (!currentProject) return tasks;
     return tasks.filter((t) => t.projectId === currentProject.id);
   }, [tasks, currentProject]);
+
+  const cancelledCount = useMemo(
+    () => allProjectTasks.filter((t) => isTaskCancelled(t)).length,
+    [allProjectTasks]
+  );
+
+  const projectTasks = useMemo(() => {
+    if (effectiveShowCancelled) return allProjectTasks;
+    return allProjectTasks.filter((t) => !isTaskCancelled(t));
+  }, [allProjectTasks, effectiveShowCancelled]);
 
   const projectById = useMemo(() => {
     const map = new Map<string, Project>();
@@ -137,6 +171,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
   }, [projects]);
 
   const canMoveTask = (task: Task): boolean => {
+    if (isTaskCancelled(task)) return false;
     if (!onReparentTask) return false;
     if (!currentUser) return true;
     const proj = projectById.get(task.projectId);
@@ -349,6 +384,14 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
 
   const getStatusBadge = (status: TaskStatus) => {
     const meta = getTaskStatusMeta(status, orderedStatuses);
+    if (isTaskCancelled(status)) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-600">
+          <Ban className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+          <span>{meta.label}</span>
+        </span>
+      );
+    }
     return (
       <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${meta.badgeClass}`}>
         {meta.label}
@@ -490,16 +533,17 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
     const diffDays = Math.ceil((dueTime - nowTime) / (1000 * 60 * 60 * 24));
 
     const isWaiting = task.status === 'waiting';
+    const isCancelled = isTaskCancelled(task);
     const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
     const isOverdue =
       !isWaiting &&
       !isClosed &&
-      !isTaskCancelled(task) &&
+      !isCancelled &&
       (task.dueDate ? task.dueDate < today : false);
     const isApproaching =
       !isWaiting &&
       !isClosed &&
-      !isTaskCancelled(task) &&
+      !isCancelled &&
       !isOverdue &&
       diffDays >= 0 &&
       diffDays <= warningDays;
@@ -527,6 +571,9 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
     } else if (isDropInvalid) {
       cardStyle =
         'opacity-60 cursor-not-allowed bg-slate-100/70 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800';
+    } else if (isCancelled) {
+      cardStyle =
+        'bg-slate-100/85 dark:bg-slate-800/75 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300';
     } else if (isOverdue) {
       cardStyle =
         'bg-rose-500/20 dark:bg-rose-950/70 border-rose-500 animate-pulse text-rose-950 dark:text-rose-100 ring-2 ring-rose-500/60 shadow-md';
@@ -553,6 +600,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
           tabIndex={0}
           data-testid="tree-task-row"
           data-task-id={task.id}
+          data-cancelled={isCancelled ? 'true' : undefined}
           data-tree-row-id={task.id}
           data-tree-drop-target={task.id}
           data-drop-invalid={isDropInvalid ? 'true' : undefined}
@@ -659,7 +707,11 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
             <button
               type="button"
               onClick={() => onSelectTask(task)}
-              className="font-mono text-xs font-bold text-sky-700 dark:text-sky-400 hover:underline cursor-pointer shrink-0"
+              className={`font-mono text-xs font-bold hover:underline cursor-pointer shrink-0 ${
+                isCancelled
+                  ? 'text-slate-600 dark:text-slate-300'
+                  : 'text-sky-700 dark:text-sky-400'
+              }`}
               aria-label={`Otwórz zadanie ${task.code}: ${task.title}`}
             >
               [{task.code}]
@@ -667,7 +719,13 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
 
             {/* Official deadline flag */}
             {task.isOfficialDeadline && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 font-bold border border-purple-200 dark:border-purple-800 shrink-0">
+              <span
+                className={`text-[10px] px-1.5 py-0.5 rounded font-bold border shrink-0 ${
+                  isCancelled
+                    ? 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600'
+                    : 'bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800'
+                }`}
+              >
                 <span aria-hidden="true">🏛️ </span>Urzędowy
               </span>
             )}
@@ -676,7 +734,11 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
             <button
               type="button"
               onClick={() => onSelectTask(task)}
-              className="text-left text-xs font-semibold text-slate-900 dark:text-white truncate cursor-pointer hover:text-sky-700 dark:hover:text-sky-400"
+              className={`text-left text-xs font-semibold truncate cursor-pointer ${
+                isCancelled
+                  ? 'line-through text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+                  : 'text-slate-900 dark:text-white hover:text-sky-700 dark:hover:text-sky-400'
+              }`}
             >
               {task.title}
             </button>
@@ -723,7 +785,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
             )}
 
             {/* Dependency note if actually blocked by unfinished blockers */}
-            {(() => {
+            {!isCancelled && (() => {
               const blockerIds = task.blockingTaskIds || task.dependencies || [];
               const unfinishedBlockers = blockerIds.filter((bId) => {
                 const blocker = tasks.find((t) => t.id === bId);
@@ -743,13 +805,18 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
           {/* Right Column: Badges, Assignee, Dates & Branch Action Buttons */}
           <div className="flex items-center gap-2.5 shrink-0 text-xs">
             {/* Priority */}
-            <div className="hidden sm:block">{getPriorityBadge(task.priority)}</div>
+            {!isCancelled && <div className="hidden sm:block">{getPriorityBadge(task.priority)}</div>}
 
             {/* Status */}
             <div>{getStatusBadge(task.status)}</div>
 
             {/* Dates & duration */}
-            {isWaiting ? (
+            {isCancelled ? (
+              <div className="hidden md:flex items-center gap-1 text-[11px] text-slate-700 dark:text-slate-200 font-medium">
+                <Ban className="w-3 h-3 text-slate-600 dark:text-slate-300" aria-hidden="true" />
+                <span>Anulowano {formatTaskCancelledDate(task)}</span>
+              </div>
+            ) : isWaiting ? (
               <div className="hidden md:flex items-center gap-1 text-[11px] text-purple-700 dark:text-purple-300 font-medium">
                 <Calendar className="w-3 h-3 text-purple-700 dark:text-purple-300" aria-hidden="true" />
                 <span data-testid="task-waiting-deadline">
@@ -782,7 +849,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
             <div className="hidden sm:flex items-center gap-1.5 w-16">
               <div className="flex-1 bg-slate-200 dark:bg-slate-700 rounded-full h-1.5 overflow-hidden">
                 <div
-                  className="bg-emerald-500 h-full rounded-full transition-all"
+                  className={`${isCancelled ? 'bg-slate-400 dark:bg-slate-500' : 'bg-emerald-500'} h-full rounded-full transition-all`}
                   style={{ width: `${task.progress || 0}%` }}
                 />
               </div>
@@ -809,16 +876,18 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
             )}
 
             {/* Action: Add subtask under this branch */}
-            <button
-              type="button"
-              onClick={() => onAddTask(task.projectId, task.id)}
-              className="flex items-center gap-1 px-2 py-1 rounded bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-300 font-semibold text-[11px] border border-sky-200 dark:border-sky-800 transition-colors"
-              title={`Dodaj podzadanie do [${task.code}] ${task.title}`}
-              aria-label={`Dodaj podzadanie do ${task.code}`}
-            >
-              <Plus className="w-3 h-3" aria-hidden="true" />
-              <span className="hidden sm:inline">Podzadanie</span>
-            </button>
+            {!isCancelled && (
+              <button
+                type="button"
+                onClick={() => onAddTask(task.projectId, task.id)}
+                className="flex items-center gap-1 px-2 py-1 rounded bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-300 font-semibold text-[11px] border border-sky-200 dark:border-sky-800 transition-colors"
+                title={`Dodaj podzadanie do [${task.code}] ${task.title}`}
+                aria-label={`Dodaj podzadanie do ${task.code}`}
+              >
+                <Plus className="w-3 h-3" aria-hidden="true" />
+                <span className="hidden sm:inline">Podzadanie</span>
+              </button>
+            )}
 
             {/* Open Drawer Details */}
             <button
@@ -844,7 +913,9 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
   };
 
   const activeFiltersCount =
-    (searchQuery.trim() ? 1 : 0) + (statusFilter !== 'all' ? 1 : 0);
+    (searchQuery.trim() ? 1 : 0) +
+    (statusFilter !== 'all' ? 1 : 0) +
+    (!effectiveShowCancelled ? 1 : 0);
 
   return (
     <>
@@ -1093,6 +1164,17 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                     ))}
                   </select>
                 </div>
+
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={effectiveShowCancelled}
+                    onChange={(e) => handleToggleCancelled(e.target.checked)}
+                    data-testid="toggle-show-cancelled-tasks"
+                    className="rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500"
+                  />
+                  <span>Pokaż anulowane ({cancelledCount})</span>
+                </label>
               </div>
 
               {/* Tree Expand / Collapse Buttons */}

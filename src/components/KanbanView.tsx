@@ -21,7 +21,8 @@ import {
   RotateCcw,
   Check,
   ChevronDown,
-  FileText
+  FileText,
+  Ban
 } from 'lucide-react';
 import { isApproachingOfficialDeadline, getBusinessDaysRemaining } from '../utils/businessDays';
 import { getTodayIso } from '../utils/today';
@@ -41,6 +42,12 @@ import {
   isTaskStatusClosed,
 } from '../utils/taskMeta';
 
+import {
+  formatTaskCancelledDate,
+  getShowCancelledTasksPreference,
+  setShowCancelledTasksPreference,
+} from '../utils/taskCancelUi';
+
 interface KanbanViewProps {
   tasks: Task[];
   projects: Project[];
@@ -48,6 +55,8 @@ interface KanbanViewProps {
   users: User[];
   currentUser?: User | null;
   selectedProjectId: string | null;
+  showCancelledTasks?: boolean;
+  onToggleShowCancelledTasks?: (show: boolean) => void;
   recentlyUnblockedTaskIds?: Set<string>;
   onSelectTask: (task: Task) => void;
   onOpenNewTask: () => void;
@@ -61,6 +70,8 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
   users,
   currentUser,
   selectedProjectId,
+  showCancelledTasks,
+  onToggleShowCancelledTasks,
   recentlyUnblockedTaskIds,
   onSelectTask,
   onOpenNewTask,
@@ -111,6 +122,19 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
   // Mode: 'active' (completed tasks removed from board), 'completed' (view dedicated to closed tasks), 'all_columns'
   const [viewTab, setViewTab] = useState<'active' | 'completed'>('active');
   const [showDoneColumnOnBoard, setShowDoneColumnOnBoard] = useState(false);
+  const [localShowCancelled, setLocalShowCancelled] = useState<boolean>(() =>
+    getShowCancelledTasksPreference()
+  );
+  const effectiveShowCancelled =
+    showCancelledTasks !== undefined ? showCancelledTasks : localShowCancelled;
+  const handleToggleCancelled = (next: boolean) => {
+    if (onToggleShowCancelledTasks) {
+      onToggleShowCancelledTasks(next);
+    } else {
+      setLocalShowCancelled(next);
+      setShowCancelledTasksPreference(next);
+    }
+  };
 
   // Accessible move menu state & screen reader live announcements
   const [openMoveMenuTaskId, setOpenMoveMenuTaskId] = useState<string | null>(null);
@@ -197,14 +221,31 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
     () => projectTasks.filter((t) => isTaskCompleted(t, orderedStatuses)),
     [projectTasks, orderedStatuses]
   );
+  const cancelledTasks = useMemo(
+    () => projectTasks.filter((t) => isTaskCancelled(t)),
+    [projectTasks]
+  );
 
   // Which columns to display on the board
   const activeColumns = useMemo(() => {
-    if (showDoneColumnOnBoard) {
-      return allColumns;
+    const baseCols = showDoneColumnOnBoard
+      ? allColumns
+      : allColumns.filter((c) => !c.isCompletedCol);
+    if (!effectiveShowCancelled) {
+      return baseCols;
     }
-    return allColumns.filter((c) => !c.isCompletedCol);
-  }, [showDoneColumnOnBoard, allColumns]);
+    const cancelledMeta = getTaskStatusMeta('cancelled', orderedStatuses);
+    return [
+      ...baseCols,
+      {
+        id: 'cancelled' as TaskStatus,
+        label: cancelledMeta.label,
+        headerColor: 'border-slate-400 dark:border-slate-600',
+        isCompletedCol: true,
+        isCancelledCol: true,
+      },
+    ];
+  }, [showDoneColumnOnBoard, allColumns, effectiveShowCancelled, orderedStatuses]);
 
   const getTypeIcon = (type: string) => {
     switch (type) {
@@ -308,7 +349,10 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
     <ViewShell
       label={viewTab === 'completed' ? 'Lista ukończonych zadań' : 'Tablica Kanban'}
       contentMode={viewTab === 'active' ? 'custom' : 'scroll'}
-      activeFiltersCount={viewTab === 'active' && showDoneColumnOnBoard ? 1 : 0}
+      activeFiltersCount={
+        (viewTab === 'active' && showDoneColumnOnBoard ? 1 : 0) +
+        (viewTab === 'active' && !effectiveShowCancelled ? 1 : 0)
+      }
       contentClassName={
         viewTab === 'completed'
           ? 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 sm:p-6 space-y-4'
@@ -407,7 +451,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
       }
       filters={
         viewTab === 'active' ? (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
             <label className="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300 select-none">
               <input
                 type="checkbox"
@@ -416,6 +460,16 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                 className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
               />
               <span>Pokaż stany zamknięte („Ukończone”) na tablicy</span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-200 select-none">
+              <input
+                type="checkbox"
+                checked={effectiveShowCancelled}
+                onChange={(e) => handleToggleCancelled(e.target.checked)}
+                data-testid="toggle-show-cancelled-tasks"
+                className="rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500"
+              />
+              <span>Pokaż anulowane ({cancelledTasks.length})</span>
             </label>
           </div>
         ) : undefined
@@ -441,24 +495,35 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
           >
             {activeColumns.map((col) => {
               const colTasks = projectTasks.filter((t) => t.status === col.id);
+              const isCancelledCol = col.id === 'cancelled';
 
               return (
                 <section
                   key={col.id}
                   data-testid={`kanban-column-${col.id}`}
                   aria-label={`Kolumna ${col.label} (${colTasks.length})`}
-                  className={`bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200/90 dark:border-slate-800 rounded-lg p-3 flex flex-col md:h-full md:min-h-0 ${
-                    activeColumns.length > 5 ? 'md:w-[270px] md:shrink-0' : ''
-                  }`}
+                  className={`border rounded-lg p-3 flex flex-col md:h-full md:min-h-0 ${
+                    isCancelledCol
+                      ? 'bg-slate-200/60 dark:bg-slate-900/75 border-slate-300 dark:border-slate-700'
+                      : 'bg-slate-100/70 dark:bg-slate-800/40 border-slate-200/90 dark:border-slate-800'
+                  } ${activeColumns.length > 5 ? 'md:w-[270px] md:shrink-0' : ''}`}
                 >
                   {/* Column Header */}
                   <div className={`shrink-0 flex items-center justify-between pb-2 mb-2 border-b-2 ${col.headerColor}`}>
                   <div className="flex items-center gap-2">
+                    {isCancelledCol && (
+                      <Ban className="w-3.5 h-3.5 text-slate-700 dark:text-slate-300 shrink-0" aria-hidden="true" />
+                    )}
                     <h3 className="text-xs font-bold text-slate-800 dark:text-slate-200">{col.label}</h3>
                     <span className="text-xs text-slate-700 dark:text-slate-300 font-mono tabular-nums bg-slate-200 dark:bg-slate-700 px-1.5 py-0.2 rounded-full">
                       {colTasks.length}
                     </span>
                   </div>
+                  {isCancelledCol && (
+                    <span className="text-[10px] font-medium text-slate-600 dark:text-slate-400">
+                      Tylko do odczytu
+                    </span>
+                  )}
 
                   {col.id === 'to_do' && (
                     <button
@@ -496,34 +561,35 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                       const assignee = users.find((u) => u.id === task.assigneeId);
                       const project = projects.find((p) => p.id === task.projectId);
                       const isWaiting = task.status === 'waiting';
+                      const isCancelled = isTaskCancelled(task);
                       const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
                       const isOverdue =
                         !isWaiting &&
                         !isClosed &&
-                        !isTaskCancelled(task) &&
+                        !isCancelled &&
                         task.dueDate < getTodayIso();
-                      const isBlocked = task.status === 'blocked';
-                      const isOfficialWarning = isApproachingOfficialDeadline(
-                        task,
-                        undefined,
-                        orderedStatuses
-                      );
+                      const isBlocked = !isCancelled && task.status === 'blocked';
+                      const isOfficialWarning =
+                        !isCancelled &&
+                        isApproachingOfficialDeadline(task, undefined, orderedStatuses);
                       const businessDaysRemaining = getBusinessDaysRemaining(task.dueDate);
                       const gCalUrl = generateGoogleCalendarUrl(task, project);
 
-                      const nextSt = getNextStatus(task.status);
-                      const prevSt = getPrevStatus(task.status);
-                      const isMenuOpen = openMoveMenuTaskId === task.id;
+                      const nextSt = isCancelled ? null : getNextStatus(task.status);
+                      const prevSt = isCancelled ? null : getPrevStatus(task.status);
+                      const isMenuOpen = !isCancelled && openMoveMenuTaskId === task.id;
                       const moveTargetColumns = allColumns.filter((c) => c.id !== task.status);
                       const isRecentlyUnblocked =
-                        Boolean(recentlyUnblockedTaskIds?.has(task.id)) ||
-                        localUnblockedIds.has(task.id);
+                        !isCancelled &&
+                        (Boolean(recentlyUnblockedTaskIds?.has(task.id)) ||
+                          localUnblockedIds.has(task.id));
 
                       return (
                         <article
                           key={task.id}
                           data-testid="kanban-card"
                           data-task-id={task.id}
+                          data-cancelled={isCancelled ? 'true' : undefined}
                           data-unblocked-highlight={isRecentlyUnblocked ? 'true' : undefined}
                           aria-label={`Zadanie ${task.code}: ${task.title}`}
                           onClick={(e) => {
@@ -532,9 +598,11 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                             onSelectTask(task);
                           }}
                           className={`rounded-md p-3 shadow-xs hover:shadow-sm cursor-pointer transition-all group relative border ${
-                            isBlocked
-                              ? 'task-blocked-style border-slate-300 dark:border-slate-700'
-                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                            isCancelled
+                              ? 'bg-slate-100/90 dark:bg-slate-800/80 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                              : isBlocked
+                                ? 'task-blocked-style border-slate-300 dark:border-slate-700'
+                                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                           } ${isOfficialWarning ? 'animate-official-deadline' : ''} ${
                             isRecentlyUnblocked ? 'kanban-unblocked-highlight' : ''
                           }`}
@@ -542,19 +610,29 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                           {/* Top metadata */}
                           <div className="flex items-center justify-between gap-1 mb-1.5">
                             <div className="flex items-center gap-1.5">
-                              {getTypeIcon(task.type)}
-                              <span className="font-mono text-[11px] text-slate-600 dark:text-slate-400 tabular-nums font-semibold">
+                              {isCancelled ? (
+                                <Ban className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" aria-hidden="true" />
+                              ) : (
+                                getTypeIcon(task.type)
+                              )}
+                              <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300 tabular-nums font-semibold">
                                 {task.code}
                               </span>
                             </div>
                             <div className="flex items-center gap-1.5">
+                              {isCancelled && (
+                                <span className="text-slate-800 dark:text-slate-100 bg-slate-200 dark:bg-slate-700 px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-600 font-semibold inline-flex items-center gap-1 text-[10px]">
+                                  <Ban className="w-2.5 h-2.5" aria-hidden="true" />
+                                  <span>Anulowane</span>
+                                </span>
+                              )}
                               {isBlocked && (
                                 <span className="text-rose-700 dark:text-rose-300 bg-rose-100 dark:bg-rose-950/60 p-0.5 rounded border border-rose-300 dark:border-rose-800 font-bold flex items-center gap-0.5 text-[10px]">
                                   <Lock className="w-2.5 h-2.5" aria-hidden="true" />
                                   <span>Zablokowane</span>
                                 </span>
                               )}
-                              {getPriorityLabel(task.priority)}
+                              {!isCancelled && getPriorityLabel(task.priority)}
                             </div>
                           </div>
 
@@ -562,26 +640,30 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                           {task.isOfficialDeadline && (
                             <div
                               className={`mb-2 flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                                isOfficialWarning
-                                  ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-800 shadow-xs'
-                                  : 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                                isCancelled
+                                  ? 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600'
+                                  : isOfficialWarning
+                                    ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-800 shadow-xs'
+                                    : 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
                               }`}
                               title={
-                                isWaiting || isClosed
+                                isWaiting || isClosed || isCancelled
                                   ? 'Termin urzędowy'
                                   : `Termin urzędowy. Pozostało dni roboczych: ${businessDaysRemaining}`
                               }
                             >
                               <ShieldAlert
                                 className={`w-3 h-3 ${
-                                  isOfficialWarning
-                                    ? 'text-rose-700 dark:text-rose-400 animate-bounce'
-                                    : 'text-indigo-700 dark:text-indigo-300'
+                                  isCancelled
+                                    ? 'text-slate-600 dark:text-slate-300'
+                                    : isOfficialWarning
+                                      ? 'text-rose-700 dark:text-rose-400 animate-bounce'
+                                      : 'text-indigo-700 dark:text-indigo-300'
                                 }`}
                                 aria-hidden="true"
                               />
                               <span>
-                                {isWaiting || isClosed
+                                {isWaiting || isClosed || isCancelled
                                   ? 'Termin urzędowy'
                                   : `Termin urzędowy (${businessDaysRemaining} dni rob.)`}
                               </span>
@@ -590,7 +672,13 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
 
                           {/* Project Name */}
                           {project && (
-                            <div className="text-[10px] font-mono text-sky-700 dark:text-sky-400 font-semibold truncate mb-1 flex items-center gap-1">
+                            <div
+                              className={`text-[10px] font-mono font-semibold truncate mb-1 flex items-center gap-1 ${
+                                isCancelled
+                                  ? 'text-slate-700 dark:text-slate-300'
+                                  : 'text-sky-700 dark:text-sky-400'
+                              }`}
+                            >
                               <span>[{project.key}]</span>
                               {(() => {
                                 const comp = project.companyId
@@ -619,43 +707,59 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                                 onSelectTask(task);
                               }}
                               aria-label={`Zadanie ${task.code}: ${task.title}`}
-                              className="w-full text-left text-xs font-semibold text-slate-900 dark:text-white line-clamp-2 group-hover:text-sky-700 dark:group-hover:text-sky-400 hover:text-sky-700 dark:hover:text-sky-400 transition-colors rounded-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 cursor-pointer"
+                              className={`w-full text-left text-xs font-semibold line-clamp-2 transition-colors rounded-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 cursor-pointer ${
+                                isCancelled
+                                  ? 'line-through text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+                                  : 'text-slate-900 dark:text-white group-hover:text-sky-700 dark:group-hover:text-sky-400 hover:text-sky-700 dark:hover:text-sky-400'
+                              }`}
                             >
                               {task.title}
                             </button>
                           </h4>
 
                           {/* Progress bar */}
-                          <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden mb-2.5">
+                          <div className="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-1.5 overflow-hidden mb-2.5">
                             <div
                               style={{ width: `${task.progress}%` }}
                               className={`h-full ${
-                                isClosed
-                                  ? 'bg-emerald-500'
-                                  : isBlocked
-                                  ? 'bg-rose-500'
-                                  : isWaiting
-                                  ? 'bg-purple-500'
-                                  : task.priority === 'critical'
-                                  ? 'bg-rose-500'
-                                  : 'bg-sky-500'
+                                isCancelled
+                                  ? 'bg-slate-400 dark:bg-slate-500'
+                                  : isClosed
+                                    ? 'bg-emerald-500'
+                                    : isBlocked
+                                      ? 'bg-rose-500'
+                                      : isWaiting
+                                        ? 'bg-purple-500'
+                                        : task.priority === 'critical'
+                                          ? 'bg-rose-500'
+                                          : 'bg-sky-500'
                               }`}
                             />
                           </div>
 
                           {/* Bottom Footer: Duration in days, Dates, Google Calendar link, Assignee */}
-                          <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800">
+                          <div className="flex items-center justify-between text-[11px] text-slate-700 dark:text-slate-300 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
                             <div className="flex items-center gap-1">
-                              <Clock className="w-3 h-3 text-slate-600 dark:text-slate-400" aria-hidden="true" />
-                              {isWaiting ? (
-                                <span
-                                  data-testid="task-waiting-deadline"
-                                  className="text-[11px] font-medium text-purple-700 dark:text-purple-300"
-                                >
-                                  {formatWaitingTaskDeadlineText(task.durationDays)}
-                                </span>
+                              {isCancelled ? (
+                                <>
+                                  <Ban className="w-3 h-3 text-slate-600 dark:text-slate-300" aria-hidden="true" />
+                                  <span className="font-medium text-slate-700 dark:text-slate-200">
+                                    Anulowano {formatTaskCancelledDate(task)}
+                                  </span>
+                                </>
+                              ) : isWaiting ? (
+                                <>
+                                  <Clock className="w-3 h-3 text-slate-600 dark:text-slate-400" aria-hidden="true" />
+                                  <span
+                                    data-testid="task-waiting-deadline"
+                                    className="text-[11px] font-medium text-purple-700 dark:text-purple-300"
+                                  >
+                                    {formatWaitingTaskDeadlineText(task.durationDays)}
+                                  </span>
+                                </>
                               ) : (
                                 <>
+                                  <Clock className="w-3 h-3 text-slate-600 dark:text-slate-400" aria-hidden="true" />
                                   <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
                                     {task.durationDays || 1}d
                                   </span>
@@ -674,17 +778,19 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                             </div>
 
                             <div className="flex items-center gap-2">
-                              <a
-                                href={gCalUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onClick={(e) => e.stopPropagation()}
-                                className="text-slate-600 dark:text-slate-400 hover:text-sky-700 dark:hover:text-sky-400 p-0.5 rounded transition-colors"
-                                title="Dodaj do Kalendarza Google"
-                                aria-label={`Dodaj zadanie ${task.title} do Kalendarza Google`}
-                              >
-                                <Calendar className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
-                              </a>
+                              {!isCancelled && (
+                                <a
+                                  href={gCalUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="text-slate-600 dark:text-slate-400 hover:text-sky-700 dark:hover:text-sky-400 p-0.5 rounded transition-colors"
+                                  title="Dodaj do Kalendarza Google"
+                                  aria-label={`Dodaj zadanie ${task.title} do Kalendarza Google`}
+                                >
+                                  <Calendar className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+                                </a>
+                              )}
 
                               {assignee && (
                                 <div
@@ -698,7 +804,8 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                             </div>
                           </div>
 
-                          {/* Quick Move Buttons & Accessible "Przenieś do…" Menu */}
+                          {/* Quick Move Buttons & Accessible "Przenieś do…" Menu (disabled/hidden for cancelled) */}
+                          {!isCancelled && (
                           <div
                             className={`mt-2 pt-1.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1 text-[10px] text-slate-600 dark:text-slate-400 transition-opacity relative ${
                               isMenuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
@@ -829,6 +936,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                               </button>
                             )}
                           </div>
+                          )}
                         </article>
                       );
                     })

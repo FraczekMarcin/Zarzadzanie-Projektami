@@ -15,6 +15,7 @@ import {
   ShieldAlert,
   Briefcase,
   Calendar,
+  Ban,
 } from 'lucide-react';
 import { isApproachingOfficialDeadline, getBusinessDaysRemaining } from '../utils/businessDays';
 import { getTodayIso, parseIsoDate } from '../utils/today';
@@ -31,6 +32,11 @@ import {
   isTaskCancelled,
   isTaskStatusClosed,
 } from '../utils/taskMeta';
+import {
+  formatTaskCancelledDate,
+  getShowCancelledTasksPreference,
+  setShowCancelledTasksPreference,
+} from '../utils/taskCancelUi';
 
 const ROW_HEIGHT = 56;
 const HEADER_HEIGHT = 64;
@@ -43,6 +49,8 @@ interface GanttChartProps {
   users: User[];
   currentUser?: User | null;
   selectedProjectId: string | null;
+  showCancelledTasks?: boolean;
+  onToggleShowCancelledTasks?: (show: boolean) => void;
   onSelectTask: (task: Task) => void;
   onOpenNewTask: () => void;
 }
@@ -54,6 +62,8 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   users,
   currentUser,
   selectedProjectId,
+  showCancelledTasks,
+  onToggleShowCancelledTasks,
   onSelectTask,
   onOpenNewTask,
 }) => {
@@ -65,6 +75,19 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   );
   const [priorityFilter, setPriorityFilter] = useState<Priority | 'all'>('all');
   const [zoomLevel, setZoomLevel] = useState<'days' | 'weeks'>('days');
+  const [localShowCancelled, setLocalShowCancelled] = useState<boolean>(() =>
+    getShowCancelledTasksPreference()
+  );
+  const effectiveShowCancelled =
+    showCancelledTasks !== undefined ? showCancelledTasks : localShowCancelled;
+  const handleToggleCancelled = (next: boolean) => {
+    if (onToggleShowCancelledTasks) {
+      onToggleShowCancelledTasks(next);
+    } else {
+      setLocalShowCancelled(next);
+      setShowCancelledTasksPreference(next);
+    }
+  };
 
   const canCreateTask = useMemo(() => {
     if (!currentUser) return true;
@@ -81,14 +104,23 @@ export const GanttChart: React.FC<GanttChartProps> = ({
     );
   }, [currentUser, projects, selectedProjectId]);
 
+  const cancelledCount = useMemo(
+    () =>
+      tasks.filter(
+        (t) => (!selectedProjectId || t.projectId === selectedProjectId) && isTaskCancelled(t)
+      ).length,
+    [tasks, selectedProjectId]
+  );
+
   // Filter tasks based on selected project and priority
   const filteredTasks = useMemo(() => {
     return tasks.filter((task) => {
       if (selectedProjectId && task.projectId !== selectedProjectId) return false;
       if (priorityFilter !== 'all' && task.priority !== priorityFilter) return false;
+      if (!effectiveShowCancelled && isTaskCancelled(task)) return false;
       return true;
     });
-  }, [tasks, selectedProjectId, priorityFilter]);
+  }, [tasks, selectedProjectId, priorityFilter, effectiveShowCancelled]);
 
   const todayStr = getTodayIso();
   const todayDate = useMemo(() => parseIsoDate(todayStr), [todayStr]);
@@ -296,7 +328,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
     <ViewShell
       label="Harmonogram Gantta"
       contentMode="custom"
-      activeFiltersCount={priorityFilter !== 'all' ? 1 : 0}
+      activeFiltersCount={(priorityFilter !== 'all' ? 1 : 0) + (!effectiveShowCancelled ? 1 : 0)}
       className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-sm overflow-hidden transition-colors !gap-0"
       headerClassName="p-3 sm:p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70"
       header={
@@ -364,7 +396,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         </div>
       }
       filters={
-        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700 dark:text-slate-300">
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700 dark:text-slate-300">
           <div className="flex items-center gap-1.5">
             <Filter className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
             <label htmlFor="gantt-priority-filter">Priorytet:</label>
@@ -381,6 +413,16 @@ export const GanttChart: React.FC<GanttChartProps> = ({
               <option value="low">Niski priorytet (P4)</option>
             </select>
           </div>
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={effectiveShowCancelled}
+              onChange={(e) => handleToggleCancelled(e.target.checked)}
+              data-testid="toggle-show-cancelled-tasks"
+              className="rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500"
+            />
+            <span>Pokaż anulowane ({cancelledCount})</span>
+          </label>
         </div>
       }
       footer={
@@ -397,6 +439,16 @@ export const GanttChart: React.FC<GanttChartProps> = ({
             <div className="flex items-center gap-1.5">
               <span className="w-4 h-3.5 rounded task-blocked-style inline-block border border-slate-300 dark:border-slate-700" aria-hidden="true" />
               <span className="font-semibold text-rose-800 dark:text-rose-400">Zablokowane</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <svg width="16" height="14" className="rounded border border-slate-400 dark:border-slate-600 shrink-0" aria-hidden="true">
+                <rect
+                  width="16"
+                  height="14"
+                  fill={isDark ? 'url(#gantt-cancelled-hatch-dark)' : 'url(#gantt-cancelled-hatch-light)'}
+                />
+              </svg>
+              <span className="text-slate-700 dark:text-slate-300 font-medium">Anulowane</span>
             </div>
             <div className="flex items-center gap-1.5">
               <span className="w-3.5 h-3 rounded bg-rose-100 dark:bg-rose-950/60 border border-rose-400 dark:border-rose-800 animate-official-deadline inline-block" aria-hidden="true" />
@@ -422,6 +474,30 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         onKeyDown={handleContainerKeyDown}
         className="flex-1 min-h-0 overflow-auto relative select-none"
       >
+        <svg width="0" height="0" className="absolute pointer-events-none" aria-hidden="true">
+          <defs>
+            <pattern
+              id="gantt-cancelled-hatch-light"
+              width="8"
+              height="8"
+              patternUnits="userSpaceOnUse"
+              patternTransform="rotate(45)"
+            >
+              <rect width="8" height="8" fill="#f1f5f9" />
+              <line x1="0" y1="0" x2="0" y2="8" stroke="#cbd5e1" strokeWidth="3" />
+            </pattern>
+            <pattern
+              id="gantt-cancelled-hatch-dark"
+              width="8"
+              height="8"
+              patternUnits="userSpaceOnUse"
+              patternTransform="rotate(45)"
+            >
+              <rect width="8" height="8" fill="#1e293b" />
+              <line x1="0" y1="0" x2="0" y2="8" stroke="#334155" strokeWidth="3" />
+            </pattern>
+          </defs>
+        </svg>
         <div
           style={{ minWidth: LEFT_COL_WIDTH + chartWidthPx }}
           className="relative flex flex-col"
@@ -523,14 +599,16 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                 const assignee = users.find((u) => u.id === task.assigneeId);
                 const taskProject = projects.find((p) => p.id === task.projectId);
                 const isWaiting = task.status === 'waiting';
+                const isCancelled = isTaskCancelled(task);
                 const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
-                const isBlocked = task.status === 'blocked';
+                const isBlocked = !isCancelled && task.status === 'blocked';
                 const isOverdue =
                   !isWaiting &&
                   !isClosed &&
-                  !isTaskCancelled(task) &&
+                  !isCancelled &&
                   task.dueDate < todayStr;
-                const isOfficialWarning = isApproachingOfficialDeadline(task, undefined, orderedStatuses);
+                const isOfficialWarning =
+                  !isCancelled && isApproachingOfficialDeadline(task, undefined, orderedStatuses);
                 const businessDaysRemaining = getBusinessDaysRemaining(task.dueDate);
 
                 const sIdx = daysList.findIndex((d) => d.dateStr === task.startDate);
@@ -560,8 +638,13 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                     key={task.id}
                     data-testid="gantt-row"
                     data-task-id={task.id}
+                    data-cancelled={isCancelled ? 'true' : undefined}
                     style={{ height: ROW_HEIGHT }}
-                    className="flex hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors group relative"
+                    className={`flex transition-colors group relative ${
+                      isCancelled
+                        ? 'bg-slate-100/70 dark:bg-slate-900/60 hover:bg-slate-200/50 dark:hover:bg-slate-800/70'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                    }`}
                   >
                     {/* Left Sticky Column Cell */}
                     <div
@@ -583,9 +666,11 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                         }}
                         aria-label={`Zadanie ${task.code}: ${task.title}`}
                         className={`w-full h-full px-3 flex items-center justify-between cursor-pointer transition-colors ${
-                          isBlocked
-                            ? 'task-blocked-style'
-                            : 'bg-white dark:bg-slate-900 group-hover:bg-sky-50 dark:group-hover:bg-slate-800'
+                          isCancelled
+                            ? 'bg-slate-100/90 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 group-hover:bg-slate-200/80 dark:group-hover:bg-slate-800'
+                            : isBlocked
+                              ? 'task-blocked-style'
+                              : 'bg-white dark:bg-slate-900 group-hover:bg-sky-50 dark:group-hover:bg-slate-800'
                         } ${isOfficialWarning ? 'animate-official-deadline' : ''}`}
                       >
                         <div className="flex flex-col justify-center min-w-0 pr-2 flex-1">
@@ -598,20 +683,34 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                                 ↳
                               </span>
                             )}
-                            <span className="shrink-0">{getTypeIcon(task.type)}</span>
-                            <span className="font-mono text-xs text-slate-600 dark:text-slate-400 tabular-nums shrink-0">
+                            <span className="shrink-0">
+                              {isCancelled ? (
+                                <Ban className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" aria-hidden="true" />
+                              ) : (
+                                getTypeIcon(task.type)
+                              )}
+                            </span>
+                            <span className="font-mono text-xs text-slate-700 dark:text-slate-300 tabular-nums shrink-0">
                               {task.code}
                             </span>
                             <span
                               className={`text-xs font-medium truncate ${
-                                isBlocked
-                                  ? 'text-slate-800 dark:text-slate-200 font-semibold'
-                                  : 'text-slate-800 dark:text-slate-200'
+                                isCancelled
+                                  ? 'line-through text-slate-700 dark:text-slate-200'
+                                  : isBlocked
+                                    ? 'text-slate-800 dark:text-slate-200 font-semibold'
+                                    : 'text-slate-800 dark:text-slate-200'
                               }`}
                               title={task.title}
                             >
                               {task.title}
                             </span>
+                            {isCancelled && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1 rounded border border-slate-300 dark:border-slate-600 bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 shrink-0">
+                                <Ban className="w-2.5 h-2.5" aria-hidden="true" />
+                                <span>Anulowane</span>
+                              </span>
+                            )}
                             {isOverdue && (
                               <span
                                 className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1 rounded border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 shrink-0"
@@ -627,21 +726,27 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                             {task.isOfficialDeadline && (
                               <span
                                 className={`inline-flex items-center gap-0.5 text-[10px] font-bold px-1 rounded border shrink-0 ${
-                                  isOfficialWarning
-                                    ? 'bg-rose-100 text-rose-800 border-rose-300 animate-pulse'
-                                    : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                  isCancelled
+                                    ? 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600'
+                                    : isOfficialWarning
+                                      ? 'bg-rose-100 text-rose-800 border-rose-300 animate-pulse'
+                                      : 'bg-indigo-50 text-indigo-700 border-indigo-200'
                                 }`}
                                 title={
-                                  isWaiting || isClosed
+                                  isWaiting || isClosed || isCancelled
                                     ? 'Termin urzędowy'
                                     : `Termin urzędowy. Dni robocze: ${businessDaysRemaining}`
                                 }
                               >
                                 <ShieldAlert
-                                  className="w-2.5 h-2.5 text-rose-700 dark:text-rose-400"
+                                  className={`w-2.5 h-2.5 ${
+                                    isCancelled
+                                      ? 'text-slate-600 dark:text-slate-300'
+                                      : 'text-rose-700 dark:text-rose-400'
+                                  }`}
                                   aria-hidden="true"
                                 />
-                                <span>{isWaiting || isClosed ? 'Urz.' : `${businessDaysRemaining}d`}</span>
+                                <span>{isWaiting || isClosed || isCancelled ? 'Urz.' : `${businessDaysRemaining}d`}</span>
                               </span>
                             )}
                             {isBlocked && (
@@ -683,10 +788,18 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
-                          <span className="font-mono tabular-nums text-[11px] text-slate-700 dark:text-slate-300">
-                            {task.durationDays || 1}d
-                          </span>
-                          {getPriorityBadge(task.priority)}
+                          {isCancelled ? (
+                            <span className="text-[10px] font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                              Anulowano {formatTaskCancelledDate(task)}
+                            </span>
+                          ) : (
+                            <>
+                              <span className="font-mono tabular-nums text-[11px] text-slate-700 dark:text-slate-300">
+                                {task.durationDays || 1}d
+                              </span>
+                              {getPriorityBadge(task.priority)}
+                            </>
+                          )}
                           {assignee && (
                             <div
                               className="w-5 h-5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-bold flex items-center justify-center"
@@ -712,6 +825,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                           tabIndex={0}
                           data-testid="gantt-task-bar"
                           data-task-id={task.id}
+                          data-cancelled={isCancelled ? 'true' : undefined}
                           data-start-date={task.startDate}
                           data-due-date={task.dueDate}
                           data-duration-days={String(task.durationDays || 1)}
@@ -730,25 +844,39 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                         >
                           <div
                             className={`w-6 h-6 rotate-45 shadow-sm border flex items-center justify-center hover:scale-110 transition-transform ${
-                              isBlocked
-                                ? 'task-blocked-style border-rose-400'
-                                : isOverdue
-                                  ? 'bg-rose-700 border-rose-800 ring-2 ring-rose-400'
-                                  : 'bg-amber-700 border-amber-800'
+                              isCancelled
+                                ? 'bg-slate-300 dark:bg-slate-700 border-slate-400 dark:border-slate-500'
+                                : isBlocked
+                                  ? 'task-blocked-style border-rose-400'
+                                  : isOverdue
+                                    ? 'bg-rose-700 border-rose-800 ring-2 ring-rose-400'
+                                    : 'bg-amber-700 border-amber-800'
                             }`}
                           >
-                            <Diamond className="w-3.5 h-3.5 text-white -rotate-45" aria-hidden="true" />
+                            {isCancelled ? (
+                              <Ban className="w-3.5 h-3.5 text-slate-800 dark:text-slate-100 -rotate-45" aria-hidden="true" />
+                            ) : (
+                              <Diamond className="w-3.5 h-3.5 text-white -rotate-45" aria-hidden="true" />
+                            )}
                           </div>
                           <span
-                            className={`ml-2 text-xs font-semibold px-1.5 py-0.5 rounded border whitespace-nowrap shadow-xs ${
-                              isBlocked
-                                ? 'task-blocked-style text-slate-800 border-slate-300'
-                                : isOverdue
-                                  ? 'bg-rose-50 text-rose-900 border-rose-300 font-bold'
-                                  : 'bg-amber-50/90 text-amber-900 border-amber-200'
+                            className={`ml-2 text-xs font-semibold px-1.5 py-0.5 rounded border whitespace-nowrap shadow-xs inline-flex items-center gap-1 ${
+                              isCancelled
+                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-600'
+                                : isBlocked
+                                  ? 'task-blocked-style text-slate-800 border-slate-300'
+                                  : isOverdue
+                                    ? 'bg-rose-50 text-rose-900 border-rose-300 font-bold'
+                                    : 'bg-amber-50/90 text-amber-900 border-amber-200'
                             }`}
                           >
-                            {task.title}{' '}
+                            {isCancelled && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold">
+                                <Ban className="w-3 h-3" aria-hidden="true" />
+                                <span>Anulowane:</span>
+                              </span>
+                            )}
+                            <span className={isCancelled ? 'line-through' : ''}>{task.title}</span>{' '}
                             {isOverdue && (
                               <span className="text-rose-700 font-bold ml-1">(Po terminie)</span>
                             )}{' '}
@@ -765,6 +893,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                           tabIndex={0}
                           data-testid="gantt-task-bar"
                           data-task-id={task.id}
+                          data-cancelled={isCancelled ? 'true' : undefined}
                           data-start-date={task.startDate}
                           data-due-date={task.dueDate}
                           data-duration-days={String(task.durationDays || 1)}
@@ -781,20 +910,43 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                           }}
                           aria-label={`Pasek zadania ${task.code}: ${task.title}`}
                           title={
-                            isWaiting ? formatWaitingTaskDeadlineText(task.durationDays) : undefined
+                            isCancelled
+                              ? `Anulowano ${formatTaskCancelledDate(task)}`
+                              : isWaiting
+                                ? formatWaitingTaskDeadlineText(task.durationDays)
+                                : undefined
                           }
-                          className={`absolute h-9 rounded-md cursor-pointer transition-all hover:ring-2 hover:ring-sky-400 shadow-xs flex items-center overflow-hidden border text-white text-[11px] font-medium group/bar ${
-                            isBlocked
-                              ? 'task-blocked-style border-slate-400 !text-slate-800'
-                              : isOverdue
-                                ? 'border-rose-500 ring-2 ring-rose-500/80 bg-slate-800'
-                                : isWaiting
-                                  ? 'border-purple-400 bg-purple-800'
-                                  : 'border-slate-300/80 bg-slate-700'
+                          className={`absolute h-9 rounded-md cursor-pointer transition-all hover:ring-2 hover:ring-sky-400 shadow-xs flex items-center overflow-hidden border text-[11px] font-medium group/bar ${
+                            isCancelled
+                              ? 'border-slate-400 dark:border-slate-600 text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800'
+                              : isBlocked
+                                ? 'task-blocked-style border-slate-400 !text-slate-800'
+                                : isOverdue
+                                  ? 'border-rose-500 ring-2 ring-rose-500/80 bg-slate-800 text-white'
+                                  : isWaiting
+                                    ? 'border-purple-400 bg-purple-800 text-white'
+                                    : 'border-slate-300/80 bg-slate-700 text-white'
                           } ${isOfficialWarning ? 'animate-official-deadline' : ''}`}
                         >
-                          {/* Completed Progress fill (if not blocked) */}
-                          {!isBlocked && (
+                          {isCancelled && (
+                            <svg
+                              aria-hidden="true"
+                              className="absolute inset-0 w-full h-full pointer-events-none"
+                            >
+                              <rect
+                                width="100%"
+                                height="100%"
+                                fill={
+                                  isDark
+                                    ? 'url(#gantt-cancelled-hatch-dark)'
+                                    : 'url(#gantt-cancelled-hatch-light)'
+                                }
+                              />
+                            </svg>
+                          )}
+
+                          {/* Completed Progress fill (if not blocked and not cancelled) */}
+                          {!isBlocked && !isCancelled && (
                             <div
                               style={{ width: `${task.progress}%` }}
                               className={`h-full absolute left-0 top-0 transition-all ${
@@ -815,10 +967,18 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                           <div className="relative z-10 px-2 flex items-center justify-between w-full min-w-0">
                             <div className="flex flex-col min-w-0 leading-tight">
                               <div className="flex items-center gap-1 min-w-0">
+                                {isCancelled && (
+                                  <>
+                                    <Ban className="w-3 h-3 text-slate-800 dark:text-slate-100 shrink-0" aria-hidden="true" />
+                                    <span className="text-[9px] font-bold uppercase tracking-tight bg-slate-200/90 dark:bg-slate-700/90 text-slate-900 dark:text-slate-100 px-1 rounded shrink-0">
+                                      Anulowane
+                                    </span>
+                                  </>
+                                )}
                                 {isBlocked && (
                                   <Lock className="w-3 h-3 text-rose-700 shrink-0" aria-hidden="true" />
                                 )}
-                                {task.isOfficialDeadline && (
+                                {task.isOfficialDeadline && !isCancelled && (
                                   <ShieldAlert
                                     className="w-3 h-3 text-rose-200 shrink-0"
                                     aria-hidden="true"
@@ -832,17 +992,35 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                                     Po terminie
                                   </span>
                                 )}
-                                <span className="truncate drop-shadow-xs font-semibold text-[11px]">
+                                <span
+                                  className={`truncate font-semibold text-[11px] ${
+                                    isCancelled
+                                      ? 'line-through text-slate-900 dark:text-slate-100'
+                                      : 'drop-shadow-xs'
+                                  }`}
+                                >
                                   {task.title}
                                 </span>
                               </div>
                               {taskProject && (
-                                <span className="truncate text-[9px] font-mono opacity-95 drop-shadow-xs text-sky-100">
+                                <span
+                                  className={`truncate text-[9px] font-mono ${
+                                    isCancelled
+                                      ? 'text-slate-700 dark:text-slate-300'
+                                      : isBlocked
+                                        ? 'text-slate-800'
+                                        : 'opacity-95 drop-shadow-xs text-white'
+                                  }`}
+                                >
                                   [{taskProject.key}] {getProjectDisplayName(taskProject)}
                                 </span>
                               )}
                             </div>
-                            <span className="font-mono tabular-nums text-[10px] ml-1.5 opacity-95 shrink-0 self-center">
+                            <span
+                              className={`font-mono tabular-nums text-[10px] ml-1.5 shrink-0 self-center ${
+                                isCancelled ? 'text-slate-800 dark:text-slate-200' : 'opacity-95'
+                              }`}
+                            >
                               {durationDays}d
                             </span>
                           </div>

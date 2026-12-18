@@ -12,7 +12,8 @@ import {
   Diamond, 
   AlertCircle,
   Lock,
-  ShieldAlert
+  ShieldAlert,
+  Ban
 } from 'lucide-react';
 import { isApproachingOfficialDeadline, getBusinessDaysRemaining } from '../utils/businessDays';
 import { getTodayIso } from '../utils/today';
@@ -30,6 +31,12 @@ import {
   isTaskStatusClosed,
 } from '../utils/taskMeta';
 
+import {
+  formatTaskCancelledDate,
+  getShowCancelledTasksPreference,
+  setShowCancelledTasksPreference,
+} from '../utils/taskCancelUi';
+
 interface CalendarViewProps {
   tasks: Task[];
   projects: Project[];
@@ -37,6 +44,8 @@ interface CalendarViewProps {
   users: User[];
   currentUser?: User | null;
   selectedProjectId: string | null;
+  showCancelledTasks?: boolean;
+  onToggleShowCancelledTasks?: (show: boolean) => void;
   onSelectTask: (task: Task) => void;
   onOpenNewTaskWithDate: (dateStr: string) => void;
 }
@@ -55,6 +64,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   users,
   currentUser,
   selectedProjectId,
+  showCancelledTasks,
+  onToggleShowCancelledTasks,
   onSelectTask,
   onOpenNewTaskWithDate,
 }) => {
@@ -66,6 +77,19 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   );
   // Current calendar view date: start from current month
   const [currentDate, setCurrentDate] = useState<Date>(() => new Date());
+  const [localShowCancelled, setLocalShowCancelled] = useState<boolean>(() =>
+    getShowCancelledTasksPreference()
+  );
+  const effectiveShowCancelled =
+    showCancelledTasks !== undefined ? showCancelledTasks : localShowCancelled;
+  const handleToggleCancelled = (next: boolean) => {
+    if (onToggleShowCancelledTasks) {
+      onToggleShowCancelledTasks(next);
+    } else {
+      setLocalShowCancelled(next);
+      setShowCancelledTasksPreference(next);
+    }
+  };
 
   const activeProject = useMemo(() => {
     return projects.find((p) => p.id === selectedProjectId);
@@ -83,12 +107,21 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     );
   }, [currentUser, activeProject, projects]);
 
+  const cancelledCount = useMemo(
+    () =>
+      tasks.filter(
+        (t) => (!selectedProjectId || t.projectId === selectedProjectId) && isTaskCancelled(t)
+      ).length,
+    [tasks, selectedProjectId]
+  );
+
   const filteredTasks = useMemo(() => {
     return tasks.filter((t) => {
       if (selectedProjectId && t.projectId !== selectedProjectId) return false;
+      if (!effectiveShowCancelled && isTaskCancelled(t)) return false;
       return true;
     });
-  }, [tasks, selectedProjectId]);
+  }, [tasks, selectedProjectId, effectiveShowCancelled]);
 
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
@@ -171,6 +204,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   return (
     <ViewShell
       label="Siatka terminarza"
+      activeFiltersCount={!effectiveShowCancelled ? 1 : 0}
       contentClassName="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-sm"
       header={
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xs flex flex-wrap items-center justify-between gap-3 p-3 sm:px-4">
@@ -235,6 +269,20 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               <ExternalLink className="w-3 h-3 opacity-85" aria-hidden="true" />
             </a>
           </div>
+        </div>
+      }
+      filters={
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-3 sm:px-4 py-2 flex flex-wrap items-center justify-end gap-2 text-xs">
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={effectiveShowCancelled}
+              onChange={(e) => handleToggleCancelled(e.target.checked)}
+              data-testid="toggle-show-cancelled-tasks"
+              className="rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500"
+            />
+            <span>Pokaż anulowane ({cancelledCount})</span>
+          </label>
         </div>
       }
     >
@@ -322,21 +370,26 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               <div className="space-y-1 flex-1 overflow-y-auto max-h-[85px]">
                 {dayTasks.map((task) => {
                   const isWaiting = task.status === 'waiting';
+                  const isCancelled = isTaskCancelled(task);
                   const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
                   const statusMeta = getTaskStatusMeta(task.status, orderedStatuses);
                   const isOverdue =
                     !isWaiting &&
                     !isClosed &&
-                    !isTaskCancelled(task) &&
+                    !isCancelled &&
                     task.dueDate < todayStr;
                   const isMilestone = task.type === 'milestone';
 
-                  const isBlocked = task.status === 'blocked';
-                  const isOfficialWarning = isApproachingOfficialDeadline(task, undefined, orderedStatuses);
+                  const isBlocked = !isCancelled && task.status === 'blocked';
+                  const isOfficialWarning =
+                    !isCancelled && isApproachingOfficialDeadline(task, undefined, orderedStatuses);
                   const businessDaysRemaining = getBusinessDaysRemaining(task.dueDate);
 
                   let badgeColor = 'bg-slate-100 text-slate-800 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700';
-                  if (isBlocked) {
+                  if (isCancelled) {
+                    badgeColor =
+                      'bg-slate-200/90 text-slate-800 border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-600';
+                  } else if (isBlocked) {
                     badgeColor = 'task-blocked-style border-slate-300';
                   } else if (isOverdue) {
                     badgeColor = 'bg-rose-50/90 text-rose-900 border-rose-300 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-800';
@@ -350,39 +403,48 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     badgeColor = 'bg-amber-50 text-amber-900 border-amber-200';
                   }
 
-                      const taskProj = projects.find((p) => p.id === task.projectId);
+                  const taskProj = projects.find((p) => p.id === task.projectId);
 
-                      return (
-                        <div
-                          key={task.id}
-                          role="button"
-                          tabIndex={0}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectTask(task);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              onSelectTask(task);
-                            }
-                          }}
-                          aria-label={`Zadanie ${task.code}: ${task.title}`}
-                          className={`text-[11px] p-1.5 rounded border leading-tight cursor-pointer transition-all hover:scale-[1.01] ${badgeColor} ${
-                            isMilestone ? 'font-semibold' : ''
-                          } ${isOfficialWarning ? 'animate-official-deadline' : ''}`}
-                          title={`${task.code} - ${task.title} [${taskProj ? getProjectDisplayName(taskProj) : ''}] (${statusMeta.label})${
-                            isOverdue ? ' [PRZETERMINOWANE]' : ''
-                          }${
-                            task.isOfficialDeadline && !isWaiting && !isClosed
-                              ? ` [Termin urzędowy: pozostało ${businessDaysRemaining} dni roboczych]`
-                              : task.isOfficialDeadline
-                                ? ' [Termin urzędowy]'
-                                : ''
-                          }`}
-                        >
-                          <div className="flex items-center gap-1 truncate">
+                  return (
+                    <div
+                      key={task.id}
+                      role="button"
+                      tabIndex={0}
+                      data-cancelled={isCancelled ? 'true' : undefined}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectTask(task);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onSelectTask(task);
+                        }
+                      }}
+                      aria-label={`Zadanie ${task.code}: ${task.title}`}
+                      className={`text-[11px] p-1.5 rounded border leading-tight cursor-pointer transition-all hover:scale-[1.01] ${badgeColor} ${
+                        isMilestone ? 'font-semibold' : ''
+                      } ${isOfficialWarning ? 'animate-official-deadline' : ''}`}
+                      title={`${task.code} - ${task.title} [${taskProj ? getProjectDisplayName(taskProj) : ''}] (${statusMeta.label})${
+                        isCancelled
+                          ? ` [Anulowano ${formatTaskCancelledDate(task)}]`
+                          : isOverdue
+                            ? ' [PRZETERMINOWANE]'
+                            : ''
+                      }${
+                        task.isOfficialDeadline && !isWaiting && !isClosed && !isCancelled
+                          ? ` [Termin urzędowy: pozostało ${businessDaysRemaining} dni roboczych]`
+                          : task.isOfficialDeadline
+                            ? ' [Termin urzędowy]'
+                            : ''
+                      }`}
+                    >
+                      <div className="flex items-center gap-1 truncate">
+                        {isCancelled ? (
+                          <Ban className="w-2.5 h-2.5 text-slate-700 dark:text-slate-300 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <>
                             {isMilestone && <Diamond className="w-2.5 h-2.5 text-amber-700 fill-amber-500 shrink-0" aria-hidden="true" />}
                             {isBlocked && <Lock className="w-2.5 h-2.5 text-rose-700 shrink-0" aria-hidden="true" />}
                             {task.isOfficialDeadline && (
@@ -393,31 +455,40 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                                 <AlertCircle className="w-2.5 h-2.5 text-rose-700 shrink-0" aria-hidden="true" />
                               </span>
                             )}
-                            <span className="font-mono text-[9px] opacity-85 shrink-0">{task.code}</span>
-                            <span className="truncate font-semibold">{task.title}</span>
-                          </div>
-                          {taskProj && (
-                            <div className="text-[9px] font-mono opacity-95 truncate mt-0.5 text-sky-700 dark:text-sky-300 font-medium flex items-center gap-1">
-                              <span>[{taskProj.key}]</span>
-                              {(() => {
-                                const comp = taskProj.companyId
-                                  ? companies.find((c) => c.id === taskProj.companyId)
-                                  : undefined;
-                                return comp ? (
-                                  <span
-                                    style={getCompanyBadgeColors(comp, isDark ? 'dark' : 'light')}
-                                    title={comp.name}
-                                    className="font-mono text-[9px] font-bold px-1 rounded border shrink-0"
-                                  >
-                                    {comp.letter}
-                                  </span>
-                                ) : null;
-                              })()}
-                              <ProjectNameLabel project={taskProj} focusable={false} className="truncate" />
-                            </div>
-                          )}
+                          </>
+                        )}
+                        <span className="font-mono text-[9px] opacity-85 shrink-0">{task.code}</span>
+                        <span className={`truncate font-semibold ${isCancelled ? 'line-through' : ''}`}>
+                          {task.title}
+                        </span>
+                        {isCancelled && (
+                          <span className="text-[9px] font-semibold px-1 rounded bg-slate-300/80 dark:bg-slate-700 text-slate-800 dark:text-slate-100 shrink-0">
+                            Anulowane
+                          </span>
+                        )}
+                      </div>
+                      {taskProj && (
+                        <div className="text-[9px] font-mono opacity-95 truncate mt-0.5 text-sky-700 dark:text-sky-300 font-medium flex items-center gap-1">
+                          <span>[{taskProj.key}]</span>
+                          {(() => {
+                            const comp = taskProj.companyId
+                              ? companies.find((c) => c.id === taskProj.companyId)
+                              : undefined;
+                            return comp ? (
+                              <span
+                                style={getCompanyBadgeColors(comp, isDark ? 'dark' : 'light')}
+                                title={comp.name}
+                                className="font-mono text-[9px] font-bold px-1 rounded border shrink-0"
+                              >
+                                {comp.letter}
+                              </span>
+                            ) : null;
+                          })()}
+                          <ProjectNameLabel project={taskProj} focusable={false} className="truncate" />
                         </div>
-                      );
+                      )}
+                    </div>
+                  );
                 })}
               </div>
 

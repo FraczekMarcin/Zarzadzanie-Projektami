@@ -5,10 +5,11 @@ import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { useFormSubmit, type FormSubmitResult } from '../hooks/useFormSubmit';
 import { FormError } from './FormError';
-import { FIELD_LIMITS, canDeleteTasks } from '../utils/access';
+import { FIELD_LIMITS, canDeleteTasks, canCancelTask, canRestoreCancelledTask } from '../utils/access';
 import { can } from '../utils/permissions';
 import { getProjectDisplayName } from '../utils/projectMeta';
 import { generateGoogleCalendarUrl, downloadIcsFile } from '../utils/calendar';
+import { formatTaskCancelledDate } from '../utils/taskCancelUi';
 import { ProjectNameLabel } from './ProjectNameLabel';
 import { useVariables } from '../hooks/useVariables';
 import {
@@ -36,7 +37,9 @@ import {
   GitMerge,
   Tag,
   Clock,
-  Trash2
+  Trash2,
+  Ban,
+  RotateCcw
 } from 'lucide-react';
 import { getBusinessDaysRemaining, isApproachingOfficialDeadline } from '../utils/businessDays';
 import {
@@ -55,6 +58,8 @@ interface TaskDetailDrawerProps {
   onClose: () => void;
   onEdit: (task: Task) => void;
   onDeleteTask?: (taskId: string) => void;
+  onCancelTask?: (taskId: string) => void;
+  onRestoreTask?: (taskId: string) => void;
   onNavigateToTask?: (task: Task) => void;
   onUpdateStatus: (taskId: string, status: TaskStatus) => void;
   onUpdateProgress: (taskId: string, progress: number) => void;
@@ -86,6 +91,8 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   onClose,
   onEdit,
   onDeleteTask,
+  onCancelTask,
+  onRestoreTask,
   onNavigateToTask,
   onUpdateStatus,
   onUpdateProgress,
@@ -137,10 +144,11 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
     task && Array.isArray(projects)
       ? projects.find((p) => p.id === task.projectId)
       : undefined;
+  const isCancelled = Boolean(task && isTaskCancelled(task));
   const canEditThisTask = Boolean(
     task && can(currentUser, 'tasks.edit', { type: 'task', task, project: taskProject })
   );
-  const isReadOnly = !canEditThisTask || !onUpdateTaskFields;
+  const isReadOnly = !canEditThisTask || !onUpdateTaskFields || isCancelled;
 
   const prevTaskIdRef = useRef<string | null>(null);
 
@@ -268,11 +276,32 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   const gCalUrl = generateGoogleCalendarUrl(task, project);
 
   const isWaiting = task.status === 'waiting';
-  const isCancelled = isTaskCancelled(task);
   const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
   const isCompleted = isTaskCompleted(task, orderedStatuses);
   const selectableStatuses = getSelectableTaskStatuses(orderedStatuses);
-  const isOfficialApproaching = isApproachingOfficialDeadline(task, undefined, orderedStatuses);
+  const isOfficialApproaching = !isCancelled && isApproachingOfficialDeadline(task, undefined, orderedStatuses);
+  const cancelledByUser = task.cancelledBy
+    ? safeUsers.find((u) => u.id === task.cancelledBy)
+    : undefined;
+  const cancelledByName = cancelledByUser
+    ? cancelledByUser.name
+    : task.cancelledBy || 'Użytkownik';
+  const cancelledDateText = formatTaskCancelledDate(task);
+  const cancelledParentTask = task.cancelledWithParentId
+    ? safeAllTasks.find((t) => t.id === task.cancelledWithParentId)
+    : undefined;
+  const canShowCancelAction = Boolean(
+    onCancelTask &&
+      canCancelTask(currentUser, task, taskProject) &&
+      !isCompleted &&
+      !isCancelled
+  );
+  const canShowRestoreAction = Boolean(
+    onRestoreTask &&
+      isCancelled &&
+      canRestoreCancelledTask(currentUser, task, taskProject)
+  );
+  const canShowDeleteAction = Boolean(canDeleteTasks(currentUser) && onDeleteTask);
 
   // Blocker dependencies analysis
   const blockerIds = task.blockingTaskIds || task.dependencies || [];
@@ -384,14 +413,16 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={!canEditThisTask}
+              disabled={!canEditThisTask || isCancelled}
               title={
                 !canEditThisTask
                   ? 'Brak uprawnienia: tasks.edit. Poproś administratora.'
-                  : undefined
+                  : isCancelled
+                    ? 'Zadanie anulowane — przywróć zadanie, aby je edytować.'
+                    : undefined
               }
               onClick={() => {
-                if (!canEditThisTask) return;
+                if (!canEditThisTask || isCancelled) return;
                 handleEditButtonClick();
               }}
               className="flex items-center gap-1 text-xs text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors font-medium"
@@ -423,10 +454,41 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
             </div>
           )}
 
+          {isCancelled && (
+            <div
+              data-testid="task-cancelled-banner"
+              className="p-3.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 flex items-start gap-2.5"
+            >
+              <Ban className="w-4 h-4 text-slate-700 dark:text-slate-300 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-1 min-w-0">
+                <p className="font-semibold leading-snug">
+                  Zadanie anulowane {cancelledDateText} przez {cancelledByName}.
+                  {task.cancelReason ? ` Powód: ${task.cancelReason}` : ''}
+                </p>
+                {task.cancelledWithParentId && (
+                  <p className="text-[11px] text-slate-700 dark:text-slate-300">
+                    Anulowano razem z zadaniem nadrzędnym{' '}
+                    {cancelledParentTask
+                      ? `[${cancelledParentTask.code}] ${cancelledParentTask.title}`
+                      : task.cancelledWithParentId}
+                    .
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Title & Priority Header */}
           <div>
-            <div className="flex items-center gap-2 mb-2">
-              {getPriorityBadge(priorityDraft)}
+            <div className="flex flex-wrap items-center gap-2 mb-2">
+              {isCancelled ? (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-200 dark:bg-slate-800 px-2 py-0.5 rounded border border-slate-300 dark:border-slate-600">
+                  <Ban className="w-3 h-3" aria-hidden="true" />
+                  <span>Anulowane</span>
+                </span>
+              ) : (
+                getPriorityBadge(priorityDraft)
+              )}
               <span className="text-slate-600 dark:text-slate-400 uppercase tracking-wide font-medium">
                 Typ: {task.type || 'zadanie'}
               </span>
@@ -440,7 +502,15 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               {task.title}
             </h2>
             {isReadOnly ? (
-              <p className="text-base font-bold text-slate-900 dark:text-white leading-snug">{task.title}</p>
+              <p
+                className={`text-base font-bold leading-snug ${
+                  isCancelled
+                    ? 'line-through text-slate-700 dark:text-slate-300'
+                    : 'text-slate-900 dark:text-white'
+                }`}
+              >
+                {task.title}
+              </p>
             ) : (
               <div>
                 <label htmlFor={`${baseId}-title-input`} className="sr-only">
@@ -487,30 +557,34 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
           {/* OFFICIAL STATUTORY DEADLINE WARNING BANNER */}
           {task.isOfficialDeadline && (
             <div className={`p-3.5 rounded-lg border flex items-start gap-3 ${
-              isOfficialApproaching
-                ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-800 text-rose-950 dark:text-rose-100 animate-official-deadline'
-                : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-950 dark:text-amber-100'
+              isCancelled
+                ? 'bg-slate-100 dark:bg-slate-800/60 border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200'
+                : isOfficialApproaching
+                  ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-800 text-rose-950 dark:text-rose-100 animate-official-deadline'
+                  : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-950 dark:text-amber-100'
             }`}>
-              <div className="p-1.5 bg-rose-700 text-white rounded shrink-0">
+              <div className={`p-1.5 text-white rounded shrink-0 ${isCancelled ? 'bg-slate-600 dark:bg-slate-700' : 'bg-rose-700'}`}>
                 <Flame className="w-4 h-4" aria-hidden="true" />
               </div>
               <div className="flex-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-xs uppercase tracking-wide text-rose-900 dark:text-rose-200">
+                  <span className={`font-bold text-xs uppercase tracking-wide ${isCancelled ? 'text-slate-800 dark:text-slate-200' : 'text-rose-900 dark:text-rose-200'}`}>
                     Termin urzędowy (rygor administracyjny / prawny)
                   </span>
-                  {!isWaiting && !isClosed && (
+                  {!isWaiting && !isClosed && !isCancelled && (
                     <span className="font-mono font-bold text-[11px] bg-rose-200/80 dark:bg-rose-900/70 px-2 py-0.5 rounded text-rose-950 dark:text-rose-100">
                       Pozostało: {getBusinessDaysRemaining(dueDateDraft || task.dueDate)} dni roboczych
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] text-rose-900/90 dark:text-rose-200 mt-1 leading-relaxed">
-                  {isWaiting
-                    ? 'Zadanie w stanie Oczekujący — odliczanie terminu urzędowego rozpocznie się po przekroczeniu 1% postępu.'
-                    : isOfficialApproaching
-                    ? '⚠️ Uwaga! Do upływu terminu urzędowego pozostały 3 dni robocze lub mniej (z wyłączeniem sobót, niedziel i polskich świąt ustawowych). Całe zadanie mruga na listach i harmonogramie, aby zapobiec uchybieniu terminu!'
-                    : `Zadanie oznaczone jako termin urzędowy. Mruganie rozpocznie się automatycznie na 3 dni robocze przed ${dueDateDraft || task.dueDate} (dni robocze z pominięciem świąt).`}
+                <p className={`text-[11px] mt-1 leading-relaxed ${isCancelled ? 'text-slate-700 dark:text-slate-300' : 'text-rose-900/90 dark:text-rose-200'}`}>
+                  {isCancelled
+                    ? 'Zadanie anulowane — ostrzeżenia i odliczanie terminu urzędowego są nieaktywne.'
+                    : isWaiting
+                      ? 'Zadanie w stanie Oczekujący — odliczanie terminu urzędowego rozpocznie się po przekroczeniu 1% postępu.'
+                      : isOfficialApproaching
+                        ? '⚠️ Uwaga! Do upływu terminu urzędowego pozostały 3 dni robocze lub mniej (z wyłączeniem sobót, niedziel i polskich świąt ustawowych). Całe zadanie mruga na listach i harmonogramie, aby zapobiec uchybieniu terminu!'
+                        : `Zadanie oznaczone jako termin urzędowy. Mruganie rozpocznie się automatycznie na 3 dni robocze przed ${dueDateDraft || task.dueDate} (dni robocze z pominięciem świąt).`}
                 </p>
               </div>
             </div>
@@ -613,13 +687,30 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
           })() : null}
 
           {/* GOOGLE CALENDAR & TIMELINE CARD */}
-          <div className="bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 rounded-lg p-4 space-y-3">
+          <div
+            className={`border rounded-lg p-4 space-y-3 ${
+              isCancelled
+                ? 'bg-slate-100/80 dark:bg-slate-800/50 border-slate-300 dark:border-slate-700'
+                : 'bg-sky-50/70 dark:bg-sky-950/30 border-sky-200 dark:border-sky-800'
+            }`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sky-900 dark:text-sky-200 font-semibold">
-                <Calendar className="w-4 h-4 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+              <div
+                className={`flex items-center gap-2 font-semibold ${
+                  isCancelled ? 'text-slate-800 dark:text-slate-200' : 'text-sky-900 dark:text-sky-200'
+                }`}
+              >
+                <Calendar
+                  className={`w-4 h-4 ${isCancelled ? 'text-slate-600 dark:text-slate-400' : 'text-sky-700 dark:text-sky-400'}`}
+                  aria-hidden="true"
+                />
                 <span>Terminarz & Kalendarz Google</span>
               </div>
-              {isWaiting ? (
+              {isCancelled ? (
+                <div className="text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-300">
+                  Anulowano {cancelledDateText}
+                </div>
+              ) : isWaiting ? (
                 <div
                   data-testid="task-waiting-deadline"
                   className="text-[11px] font-semibold text-purple-700 dark:text-purple-300"
@@ -653,30 +744,34 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               </div>
             )}
 
-            <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-              Dodaj to zadanie do Kalendarza Google lub pobierz uniwersalny plik terminów .ics.
-            </p>
+            {!isCancelled && (
+              <>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Dodaj to zadanie do Kalendarza Google lub pobierz uniwersalny plik terminów .ics.
+                </p>
 
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <a
-                href={gCalUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-1.5 bg-sky-700 hover:bg-sky-600 text-white text-xs font-medium px-3 py-1.5 rounded transition-colors shadow-xs"
-              >
-                <span>Dodaj do Kalendarza Google</span>
-                <ExternalLink className="w-3 h-3" aria-hidden="true" />
-              </a>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <a
+                    href={gCalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-1.5 bg-sky-700 hover:bg-sky-600 text-white text-xs font-medium px-3 py-1.5 rounded transition-colors shadow-xs"
+                  >
+                    <span>Dodaj do Kalendarza Google</span>
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </a>
 
-              <button
-                type="button"
-                onClick={() => downloadIcsFile([task], `${task.code || 'zadanie'}-termin.ics`, project ? getProjectDisplayName(project) : undefined)}
-                className="flex items-center gap-1.5 bg-white dark:bg-slate-800 border border-sky-300 dark:border-sky-700 hover:bg-sky-100/60 dark:hover:bg-slate-700 text-sky-900 dark:text-sky-200 text-xs font-medium px-3 py-1.5 rounded transition-colors"
-              >
-                <Download className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
-                <span>Pobierz plik .ics</span>
-              </button>
-            </div>
+                  <button
+                    type="button"
+                    onClick={() => downloadIcsFile([task], `${task.code || 'zadanie'}-termin.ics`, project ? getProjectDisplayName(project) : undefined)}
+                    className="flex items-center gap-1.5 bg-white dark:bg-slate-800 border border-sky-300 dark:border-sky-700 hover:bg-sky-100/60 dark:hover:bg-slate-700 text-sky-900 dark:text-sky-200 text-xs font-medium px-3 py-1.5 rounded transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+                    <span>Pobierz plik .ics</span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Status & Progress Selector */}
@@ -1082,48 +1177,80 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               )}
             </div>
 
-            <FormError
-              id={`${baseId}-comment-error`}
-              error={commentSubmit.submitError}
-              alertRef={commentSubmit.alertRef}
-              onDismiss={commentSubmit.clearError}
-              className="mb-3"
-            />
+            {isCancelled ? (
+              <p className="text-xs text-slate-600 dark:text-slate-400 italic">
+                Zadanie anulowane — dodawanie komentarzy jest zablokowane do czasu przywrócenia.
+              </p>
+            ) : (
+              <>
+                <FormError
+                  id={`${baseId}-comment-error`}
+                  error={commentSubmit.submitError}
+                  alertRef={commentSubmit.alertRef}
+                  onDismiss={commentSubmit.clearError}
+                  className="mb-3"
+                />
 
-            <form onSubmit={handleCommentSubmit} className="flex gap-2">
-              <input
-                id={`${baseId}-comment`}
-                type="text"
-                aria-label="Treść komentarza"
-                value={commentText}
-                disabled={commentSubmit.isSubmitting}
-                onChange={(e) => setCommentText(e.target.value)}
-                {...commentSubmit.getFieldA11yProps('content', `${baseId}-comment-error`)}
-                placeholder={`Napisz jako ${currentUser?.name || 'Użytkownik'}...`}
-                className="flex-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:opacity-60"
-              />
-              <button
-                type="submit"
-                disabled={commentSubmit.isSubmitting}
-                className="bg-slate-900 dark:bg-sky-700 hover:bg-slate-800 dark:hover:bg-sky-600 disabled:opacity-60 text-white px-3 py-1.5 rounded transition-colors flex items-center gap-1 shrink-0 font-medium"
-              >
-                <Send className="w-3 h-3" aria-hidden="true" />
-                <span>{commentSubmit.isSubmitting ? 'Wysyłanie...' : 'Wyślij'}</span>
-              </button>
-            </form>
+                <form onSubmit={handleCommentSubmit} className="flex gap-2">
+                  <input
+                    id={`${baseId}-comment`}
+                    type="text"
+                    aria-label="Treść komentarza"
+                    value={commentText}
+                    disabled={commentSubmit.isSubmitting}
+                    onChange={(e) => setCommentText(e.target.value)}
+                    {...commentSubmit.getFieldA11yProps('content', `${baseId}-comment-error`)}
+                    placeholder={`Napisz jako ${currentUser?.name || 'Użytkownik'}...`}
+                    className="flex-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:opacity-60"
+                  />
+                  <button
+                    type="submit"
+                    disabled={commentSubmit.isSubmitting}
+                    className="bg-slate-900 dark:bg-sky-700 hover:bg-slate-800 dark:hover:bg-sky-600 disabled:opacity-60 text-white px-3 py-1.5 rounded transition-colors flex items-center gap-1 shrink-0 font-medium"
+                  >
+                    <Send className="w-3 h-3" aria-hidden="true" />
+                    <span>{commentSubmit.isSubmitting ? 'Wysyłanie...' : 'Wyślij'}</span>
+                  </button>
+                </form>
+              </>
+            )}
           </div>
         </ScrollRegion>
-        {canDeleteTasks(currentUser) && onDeleteTask && (
-          <div className="px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex items-center justify-end shrink-0">
-            <button
-              type="button"
-              onClick={() => onDeleteTask(task.id)}
-              aria-label={`Usuń zadanie ${task.code}`}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-700 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-800 px-3 py-1.5 rounded transition-colors"
-            >
-              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Usuń zadanie</span>
-            </button>
+        {(canShowCancelAction || canShowRestoreAction || canShowDeleteAction) && (
+          <div className="px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex flex-wrap items-center justify-end gap-2 shrink-0">
+            {canShowRestoreAction && onRestoreTask && (
+              <button
+                type="button"
+                onClick={() => onRestoreTask(task.id)}
+                aria-label={`Przywróć zadanie ${task.code}`}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-300 dark:border-emerald-700 px-3 py-1.5 rounded transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Przywróć zadanie</span>
+              </button>
+            )}
+            {canShowCancelAction && onCancelTask && (
+              <button
+                type="button"
+                onClick={() => onCancelTask(task.id)}
+                aria-label={`Anuluj zadanie ${task.code}`}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 px-3 py-1.5 rounded transition-colors"
+              >
+                <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Anuluj zadanie</span>
+              </button>
+            )}
+            {canShowDeleteAction && onDeleteTask && (
+              <button
+                type="button"
+                onClick={() => onDeleteTask(task.id)}
+                aria-label={`Usuń zadanie ${task.code}`}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-700 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-800 px-3 py-1.5 rounded transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Usuń zadanie</span>
+              </button>
+            )}
           </div>
         )}
       </div>
