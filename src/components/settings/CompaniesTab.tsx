@@ -43,7 +43,6 @@ import {
   VatLimitRowError,
   buildVatLimitDrafts,
   createSuggestedVatLimitDraft,
-  formatCompanyListVatLimitSummary,
   sortVatLimitDraftsDesc,
   validateVatLimitDrafts,
 } from '../../utils/vatLimitUi';
@@ -86,14 +85,11 @@ const VatExemptionLimitsEditor: React.FC<VatExemptionLimitsEditorProps> = ({
 
   return (
     <div
-      data-testid={`${idPrefix}-vat-limits-section`}
-      className="p-3 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/50 dark:bg-amber-950/20 space-y-2.5"
+      data-testid={`${idPrefix}-vat-limits-editor`}
+      className="space-y-2.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h6 className="font-bold text-slate-900 dark:text-white text-xs">
-            Limity przychodu (zwolnienie z VAT)
-          </h6>
           <p className="text-[11px] text-slate-600 dark:text-slate-400">
             Roczne limity przychodu netto (maks. {VAT_LIMIT_MAX_YEARS} lat, lata {VAT_LIMIT_YEAR_MIN}–{VAT_LIMIT_YEAR_MAX}).
           </p>
@@ -111,7 +107,7 @@ const VatExemptionLimitsEditor: React.FC<VatExemptionLimitsEditorProps> = ({
 
       {maxReached && (
         <p className="text-[11px] text-amber-900 dark:text-amber-300 font-medium">
-          Osiągnięto limit maksymalnie {VAT_LIMIT_MAX_YEARS} zdefiniowanych lat dla jednej firmy.
+          Osiągnięto limit maksymalnie {VAT_LIMIT_MAX_YEARS} zdefiniowanych lat.
         </p>
       )}
 
@@ -292,8 +288,16 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
   const [newAddress, setNewAddress] = useState('');
   const [newVatPayer, setNewVatPayer] = useState<boolean>(true);
   const [newVatBasis, setNewVatBasis] = useState('');
-  const [newLimitsDrafts, setNewLimitsDrafts] = useState<VatLimitRowDraft[]>([]);
-  const [newLimitsErrors, setNewLimitsErrors] = useState<Record<string, VatLimitRowError>>({});
+
+  // Globalne limity przychodu firm zwolnionych z VAT (P124)
+  const [globalLimitsDrafts, setGlobalLimitsDrafts] = useState<VatLimitRowDraft[]>([]);
+  const [globalLimitsBaseline, setGlobalLimitsBaseline] = useState<string>('[]');
+  const [globalLimitsErrors, setGlobalLimitsErrors] = useState<Record<string, VatLimitRowError>>({});
+  const [globalLimitsRevision, setGlobalLimitsRevision] = useState<number>(0);
+  const [globalLimitsLoading, setGlobalLimitsLoading] = useState<boolean>(false);
+  const [globalLimitsLoadError, setGlobalLimitsLoadError] = useState<string | null>(null);
+  const [globalLimitsSuccess, setGlobalLimitsSuccess] = useState<string | null>(null);
+  const globalLimitsSubmit = useFormSubmit();
 
   // Ustawienia numeracji i domyślnej firmy
   const [numberingScope, setNumberingScope] = useState<ProjectNumberingScope>(
@@ -313,8 +317,6 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
   const [editIsActive, setEditIsActive] = useState(true);
   const [editVatPayer, setEditVatPayer] = useState<boolean>(true);
   const [editVatBasis, setEditVatBasis] = useState('');
-  const [editLimitsDrafts, setEditLimitsDrafts] = useState<VatLimitRowDraft[]>([]);
-  const [editLimitsErrors, setEditLimitsErrors] = useState<Record<string, VatLimitRowError>>({});
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [pendingVatConfirm, setPendingVatConfirm] = useState<{
@@ -363,22 +365,75 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
     }
   }, [availableLetters, newLetter, newColorTouched]);
 
+  const serializeLimitsDrafts = (rows: VatLimitRowDraft[]): string =>
+    JSON.stringify(
+      rows.map((r) => ({ y: r.yearInput.trim(), l: r.limitInput.trim() }))
+    );
+
+  const loadGlobalVatLimits = async (signal?: AbortSignal) => {
+    setGlobalLimitsLoading(true);
+    setGlobalLimitsLoadError(null);
+    try {
+      const res = await fetch('/api/vat-limits', {
+        credentials: 'same-origin',
+        signal,
+      });
+      if (signal?.aborted) return;
+      if (!res.ok) {
+        const parsed = await parseApiErrorResponse(
+          res,
+          'Nie udało się pobrać globalnych limitów przychodu VAT.'
+        );
+        setGlobalLimitsLoadError(parsed.error);
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (signal?.aborted) return;
+      const drafts = buildVatLimitDrafts(
+        Array.isArray(data?.limits) ? data.limits : [],
+        'global'
+      );
+      setGlobalLimitsDrafts(drafts);
+      setGlobalLimitsBaseline(serializeLimitsDrafts(drafts));
+      setGlobalLimitsErrors({});
+      setGlobalLimitsRevision(typeof data?.revision === 'number' ? data.revision : 0);
+    } catch (err: any) {
+      if (signal?.aborted || err?.name === 'AbortError') return;
+      setGlobalLimitsLoadError('Nie udało się pobrać globalnych limitów przychodu VAT.');
+    } finally {
+      if (!signal?.aborted) {
+        setGlobalLimitsLoading(false);
+      }
+    }
+  };
+
   useEffect(() => {
     if (!isOpen) {
       companySubmit.clearError();
+      globalLimitsSubmit.clearError();
       setSuccessMsg(null);
+      setGlobalLimitsSuccess(null);
       setEditingId(null);
       setConfirmDeleteId(null);
       setPendingVatConfirm(null);
+      return;
     }
-  }, [isOpen, companySubmit.clearError]);
+    if (!isAdmin) return;
+    const controller = new AbortController();
+    void loadGlobalVatLimits(controller.signal);
+    return () => controller.abort();
+  }, [isOpen, isAdmin, companySubmit.clearError, globalLimitsSubmit.clearError]);
+
+  const isGlobalLimitsDirty =
+    serializeLimitsDrafts(globalLimitsDrafts) !== globalLimitsBaseline;
 
   const serverScope = projectNumbering?.scope === 'company' ? 'company' : 'year';
   const serverDefaultCompanyId = projectNumbering?.defaultCompanyId || '';
   const isDirty = Boolean(
     isOpen &&
       isAdmin &&
-      (numberingScope !== serverScope ||
+      (isGlobalLimitsDirty ||
+        numberingScope !== serverScope ||
         defaultCompanyId !== serverDefaultCompanyId ||
         editingId !== null ||
         newName.trim() ||
@@ -386,8 +441,7 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
         newNip.trim() ||
         newAddress.trim() ||
         !newVatPayer ||
-        newVatBasis.trim() ||
-        newLimitsDrafts.length > 0)
+        newVatBasis.trim())
   );
 
   useEffect(() => {
@@ -448,8 +502,8 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
     );
   };
 
-  const clearNewRowError = (uid: string, field?: 'yearError' | 'limitError') => {
-    setNewLimitsErrors((prev) => {
+  const clearGlobalRowError = (uid: string, field?: 'yearError' | 'limitError') => {
+    setGlobalLimitsErrors((prev) => {
       if (!prev[uid]) return prev;
       const copy = { ...prev };
       if (!field) {
@@ -467,23 +521,63 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
     });
   };
 
-  const clearEditRowError = (uid: string, field?: 'yearError' | 'limitError') => {
-    setEditLimitsErrors((prev) => {
-      if (!prev[uid]) return prev;
-      const copy = { ...prev };
-      if (!field) {
-        delete copy[uid];
-      } else {
-        const nextRow = { ...copy[uid] };
-        delete nextRow[field];
-        if (!nextRow.yearError && !nextRow.limitError) {
-          delete copy[uid];
-        } else {
-          copy[uid] = nextRow;
+  const handleSaveGlobalVatLimits = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGlobalLimitsSuccess(null);
+    globalLimitsSubmit.clearError();
+
+    const validation = validateVatLimitDrafts(globalLimitsDrafts);
+    if (!validation.valid) {
+      setGlobalLimitsErrors(validation.rowErrors);
+      globalLimitsSubmit.setValidationError(
+        validation.formError || 'Popraw błędy w sekcji limitów przychodu.',
+        'globalVatLimits'
+      );
+      return;
+    }
+    setGlobalLimitsErrors({});
+
+    await globalLimitsSubmit.submit(
+      async () => {
+        const res = await fetch('/api/vat-limits', {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'If-Match': String(globalLimitsRevision),
+          },
+          body: JSON.stringify({
+            limits: validation.limits,
+            expectedRevision: globalLimitsRevision,
+          }),
+        });
+        if (!res.ok) {
+          const parsed = await parseApiErrorResponse(
+            res,
+            'Nie udało się zapisać globalnych limitów przychodu VAT.'
+          );
+          return { ok: false, status: res.status, ...parsed };
         }
-      }
-      return copy;
-    });
+        const data = await res.json().catch(() => ({}));
+        const nextDrafts = buildVatLimitDrafts(
+          Array.isArray(data?.limits) ? data.limits : validation.limits,
+          'global'
+        );
+        setGlobalLimitsDrafts(nextDrafts);
+        setGlobalLimitsBaseline(serializeLimitsDrafts(nextDrafts));
+        setGlobalLimitsRevision(
+          typeof data?.revision === 'number' ? data.revision : globalLimitsRevision
+        );
+        setGlobalLimitsSuccess(
+          validation.limits.length > 0
+            ? `Zapisano globalne limity przychodu VAT (${validation.limits.length} lat).`
+            : 'Wyczyszczono globalne limity przychodu VAT.'
+        );
+        await onRefreshState?.();
+        return { ok: true };
+      },
+      { fallbackError: 'Nie udało się zapisać globalnych limitów przychodu VAT.' }
+    );
   };
 
   const handleAddCompany = async (e: React.FormEvent) => {
@@ -503,24 +597,6 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
       return;
     }
 
-    let validatedLimits: { year: number; limitPln: number }[] | undefined;
-    if (!newVatPayer || newLimitsDrafts.length > 0) {
-      const limitsValidation = validateVatLimitDrafts(newLimitsDrafts);
-      if (!limitsValidation.valid) {
-        if (!newVatPayer) {
-          setNewLimitsErrors(limitsValidation.rowErrors);
-          companySubmit.setValidationError(
-            limitsValidation.formError || 'Popraw błędy w sekcji limitów przychodu.',
-            'vatExemptionLimits'
-          );
-          return;
-        }
-      } else if (limitsValidation.limits.length > 0) {
-        validatedLimits = limitsValidation.limits;
-      }
-    }
-    setNewLimitsErrors({});
-
     setSuccessMsg(null);
     await companySubmit.submit(
       async () => {
@@ -538,7 +614,6 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
             isActive: true,
             vatPayer: newVatPayer,
             vatExemptionBasis: !newVatPayer && newVatBasis.trim() ? newVatBasis.trim() : undefined,
-            ...(validatedLimits !== undefined ? { vatExemptionLimits: validatedLimits } : {}),
           }),
         });
         if (!res.ok) {
@@ -553,8 +628,6 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
         setNewAddress('');
         setNewVatPayer(true);
         setNewVatBasis('');
-        setNewLimitsDrafts([]);
-        setNewLimitsErrors({});
         setSuccessMsg(`Dodano firmę ${data.company?.letter} - ${data.company?.name}.`);
         await onRefreshState?.();
         return { ok: true };
@@ -573,8 +646,6 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
     setEditIsActive(company.isActive);
     setEditVatPayer(company.vatPayer !== false);
     setEditVatBasis(company.vatExemptionBasis || '');
-    setEditLimitsDrafts(buildVatLimitDrafts(company.vatExemptionLimits, `edit-${company.id}`));
-    setEditLimitsErrors({});
     setConfirmDeleteId(null);
     setPendingVatConfirm(null);
     companySubmit.clearError();
@@ -597,8 +668,6 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
         }
         const data = await res.json().catch(() => ({}));
         setEditingId(null);
-        setEditLimitsDrafts([]);
-        setEditLimitsErrors({});
         setPendingVatConfirm(null);
         setSuccessMsg(`Zaktualizowano dane firmy ${data.company?.letter} - ${data.company?.name}.`);
         await onRefreshState?.();
@@ -627,17 +696,6 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
       return;
     }
 
-    const limitsValidation = validateVatLimitDrafts(editLimitsDrafts);
-    if (!editVatPayer && !limitsValidation.valid) {
-      setEditLimitsErrors(limitsValidation.rowErrors);
-      companySubmit.setValidationError(
-        limitsValidation.formError || 'Popraw błędy w sekcji limitów przychodu.',
-        'vatExemptionLimits'
-      );
-      return;
-    }
-    setEditLimitsErrors({});
-
     const payload: Record<string, any> = {
       name: trimmedName,
       color: normalizeCompanyColor(trimmedColor),
@@ -647,11 +705,6 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
       vatPayer: editVatPayer,
       vatExemptionBasis: !editVatPayer ? editVatBasis.trim() : null,
     };
-    if (!editVatPayer) {
-      payload.vatExemptionLimits = limitsValidation.limits;
-    } else if (limitsValidation.valid && limitsValidation.limits.length > 0) {
-      payload.vatExemptionLimits = limitsValidation.limits;
-    }
     if (editLetter.trim().toUpperCase() !== company.letter.toUpperCase()) {
       payload.letter = editLetter.trim().toUpperCase();
     }
@@ -745,6 +798,94 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
           <span>{successMsg}</span>
         </div>
       )}
+
+      {/* Sekcja 0: Globalny limit przychodu firm zwolnionych z VAT (P124) */}
+      <form
+        onSubmit={handleSaveGlobalVatLimits}
+        data-testid="global-vat-limits-section"
+        className="p-4 rounded-xl border border-amber-300 dark:border-amber-800/80 bg-amber-50/50 dark:bg-amber-950/20 space-y-3"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="space-y-1">
+            <h5 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wide">
+              Limit przychodu firm zwolnionych z VAT (jednakowy dla wszystkich firm)
+            </h5>
+            <p className="text-[11px] text-slate-700 dark:text-slate-300">
+              Limit liczony jest od zafakturowanych i przewidywanych kwot wg terminu płatności; gdy brak terminu płatności, wg daty zakończenia projektu.
+            </p>
+          </div>
+          {isGlobalLimitsDirty && (
+            <span className="inline-flex items-center px-2 py-0.5 rounded border border-amber-400 dark:border-amber-700 bg-amber-100 dark:bg-amber-900/50 text-amber-950 dark:text-amber-100 text-[11px] font-semibold">
+              Niezapisane zmiany
+            </span>
+          )}
+        </div>
+
+        <FormError
+          error={globalLimitsSubmit.submitError || globalLimitsLoadError}
+          alertRef={globalLimitsSubmit.alertRef}
+          onDismiss={() => {
+            globalLimitsSubmit.clearError();
+            setGlobalLimitsLoadError(null);
+          }}
+        />
+
+        {globalLimitsSuccess && (
+          <div
+            role="status"
+            className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-xs text-emerald-900 dark:text-emerald-200 flex items-start gap-2"
+          >
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{globalLimitsSuccess}</span>
+          </div>
+        )}
+
+        {globalLimitsLoading ? (
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            Ładowanie globalnych limitów przychodu VAT...
+          </p>
+        ) : (
+          <>
+            <VatExemptionLimitsEditor
+              idPrefix="global"
+              drafts={globalLimitsDrafts}
+              rowErrors={globalLimitsErrors}
+              currentYear={currentYear}
+              disabled={globalLimitsSubmit.isSubmitting}
+              onChange={setGlobalLimitsDrafts}
+              onClearRowError={clearGlobalRowError}
+              onAddRow={() => {
+                const nextRow = createSuggestedVatLimitDraft(
+                  globalLimitsDrafts,
+                  currentYear,
+                  nextDraftUid('global')
+                );
+                setGlobalLimitsDrafts((prev) => sortVatLimitDraftsDesc([...prev, nextRow]));
+              }}
+            />
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              {globalLimitsLoadError && (
+                <button
+                  type="button"
+                  onClick={() => void loadGlobalVatLimits()}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-700"
+                >
+                  Odśwież limity
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={globalLimitsSubmit.isSubmitting}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-800 hover:bg-amber-900 dark:bg-amber-700 dark:hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+              >
+                <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{globalLimitsSubmit.isSubmitting ? 'Zapisywanie...' : 'Zapisz limity'}</span>
+              </button>
+            </div>
+          </>
+        )}
+      </form>
 
       {/* Sekcja 1: Ustawienia numeracji i domyślnej firmy */}
       <form
@@ -1048,7 +1189,7 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
               </div>
             </div>
 
-            {!newVatPayer ? (
+            {!newVatPayer && (
               <div className="space-y-3">
                 <div>
                   <label
@@ -1067,35 +1208,7 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
                     className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-900 dark:text-white"
                   />
                 </div>
-
-                <VatExemptionLimitsEditor
-                  idPrefix="new-company"
-                  drafts={newLimitsDrafts}
-                  rowErrors={newLimitsErrors}
-                  currentYear={currentYear}
-                  disabled={companySubmit.isSubmitting}
-                  onChange={setNewLimitsDrafts}
-                  onClearRowError={clearNewRowError}
-                  onAddRow={() => {
-                    const nextRow = createSuggestedVatLimitDraft(
-                      newLimitsDrafts,
-                      currentYear,
-                      nextDraftUid('new')
-                    );
-                    setNewLimitsDrafts((prev) => sortVatLimitDraftsDesc([...prev, nextRow]));
-                  }}
-                />
               </div>
-            ) : (
-              newLimitsDrafts.length > 0 && (
-                <div
-                  role="status"
-                  data-testid="new-company-vat-limits-preserved-info"
-                  className="p-2.5 rounded-lg bg-slate-100 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300"
-                >
-                  Zdefiniowane roczne limity przychodu ({newLimitsDrafts.length}) są zachowane w danych formularza i pozostają nieaktywne, dopóki firma jest płatnikiem VAT.
-                </div>
-              )
             )}
           </>
         )}
@@ -1277,38 +1390,6 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
                         )}
                       </div>
 
-                      {!editVatPayer ? (
-                        <VatExemptionLimitsEditor
-                          idPrefix={`edit-company-${company.id}`}
-                          drafts={editLimitsDrafts}
-                          rowErrors={editLimitsErrors}
-                          currentYear={currentYear}
-                          disabled={companySubmit.isSubmitting}
-                          onChange={setEditLimitsDrafts}
-                          onClearRowError={clearEditRowError}
-                          onAddRow={() => {
-                            const nextRow = createSuggestedVatLimitDraft(
-                              editLimitsDrafts,
-                              currentYear,
-                              nextDraftUid(`edit-${company.id}`)
-                            );
-                            setEditLimitsDrafts((prev) =>
-                              sortVatLimitDraftsDesc([...prev, nextRow])
-                            );
-                          }}
-                        />
-                      ) : (
-                        editLimitsDrafts.length > 0 && (
-                          <div
-                            role="status"
-                            data-testid={`edit-company-${company.id}-vat-limits-preserved-info`}
-                            className="p-2.5 rounded-lg bg-slate-100 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300"
-                          >
-                            Zdefiniowane roczne limity przychodu ({editLimitsDrafts.length}) są zachowane w danych firmy i są ignorowane, dopóki firma jest płatnikiem VAT.
-                          </div>
-                        )
-                      )}
-
                       <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <label
@@ -1459,21 +1540,6 @@ export const CompaniesTab: React.FC<CompaniesTabProps> = ({
                                   Podstawa ZW: {company.vatExemptionBasis}
                                 </span>
                               )}
-                              {company.vatPayer === false && (() => {
-                                const summaryText = formatCompanyListVatLimitSummary(
-                                  projects,
-                                  company,
-                                  currentYear
-                                );
-                                return summaryText ? (
-                                  <span
-                                    data-testid={`company-vat-limit-summary-${company.id}`}
-                                    className="font-medium text-slate-700 dark:text-slate-300"
-                                  >
-                                    {summaryText}
-                                  </span>
-                                ) : null;
-                              })()}
                             </div>
                           )}
                         </div>

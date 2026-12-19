@@ -436,3 +436,110 @@ export function computeVatLimitUsageWithTenders(
 
   return rows;
 }
+
+export interface VatLimitTenderCheckContext {
+  companies: readonly Company[];
+  limits: readonly VatExemptionLimit[];
+  vatRates?: VatRateOption[] | null;
+  todayIso: string;
+  usedByCompanyYear: Map<string, Record<number, number>>;
+}
+
+/**
+ * Buduje jednorazowy kontekst wykorzystania limitu VAT dla firm zwolnionych z VAT,
+ * aby lista przetargów mogła sprawdzić flagę `exceedsVatLimit` bez N-krotnego przechodzenia po całym stanie.
+ */
+export function buildVatLimitTenderCheckContext(params: {
+  projects: readonly Project[] | null | undefined;
+  tenders: readonly Tender[] | null | undefined;
+  companies: readonly Company[] | null | undefined;
+  limits: readonly VatExemptionLimit[] | null | undefined;
+  vatRates?: VatRateOption[] | null;
+  todayIso?: string | null;
+}): VatLimitTenderCheckContext | null {
+  const { projects, tenders, companies, limits, vatRates } = params;
+  if (!Array.isArray(companies) || companies.length === 0) return null;
+  const normalizedLimits = sanitizeVatExemptionLimits(limits);
+  if (!normalizedLimits || normalizedLimits.length === 0) return null;
+
+  const exemptCompanies = companies.filter((c) => c && c.vatPayer === false);
+  if (exemptCompanies.length === 0) return null;
+
+  const resolvedToday = params.todayIso ?? getTodayIsoInTimezone('Europe/Warsaw');
+  const usedByCompanyYear = new Map<string, Record<number, number>>();
+  const exemptIds = new Set(exemptCompanies.map((c) => c.id));
+
+  for (const company of exemptCompanies) {
+    const breakdown = computeCompanyRevenueBreakdownByYear(projects, company, resolvedToday);
+    const byYear: Record<number, number> = {};
+    for (const [yrKey, val] of Object.entries(breakdown)) {
+      byYear[Number(yrKey)] = val.totalPln;
+    }
+    usedByCompanyYear.set(company.id, byYear);
+  }
+
+  if (Array.isArray(tenders)) {
+    for (const tender of tenders) {
+      if (!tender || typeof tender !== 'object') continue;
+      const matched = matchActiveTenderForVatLimit(tender, companies);
+      if (!matched.active || !exemptIds.has(matched.company.id)) continue;
+
+      const rev = getTenderRevenueEntries(tender, companies, vatRates, resolvedToday);
+      if (rev.entries.length === 0) continue;
+
+      const byYear = usedByCompanyYear.get(matched.company.id) ?? {};
+      for (const entry of rev.entries) {
+        if (!isValidIsoDate(entry.date)) continue;
+        const year = Number(entry.date.slice(0, 4));
+        const amt = roundMoney(entry.amountNet);
+        if (toGrosze(amt) <= 0) continue;
+        byYear[year] = addMoney(byYear[year] || 0, amt);
+      }
+      usedByCompanyYear.set(matched.company.id, byYear);
+    }
+  }
+
+  return {
+    companies,
+    limits: normalizedLimits,
+    vatRates,
+    todayIso: resolvedToday,
+    usedByCompanyYear,
+  };
+}
+
+/**
+ * Sprawdza w O(liczba pozycji przetargu), czy aktywny przetarg dotyka roku,
+ * w którym firma zwolniona z VAT przekracza globalny limit przychodu.
+ */
+export function doesTenderExceedVatLimit(
+  tender: Tender | null | undefined,
+  ctx: VatLimitTenderCheckContext | null | undefined
+): boolean {
+  if (!tender || !ctx) return false;
+  const matched = matchActiveTenderForVatLimit(tender, ctx.companies);
+  if (!matched.active) return false;
+
+  const rev = getTenderRevenueEntries(tender, ctx.companies, ctx.vatRates, ctx.todayIso);
+  if (rev.entries.length === 0) return false;
+
+  const byYear = ctx.usedByCompanyYear.get(matched.company.id);
+  if (!byYear) return false;
+
+  const checkedYears = new Set<number>();
+  for (const entry of rev.entries) {
+    if (!isValidIsoDate(entry.date)) continue;
+    const year = Number(entry.date.slice(0, 4));
+    if (checkedYears.has(year)) continue;
+    checkedYears.add(year);
+
+    const limitPln = getEffectiveGlobalLimitForYear(matched.company, ctx.limits, year);
+    if (limitPln === null) continue;
+    const totalForYear = byYear[year] || 0;
+    if (toGrosze(totalForYear) > toGrosze(limitPln)) {
+      return true;
+    }
+  }
+
+  return false;
+}

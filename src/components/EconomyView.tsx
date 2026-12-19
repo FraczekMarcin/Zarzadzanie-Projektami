@@ -75,13 +75,12 @@ import {
   schedulePaymentItemOnServer,
   sortEconomyRows,
 } from '../utils/economy';
-import { computeVatLimitSummary } from '../utils/vatLimit';
+import { selectVatLimitYearsToShow } from '../utils/vatLimit';
+import type { VatLimitUsageWithTendersRow } from '../utils/vatLimitTenders';
 import {
-  filterVatLimitSummaryRows,
   formatVatLimitPercent,
   getVatLimitStatusBadgeKind,
   getVatLimitStatusLabel,
-  hasMatchingExemptCompanyWithLimits,
 } from '../utils/vatLimitUi';
 import {
   AlertTriangle,
@@ -376,23 +375,72 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
     [filteredRows, companies, projectTypes]
   );
 
-  const allVatLimitRows = useMemo(
-    () => computeVatLimitSummary(projects, companies),
-    [projects, companies]
-  );
+  const [vatLimitUsageRows, setVatLimitUsageRows] = useState<VatLimitUsageWithTendersRow[]>([]);
 
-  const showVatLimitSummary = useMemo(
-    () => hasMatchingExemptCompanyWithLimits(companies, companyFilter),
-    [companies, companyFilter]
-  );
+  const currentYearForVatLimit = useMemo(() => {
+    const yr = Number(todayIso.slice(0, 4));
+    return Number.isInteger(yr) && yr >= 1900 && yr <= 2999 ? yr : new Date().getFullYear();
+  }, [todayIso]);
 
-  const filteredVatLimitRows = useMemo(
+  const vatLimitRefreshSignature = useMemo(
     () =>
-      showVatLimitSummary
-        ? filterVatLimitSummaryRows(allVatLimitRows, companyFilter, yearFilter)
-        : [],
-    [showVatLimitSummary, allVatLimitRows, companyFilter, yearFilter]
+      `${companies.length}:${companies.filter((c) => c.vatPayer === false).map((c) => c.id).join(',')}:${projects.length}:${todayIso}`,
+    [companies, projects.length, todayIso]
   );
+
+  useEffect(() => {
+    const hasExempt = companies.some((c) => c && c.vatPayer === false);
+    if (!hasExempt) {
+      setVatLimitUsageRows([]);
+      return;
+    }
+    const controller = new AbortController();
+    fetch('/api/vat-limits/usage', {
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (controller.signal.aborted) return;
+        if (!res.ok) {
+          setVatLimitUsageRows([]);
+          return;
+        }
+        const data = await res.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        if (data && Array.isArray(data.rows)) {
+          setVatLimitUsageRows(data.rows as VatLimitUsageWithTendersRow[]);
+        } else {
+          setVatLimitUsageRows([]);
+        }
+      })
+      .catch((err: any) => {
+        if (controller.signal.aborted || err?.name === 'AbortError') return;
+        setVatLimitUsageRows([]);
+      });
+    return () => controller.abort();
+  }, [vatLimitRefreshSignature]);
+
+  const companiesById = useMemo(() => {
+    const map = new Map<string, Company>();
+    for (const c of companies) {
+      if (c && c.id) map.set(c.id, c);
+    }
+    return map;
+  }, [companies]);
+
+  const filteredVatLimitRows = useMemo(() => {
+    if (companyFilter === 'none') return [];
+    const yearsFiltered = selectVatLimitYearsToShow(vatLimitUsageRows, currentYearForVatLimit);
+    return yearsFiltered
+      .filter((row) => companyFilter === 'all' || row.companyId === companyFilter)
+      .sort((a, b) => {
+        const cmpName = a.companyName.localeCompare(b.companyName, 'pl');
+        if (cmpName !== 0) return cmpName;
+        return b.year - a.year;
+      });
+  }, [vatLimitUsageRows, currentYearForVatLimit, companyFilter]);
+
+  const showVatLimitSummary = filteredVatLimitRows.length > 0;
 
   const totalPages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
@@ -3432,7 +3480,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
         </section>
       )}
 
-      {/* Wykorzystanie limitu przychodu firm zwolnionych z VAT */}
+      {/* Wykorzystanie limitu przychodu firm zwolnionych z VAT (P124) */}
       {showVatLimitSummary && (
         <section
           aria-labelledby={`${uidPrefix}-vat-limit-heading`}
@@ -3448,137 +3496,136 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
               <span>Wykorzystanie limitu przychodu</span>
             </h3>
             <span className="text-[11px] text-slate-600 dark:text-slate-400">
-              Roczne limity firm zwolnionych z VAT (przychód netto / ZW ze wszystkich nieusuniętych projektów firmy)
+              Globalne limity firm zwolnionych z VAT (wg terminu płatności + aktywne przetargi)
             </span>
           </div>
 
-          {filteredVatLimitRows.length === 0 ? (
-            <p className="text-xs text-slate-600 dark:text-slate-400 py-2">
-              Brak zdefiniowanych limitów lub przychodów dla wybranego roku.
-            </p>
-          ) : (
-            <ScrollRegion
-              label="Tabela wykorzystania limitu przychodu firm zwolnionych z VAT"
-              className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg"
-            >
-              <table className="w-full text-left border-collapse text-xs">
-                <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
-                  <tr>
-                    <th scope="col" className="px-3 py-2 font-semibold">Firma</th>
-                    <th scope="col" className="px-3 py-2 font-semibold text-right">Rok</th>
-                    <th scope="col" className="px-3 py-2 font-semibold text-right">Limit</th>
-                    <th scope="col" className="px-3 py-2 font-semibold text-right">Wykorzystano</th>
-                    <th scope="col" className="px-3 py-2 font-semibold text-right">Pozostało</th>
-                    <th scope="col" className="px-3 py-2 font-semibold min-w-[180px]">Procent wykorzystania</th>
-                    <th scope="col" className="px-3 py-2 font-semibold">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {filteredVatLimitRows.map((vRow) => {
-                    const badgeKind = getVatLimitStatusBadgeKind(vRow);
-                    const statusLabel = getVatLimitStatusLabel(vRow);
-                    const pctText = formatVatLimitPercent(vRow.percent);
-                    const barPercent =
-                      vRow.percent !== null && Number.isFinite(vRow.percent)
-                        ? Math.max(0, Math.min(100, vRow.percent))
-                        : 0;
-                    const barColorClass =
-                      badgeKind === 'exceeded'
-                        ? 'bg-rose-600 dark:bg-rose-500'
-                        : badgeKind === 'warning'
-                          ? 'bg-amber-600 dark:bg-amber-500'
-                          : 'bg-emerald-600 dark:bg-emerald-500';
-                    const badgeClass =
-                      badgeKind === 'exceeded'
-                        ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-800'
-                        : badgeKind === 'warning'
-                          ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-800'
-                          : badgeKind === 'no_limit'
-                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
-                            : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-800';
+          <ScrollRegion
+            label="Tabela wykorzystania limitu przychodu firm zwolnionych z VAT"
+            className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg"
+          >
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                <tr>
+                  <th scope="col" className="px-3 py-2 font-semibold">Firma</th>
+                  <th scope="col" className="px-3 py-2 font-semibold text-right">Rok</th>
+                  <th scope="col" className="px-3 py-2 font-semibold text-right whitespace-nowrap">Limit</th>
+                  <th scope="col" className="px-3 py-2 font-semibold text-right whitespace-nowrap">Zafakturowane</th>
+                  <th scope="col" className="px-3 py-2 font-semibold text-right whitespace-nowrap">Przewidywane</th>
+                  <th scope="col" className="px-3 py-2 font-semibold text-right whitespace-nowrap">Przetargi</th>
+                  <th scope="col" className="px-3 py-2 font-semibold text-right whitespace-nowrap">Wykorzystano razem</th>
+                  <th scope="col" className="px-3 py-2 font-semibold text-right whitespace-nowrap">Pozostało</th>
+                  <th scope="col" className="px-3 py-2 font-semibold text-right min-w-[120px]">%</th>
+                  <th scope="col" className="px-3 py-2 font-semibold">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {filteredVatLimitRows.map((vRow) => {
+                  const companyObj = companiesById.get(vRow.companyId);
+                  const badgeKind = getVatLimitStatusBadgeKind(vRow);
+                  const statusLabel = getVatLimitStatusLabel(vRow);
+                  const pctText = formatVatLimitPercent(vRow.percent);
+                  const barPercent =
+                    vRow.percent !== null && Number.isFinite(vRow.percent)
+                      ? Math.max(0, Math.min(100, vRow.percent))
+                      : 0;
+                  const barColorClass =
+                    badgeKind === 'exceeded'
+                      ? 'bg-rose-600 dark:bg-rose-500'
+                      : badgeKind === 'warning'
+                        ? 'bg-amber-600 dark:bg-amber-500'
+                        : 'bg-emerald-600 dark:bg-emerald-500';
+                  const badgeClass =
+                    badgeKind === 'exceeded'
+                      ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-800'
+                      : badgeKind === 'warning'
+                        ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-800'
+                        : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-800';
 
-                    return (
-                      <tr
-                        key={`${vRow.companyId}-${vRow.year}`}
-                        data-testid={`economy-vat-limit-row-${vRow.companyId}-${vRow.year}`}
-                        className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                      >
-                        <td className="px-3 py-2.5 min-w-[180px]">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              style={getCompanyBadgeColors(vRow.company, isDark ? 'dark' : 'light')}
-                              className="text-[11px] font-bold px-1.5 py-0.5 rounded border shrink-0"
-                            >
-                              {vRow.companyLetter}
-                            </span>
-                            <span className="font-semibold text-slate-900 dark:text-white">
-                              {vRow.companyName}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                          {vRow.year}
-                        </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                          {vRow.limitPln !== null ? (
-                            formatPln(vRow.limitPln)
-                          ) : (
-                            <span className="text-slate-600 dark:text-slate-400">Brak limitu</span>
-                          )}
-                        </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                          {formatPln(vRow.usedPln)}
-                        </td>
-                        <td
-                          className={`px-3 py-2.5 text-right tabular-nums font-bold whitespace-nowrap ${
-                            vRow.remainingPln === null
-                              ? 'text-slate-600 dark:text-slate-400 font-medium'
-                              : vRow.exceeded
-                                ? 'text-rose-700 dark:text-rose-400'
-                                : 'text-emerald-700 dark:text-emerald-400'
-                          }`}
-                        >
-                          {vRow.remainingPln !== null ? formatPln(vRow.remainingPln) : 'Brak limitu'}
-                        </td>
-                        <td className="px-3 py-2.5 min-w-[180px]">
-                          {vRow.limitPln !== null ? (
-                            <div className="flex items-center gap-2">
-                              <div
-                                role="progressbar"
-                                aria-label={`Wykorzystanie limitu przychodu ${vRow.companyName} za rok ${vRow.year}`}
-                                aria-valuemin={0}
-                                aria-valuemax={100}
-                                aria-valuenow={Math.round(barPercent)}
-                                aria-valuetext={pctText}
-                                className="flex-1 h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden"
-                              >
-                                <div
-                                  style={{ width: `${barPercent}%` }}
-                                  className={`h-full rounded-full ${barColorClass}`}
-                                />
-                              </div>
-                              <span className="font-mono text-[11px] font-bold text-slate-800 dark:text-slate-200 tabular-nums shrink-0 min-w-[44px] text-right">
-                                {pctText}
-                              </span>
-                            </div>
-                          ) : (
-                            <span className="text-slate-600 dark:text-slate-400">Brak limitu</span>
-                          )}
-                        </td>
-                        <td className="px-3 py-2.5 whitespace-nowrap">
+                  return (
+                    <tr
+                      key={`${vRow.companyId}-${vRow.year}`}
+                      data-testid={`economy-vat-limit-row-${vRow.companyId}-${vRow.year}`}
+                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                    >
+                      <td className="px-3 py-2.5 min-w-[160px]">
+                        <div className="flex items-center gap-1.5">
                           <span
-                            className={`inline-block px-2 py-0.5 rounded border text-[11px] font-semibold ${badgeClass}`}
+                            style={
+                              companyObj
+                                ? getCompanyBadgeColors(companyObj, isDark ? 'dark' : 'light')
+                                : undefined
+                            }
+                            className="text-[11px] font-bold px-1.5 py-0.5 rounded border shrink-0"
                           >
-                            {statusLabel}
+                            {vRow.companyLetter}
                           </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </ScrollRegion>
-          )}
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {vRow.companyName}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                        {vRow.year}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                        {formatPln(vRow.limitPln)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                        {formatPln(vRow.invoicedPln)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                        {formatPln(vRow.plannedPln)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                        {formatPln(vRow.tendersPln)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                        {formatPln(vRow.usedPln)}
+                      </td>
+                      <td
+                        className={`px-3 py-2.5 text-right tabular-nums font-bold whitespace-nowrap ${
+                          vRow.exceeded
+                            ? 'text-rose-700 dark:text-rose-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {formatPln(vRow.remainingPln)}
+                      </td>
+                      <td className="px-3 py-2.5 min-w-[120px]">
+                        <div className="flex items-center gap-2">
+                          <div
+                            role="progressbar"
+                            aria-label={`Wykorzystanie limitu przychodu ${vRow.companyName} za rok ${vRow.year}`}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={Math.round(barPercent)}
+                            aria-valuetext={pctText}
+                            className="flex-1 h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden"
+                          >
+                            <div
+                              style={{ width: `${barPercent}%` }}
+                              className={`h-full rounded-full ${barColorClass}`}
+                            />
+                          </div>
+                          <span className="font-mono text-[11px] font-bold text-slate-800 dark:text-slate-200 tabular-nums shrink-0 min-w-[44px] text-right">
+                            {pctText}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded border text-[11px] font-semibold ${badgeClass}`}
+                        >
+                          {statusLabel}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </ScrollRegion>
         </section>
       )}
 

@@ -18,6 +18,9 @@ import { DiscardChangesModal } from './DiscardChangesModal';
 import { FormError } from './FormError';
 import { ClientCombobox } from './ClientCombobox';
 import { ContractorCombobox } from './ContractorCombobox';
+import { VatLimitNotice } from './VatLimitNotice';
+import { getTenderRevenueEntries } from '../utils/vatLimitTenders';
+import { COMPONENT_SUM_TOLERANCE_GROSZE, MAX_TENDER_PLANNED_PAYMENTS } from '../utils/tenders';
 import {
   formatMoney,
   formatQuantity,
@@ -94,6 +97,13 @@ interface ScopeQuoteFormRow {
   selectedOfferId: string;
 }
 
+interface PlannedPaymentFormRow {
+  id: string;
+  title: string;
+  amountText: string;
+  dueDate: string;
+}
+
 interface TenderFormState {
   name: string;
   clientId: string;
@@ -104,6 +114,7 @@ interface TenderFormState {
   announcementDate: string;
   submissionDeadline: string;
   resolutionDate: string;
+  executionDate: string;
   status: TenderStatus;
   priceBasis: TenderPriceBasis;
   authorityBudgetText: string;
@@ -113,6 +124,7 @@ interface TenderFormState {
   winnerBidderId: string;
   bidders: BidderFormRow[];
   scopeQuotes: ScopeQuoteFormRow[];
+  plannedPayments: PlannedPaymentFormRow[];
 }
 
 interface TenderFormModalProps {
@@ -152,6 +164,7 @@ function createInitialFormState(tender: TenderDetail | null): TenderFormState {
       announcementDate: '',
       submissionDeadline: '',
       resolutionDate: getTodayIso(),
+      executionDate: '',
       status: 'announced',
       priceBasis: 'gross',
       authorityBudgetText: '',
@@ -161,6 +174,7 @@ function createInitialFormState(tender: TenderDetail | null): TenderFormState {
       winnerBidderId: '',
       bidders: [],
       scopeQuotes: [],
+      plannedPayments: [],
     };
   }
 
@@ -174,6 +188,7 @@ function createInitialFormState(tender: TenderDetail | null): TenderFormState {
     announcementDate: tender.announcementDate || '',
     submissionDeadline: tender.submissionDeadline || '',
     resolutionDate: tender.resolutionDate || getTodayIso(),
+    executionDate: tender.executionDate || '',
     status: tender.status,
     priceBasis: tender.priceBasis,
     authorityBudgetText: toInputDecimal(tender.authorityBudget),
@@ -227,6 +242,14 @@ function createInitialFormState(tender: TenderDetail | null): TenderFormState {
           selectedOfferId: sq.selectedOfferId || '',
         }))
       : [],
+    plannedPayments: Array.isArray(tender.plannedPayments)
+      ? tender.plannedPayments.map((pp) => ({
+          id: pp.id || createBidderRowId(),
+          title: pp.title || '',
+          amountText: toInputDecimal(pp.amount),
+          dueDate: pp.dueDate || '',
+        }))
+      : [],
   };
 }
 
@@ -249,7 +272,7 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
   const unitListId = `${uid}-units`;
   const scopeQuoteListId = `${uid}-scope-quotes-datalist`;
 
-  const { projectTypes } = useVariables();
+  const { projectTypes, vatRates } = useVariables();
   const [form, setForm] = useState<TenderFormState>(() => createInitialFormState(initialTender));
   const [baselineSnapshot, setBaselineSnapshot] = useState<string>('');
   const [tenderRevision, setTenderRevision] = useState<number>(initialTender?.revision || 1);
@@ -717,6 +740,41 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
     }));
   };
 
+  const handleAddPlannedPayment = () => {
+    setForm((prev) => {
+      if (prev.plannedPayments.length >= MAX_TENDER_PLANNED_PAYMENTS) return prev;
+      return {
+        ...prev,
+        plannedPayments: [
+          ...prev.plannedPayments,
+          {
+            id: createBidderRowId(),
+            title: '',
+            amountText: '',
+            dueDate: prev.executionDate || prev.resolutionDate || getTodayIso(),
+          },
+        ],
+      };
+    });
+  };
+
+  const handleRemovePlannedPayment = (paymentId: string) => {
+    setForm((prev) => ({
+      ...prev,
+      plannedPayments: prev.plannedPayments.filter((pp) => pp.id !== paymentId),
+    }));
+  };
+
+  const updatePlannedPaymentRow = (
+    paymentId: string,
+    updater: (row: PlannedPaymentFormRow) => PlannedPaymentFormRow
+  ) => {
+    setForm((prev) => ({
+      ...prev,
+      plannedPayments: prev.plannedPayments.map((pp) => (pp.id === paymentId ? updater(pp) : pp)),
+    }));
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     saveSubmit.clearError();
@@ -1035,6 +1093,69 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
       });
     }
 
+    const trimmedExecutionDate = form.executionDate.trim();
+    if (trimmedExecutionDate && !/^\d{4}-\d{2}-\d{2}$/.test(trimmedExecutionDate)) {
+      errors.executionDate = 'Podaj prawidłowy termin wykonania (RRRR-MM-DD).';
+    }
+
+    const validatedPlannedPayments: Array<{
+      id: string;
+      title: string;
+      amount: number;
+      dueDate: string;
+    }> = [];
+    let plannedSumGrosze = 0;
+    let hasInvalidPlannedAmount = false;
+
+    if (form.plannedPayments.length > MAX_TENDER_PLANNED_PAYMENTS) {
+      errors.plannedPayments = `Można zdefiniować maksymalnie ${MAX_TENDER_PLANNED_PAYMENTS} planowanych płatności.`;
+    }
+
+    for (let pIdx = 0; pIdx < form.plannedPayments.length; pIdx++) {
+      const pp = form.plannedPayments[pIdx];
+      const ppTitle = pp.title.trim();
+      if (!ppTitle) {
+        errors[`planned_title_${pp.id}`] = `Podaj tytuł płatności nr ${pIdx + 1}.`;
+      } else if (ppTitle.length > TENDER_STRING_LIMITS.plannedPaymentTitle) {
+        errors[`planned_title_${pp.id}`] = `Tytuł płatności może mieć maksymalnie ${TENDER_STRING_LIMITS.plannedPaymentTitle} znaków.`;
+      }
+
+      const parsedPpAmt = pp.amountText.trim() ? parseMoney(pp.amountText) : null;
+      if (parsedPpAmt === null || parsedPpAmt <= 0 || parsedPpAmt > TENDER_MONEY_MAX) {
+        errors[`planned_amount_${pp.id}`] = `${MONEY_PRECISION_ERROR} (kwota > 0).`;
+        hasInvalidPlannedAmount = true;
+      } else {
+        plannedSumGrosze += Math.round(parsedPpAmt * 100);
+      }
+
+      const ppDue = pp.dueDate.trim();
+      if (!ppDue || !/^\d{4}-\d{2}-\d{2}$/.test(ppDue)) {
+        errors[`planned_due_${pp.id}`] = 'Podaj termin płatności w formacie RRRR-MM-DD.';
+      }
+
+      validatedPlannedPayments.push({
+        id: pp.id,
+        title: ppTitle,
+        amount: parsedPpAmt ?? 0,
+        dueDate: ppDue,
+      });
+    }
+
+    const ourValidatedBidder = validatedBidders.find((b) => b.isOurs && !b.isDisqualified);
+    if (
+      validatedPlannedPayments.length > 0 &&
+      !hasInvalidPlannedAmount &&
+      ourValidatedBidder &&
+      typeof ourValidatedBidder.price === 'number' &&
+      Number.isFinite(ourValidatedBidder.price)
+    ) {
+      const ourPriceGrosze = Math.round(ourValidatedBidder.price * 100);
+      if (plannedSumGrosze > ourPriceGrosze + COMPONENT_SUM_TOLERANCE_GROSZE) {
+        errors.plannedPayments =
+          'Suma płatności częściowych nie może przekraczać ceny naszej oferty (tolerancja 0,05 zł).';
+      }
+    }
+
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
       saveSubmit.setValidationError(
@@ -1059,6 +1180,7 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
           announcementDate: form.announcementDate.trim() || null,
           submissionDeadline: form.submissionDeadline.trim() || null,
           resolutionDate: form.resolutionDate.trim(),
+          executionDate: trimmedExecutionDate || null,
           status: form.status,
           priceBasis: form.priceBasis,
           authorityBudget,
@@ -1067,6 +1189,7 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
           notes: form.notes.trim() || null,
           bidders: validatedBidders,
           scopeQuotes: validatedScopeQuotes,
+          plannedPayments: validatedPlannedPayments.length > 0 ? validatedPlannedPayments : null,
           winnerBidderId: effectiveWinnerId,
         };
 
@@ -2723,6 +2846,284 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
                             )}
 
                             {renderScopeQuotesBlock()}
+
+                            {/* Termin wykonania, płatności częściowe i symulacja limitu VAT (P124) */}
+                            {(() => {
+                              const ourCompany = row.companyId
+                                ? companies.find((c) => c.id === row.companyId)
+                                : undefined;
+                              const isOurCompanyVatExempt = ourCompany?.vatPayer === false;
+                              const plannedSum = roundMoney(
+                                form.plannedPayments.reduce((acc, pp) => {
+                                  const v = pp.amountText.trim() ? parseMoney(pp.amountText) : null;
+                                  return acc + (v !== null ? v : 0);
+                                }, 0)
+                              );
+                              const plannedExceeds =
+                                parsedPrice !== null &&
+                                form.plannedPayments.length > 0 &&
+                                Math.round(plannedSum * 100) >
+                                  Math.round(parsedPrice * 100) + COMPONENT_SUM_TOLERANCE_GROSZE;
+                              const draftTenderForVat = {
+                                id: initialTender?.id || 'draft-tender',
+                                name: form.name,
+                                contractingAuthority: form.contractingAuthority,
+                                resolutionDate: form.resolutionDate,
+                                ...(form.executionDate.trim()
+                                  ? { executionDate: form.executionDate.trim() }
+                                  : {}),
+                                status: (form.status === 'cancelled'
+                                  ? 'cancelled'
+                                  : form.status === 'resolved'
+                                    ? 'resolved'
+                                    : 'announced') as TenderStatus,
+                                priceBasis: form.priceBasis,
+                                winnerBidderId: form.winnerBidderId || undefined,
+                                bidders: [
+                                  {
+                                    id: row.id,
+                                    name: row.name,
+                                    price: parsedPrice ?? undefined,
+                                    isOurs: true,
+                                    companyId: row.companyId || undefined,
+                                    isDisqualified: row.isDisqualified,
+                                  },
+                                ],
+                                plannedPayments: form.plannedPayments
+                                  .map((pp) => ({
+                                    id: pp.id,
+                                    title: pp.title,
+                                    amount: pp.amountText.trim() ? (parseMoney(pp.amountText) ?? 0) : 0,
+                                    dueDate: pp.dueDate.trim(),
+                                  }))
+                                  .filter(
+                                    (pp) =>
+                                      pp.amount > 0 && /^\d{4}-\d{2}-\d{2}$/.test(pp.dueDate)
+                                  ),
+                                createdAt: '',
+                                createdBy: '',
+                                updatedAt: '',
+                                revision: initialTender?.revision || 1,
+                              };
+                              const vatRev =
+                                isOurCompanyVatExempt &&
+                                !row.isDisqualified &&
+                                form.status !== 'cancelled' &&
+                                !(form.status === 'resolved' && form.winnerBidderId !== row.id)
+                                  ? getTenderRevenueEntries(draftTenderForVat, companies, vatRates)
+                                  : { entries: [], warnings: [] };
+                              const fallbackDateStr =
+                                form.executionDate.trim() || form.resolutionDate.trim();
+                              const fallbackYearNum = /^\d{4}/.test(fallbackDateStr)
+                                ? Number(fallbackDateStr.slice(0, 4))
+                                : new Date().getFullYear();
+
+                              return (
+                                <div className="mt-2 pt-2.5 border-t border-sky-200/80 dark:border-sky-800/60 space-y-2.5">
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-start">
+                                    <div>
+                                      <label
+                                        htmlFor={`${uid}-execution-date`}
+                                        className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                                      >
+                                        Termin wykonania
+                                      </label>
+                                      <input
+                                        id={`${uid}-execution-date`}
+                                        data-testid="tender-execution-date-input"
+                                        type="date"
+                                        value={form.executionDate}
+                                        onChange={(e) =>
+                                          setForm((p) => ({ ...p, executionDate: e.target.value }))
+                                        }
+                                        aria-invalid={Boolean(fieldErrors.executionDate) || undefined}
+                                        aria-describedby={
+                                          fieldErrors.executionDate
+                                            ? `${uid}-execution-date-err`
+                                            : undefined
+                                        }
+                                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 px-2.5 py-1.5 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                      />
+                                      {fieldErrors.executionDate && (
+                                        <p
+                                          id={`${uid}-execution-date-err`}
+                                          className="mt-0.5 text-[11px] text-rose-700 dark:text-rose-300"
+                                        >
+                                          {fieldErrors.executionDate}
+                                        </p>
+                                      )}
+                                    </div>
+                                    <p className="text-[10px] text-slate-600 dark:text-slate-400 sm:pt-5">
+                                      Używany do przypisania kwoty przetargu (lub pozostałej części po płatnościach częściowych) do roku limitu przychodu VAT.
+                                    </p>
+                                  </div>
+
+                                  <div className="space-y-2" data-testid="tender-planned-payments-section">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <h4 className="text-[11px] font-bold text-slate-900 dark:text-white">
+                                        Płatności częściowe ({form.plannedPayments.length}/{MAX_TENDER_PLANNED_PAYMENTS})
+                                      </h4>
+                                      <button
+                                        type="button"
+                                        data-testid="tender-add-planned-payment-btn"
+                                        disabled={form.plannedPayments.length >= MAX_TENDER_PLANNED_PAYMENTS}
+                                        onClick={handleAddPlannedPayment}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 text-sky-800 dark:text-sky-200 hover:bg-sky-50 dark:hover:bg-sky-950/60 disabled:opacity-40 text-[11px] font-semibold transition-colors"
+                                      >
+                                        <Plus className="w-3 h-3" aria-hidden="true" />
+                                        <span>Dodaj płatność</span>
+                                      </button>
+                                    </div>
+
+                                    {form.plannedPayments.length > 0 && (
+                                      <div className="space-y-2">
+                                        {form.plannedPayments.map((pp, pIdx) => (
+                                          <div
+                                            key={pp.id}
+                                            data-testid={`tender-planned-payment-row-${pIdx}`}
+                                            className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/70 grid grid-cols-1 sm:grid-cols-12 gap-2 items-start"
+                                          >
+                                            <div className="sm:col-span-5">
+                                              <label
+                                                htmlFor={`${uid}-pp-title-${pp.id}`}
+                                                className="block text-[10px] font-semibold text-slate-700 dark:text-slate-300 mb-0.5"
+                                              >
+                                                Tytuł płatności #{pIdx + 1} *
+                                              </label>
+                                              <input
+                                                id={`${uid}-pp-title-${pp.id}`}
+                                                type="text"
+                                                maxLength={TENDER_STRING_LIMITS.plannedPaymentTitle}
+                                                value={pp.title}
+                                                onChange={(e) =>
+                                                  updatePlannedPaymentRow(pp.id, (r) => ({
+                                                    ...r,
+                                                    title: e.target.value,
+                                                  }))
+                                                }
+                                                placeholder="np. Zaliczka / Etap I"
+                                                aria-invalid={Boolean(fieldErrors[`planned_title_${pp.id}`]) || undefined}
+                                                className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2 py-1 text-[11px]"
+                                              />
+                                              {fieldErrors[`planned_title_${pp.id}`] && (
+                                                <p className="mt-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+                                                  {fieldErrors[`planned_title_${pp.id}`]}
+                                                </p>
+                                              )}
+                                            </div>
+                                            <div className="sm:col-span-3">
+                                              <label
+                                                htmlFor={`${uid}-pp-amount-${pp.id}`}
+                                                className="block text-[10px] font-semibold text-slate-700 dark:text-slate-300 mb-0.5"
+                                              >
+                                                Kwota ({TENDER_PRICE_BASIS_LABELS[form.priceBasis].toLowerCase()}, zł) *
+                                              </label>
+                                              <input
+                                                id={`${uid}-pp-amount-${pp.id}`}
+                                                type="text"
+                                                inputMode="decimal"
+                                                value={pp.amountText}
+                                                onChange={(e) =>
+                                                  updatePlannedPaymentRow(pp.id, (r) => ({
+                                                    ...r,
+                                                    amountText: e.target.value,
+                                                  }))
+                                                }
+                                                placeholder="np. 50000"
+                                                aria-invalid={Boolean(fieldErrors[`planned_amount_${pp.id}`]) || undefined}
+                                                className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2 py-1 font-mono tabular-nums text-[11px]"
+                                              />
+                                              {fieldErrors[`planned_amount_${pp.id}`] && (
+                                                <p className="mt-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+                                                  {fieldErrors[`planned_amount_${pp.id}`]}
+                                                </p>
+                                              )}
+                                            </div>
+                                            <div className="sm:col-span-3">
+                                              <label
+                                                htmlFor={`${uid}-pp-due-${pp.id}`}
+                                                className="block text-[10px] font-semibold text-slate-700 dark:text-slate-300 mb-0.5"
+                                              >
+                                                Termin płatności *
+                                              </label>
+                                              <input
+                                                id={`${uid}-pp-due-${pp.id}`}
+                                                type="date"
+                                                value={pp.dueDate}
+                                                onChange={(e) =>
+                                                  updatePlannedPaymentRow(pp.id, (r) => ({
+                                                    ...r,
+                                                    dueDate: e.target.value,
+                                                  }))
+                                                }
+                                                aria-invalid={Boolean(fieldErrors[`planned_due_${pp.id}`]) || undefined}
+                                                className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2 py-1 font-mono text-[11px]"
+                                              />
+                                              {fieldErrors[`planned_due_${pp.id}`] && (
+                                                <p className="mt-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+                                                  {fieldErrors[`planned_due_${pp.id}`]}
+                                                </p>
+                                              )}
+                                            </div>
+                                            <div className="sm:col-span-1 flex justify-end sm:pt-4">
+                                              <button
+                                                type="button"
+                                                aria-label={`Usuń płatność częściową ${pIdx + 1}`}
+                                                onClick={() => handleRemovePlannedPayment(pp.id)}
+                                                className="p-1 rounded text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors"
+                                              >
+                                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                              </button>
+                                            </div>
+                                          </div>
+                                        ))}
+
+                                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums px-2 py-1.5 rounded bg-white/80 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800">
+                                          <span>
+                                            Suma płatności częściowych:{' '}
+                                            <strong className="text-slate-900 dark:text-white">
+                                              {formatMoney(plannedSum)} zł
+                                            </strong>
+                                          </span>
+                                          {parsedPrice !== null && (
+                                            <span
+                                              className={
+                                                plannedExceeds
+                                                  ? 'text-rose-700 dark:text-rose-400 font-semibold'
+                                                  : 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                              }
+                                            >
+                                              {plannedExceeds
+                                                ? `Przekracza cenę oferty o ${formatMoney(roundMoney(plannedSum - parsedPrice))} zł`
+                                                : `Pozostało do rozpisania: ${formatMoney(Math.max(0, roundMoney(parsedPrice - plannedSum)))} zł`}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    {fieldErrors.plannedPayments && (
+                                      <p className="text-[11px] text-rose-700 dark:text-rose-300 font-medium">
+                                        {fieldErrors.plannedPayments}
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  {isOurCompanyVatExempt && (
+                                    <VatLimitNotice
+                                      companyId={row.companyId}
+                                      isVatExempt={isOurCompanyVatExempt}
+                                      entries={vatRev.entries}
+                                      fallbackYears={[fallbackYearNum]}
+                                      excludeTenderId={initialTender?.id}
+                                      subjectLabel="po uwzględnieniu przetargu"
+                                      extraWarnings={vatRev.warnings}
+                                      testId="tender-vat-limit-notice"
+                                    />
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
                         );
                       })()}

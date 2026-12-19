@@ -378,6 +378,41 @@ export const TenderCopyToProjectModal: React.FC<TenderCopyToProjectModalProps> =
                       </span>
                     </div>
                   )}
+                  {(tender.executionDate || (Array.isArray(tender.plannedPayments) && tender.plannedPayments.length > 0)) && (() => {
+                    const plannedCount = Array.isArray(tender.plannedPayments)
+                      ? tender.plannedPayments.length
+                      : 0;
+                    const plannedSum = Array.isArray(tender.plannedPayments)
+                      ? tender.plannedPayments.reduce((acc, pp) => acc + (Number(pp.amount) || 0), 0)
+                      : 0;
+                    const hasRemainderTranche =
+                      plannedCount > 0 &&
+                      winningBidder &&
+                      typeof winningBidder.price === 'number' &&
+                      Math.round(winningBidder.price * 100) - Math.round(plannedSum * 100) > 5;
+                    const totalTranches = plannedCount + (hasRemainderTranche ? 1 : 0);
+                    return (
+                      <div
+                        data-testid="copy-project-schedule-info"
+                        className="mt-1 text-[11px] text-sky-800 dark:text-sky-300 space-y-0.5"
+                      >
+                        {tender.executionDate && (
+                          <div>
+                            Termin wykonania: <strong className="font-mono">{tender.executionDate}</strong> zostanie przeniesiony do projektu.
+                          </div>
+                        )}
+                        {plannedCount > 0 && (
+                          <div>
+                            Płatności częściowe: <strong>{plannedCount}</strong>{' '}
+                            {hasRemainderTranche
+                              ? `(łącznie ${totalTranches} transze płatności z dopisaną transzą „Pozostała kwota”)`
+                              : `(łącznie ${totalTranches} transz płatności)`}{' '}
+                            zostaną przeniesione do harmonogramu płatności projektu.
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </>
               );
             })()}

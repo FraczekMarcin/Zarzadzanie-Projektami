@@ -14,6 +14,11 @@ import {
   toTenderDetail,
   validateTenderWritePayload,
 } from '../../utils/tenders.js';
+import { getGlobalVatLimitsForState } from '../../utils/vatLimit.js';
+import {
+  buildVatLimitTenderCheckContext,
+  doesTenderExceedVatLimit,
+} from '../../utils/vatLimitTenders.js';
 import crypto from 'crypto';
 import type { Client, ProjectTemplate, Task, Tender } from '../../types/index.js';
 import {
@@ -177,7 +182,30 @@ export function registerTenderRoutes(
       const total = sorted.length;
       const totalPages = Math.max(1, Math.ceil(total / pageSize));
       const offset = (page - 1) * pageSize;
-      const items = sorted.slice(offset, offset + pageSize);
+      const pageItems = sorted.slice(offset, offset + pageSize);
+      const globalVatLimits = getGlobalVatLimitsForState(appState);
+      const vatCheckCtx =
+        pageItems.length > 0 && globalVatLimits.length > 0
+          ? buildVatLimitTenderCheckContext({
+              projects: appState.projects,
+              tenders: rawTenders,
+              companies: appState.companies,
+              limits: globalVatLimits,
+              vatRates: appState.variables?.vatRates,
+              todayIso: getTodayIsoInTimezone(
+                appState.serverSettings?.reminders?.timezone || 'Europe/Warsaw'
+              ),
+            })
+          : null;
+      const tenderById = vatCheckCtx ? new Map(rawTenders.map((t) => [t.id, t])) : null;
+      const items =
+        vatCheckCtx && tenderById
+          ? pageItems.map((item) => {
+              const raw = tenderById.get(item.id);
+              const exceeds = raw ? doesTenderExceedVatLimit(raw, vatCheckCtx) : false;
+              return exceeds ? { ...item, exceedsVatLimit: true } : item;
+            })
+          : pageItems;
 
       return res.json({
         items,

@@ -1401,7 +1401,19 @@ export function exportEconomyCsv(
   projectStatuses?: ProjectStatusOption[] | null,
   projectTypes?: ProjectTypeOption[] | null,
   companies?: readonly Company[] | null,
-  vatLimitRows?: readonly VatLimitSummaryRow[] | null
+  vatLimitRows?: readonly {
+    companyName: string;
+    companyLetter?: string;
+    year: number;
+    limitPln: number | null;
+    invoicedPln?: number;
+    plannedPln?: number;
+    tendersPln?: number;
+    usedPln: number;
+    remainingPln: number | null;
+    percent: number | null;
+    exceeded: boolean;
+  }[] | null
 ): string {
   const modeLabel = amountMode === 'gross' ? 'brutto' : 'netto';
   const headers = [
@@ -1572,7 +1584,10 @@ export function exportEconomyCsv(
       'Firma',
       'Rok',
       'Limit (PLN)',
-      'Wykorzystano (PLN)',
+      'Zafakturowane (PLN)',
+      'Przewidywane (PLN)',
+      'Przetargi (PLN)',
+      'Wykorzystano razem (PLN)',
       'Pozostało (PLN)',
       'Wykorzystanie (%)',
       'Status',
@@ -1600,6 +1615,9 @@ export function exportEconomyCsv(
         companyDisplay,
         String(vRow.year),
         vRow.limitPln !== null ? formatCsvNumber(vRow.limitPln) : 'Brak limitu',
+        formatCsvNumber(vRow.invoicedPln ?? 0),
+        formatCsvNumber(vRow.plannedPln ?? 0),
+        formatCsvNumber(vRow.tendersPln ?? 0),
         formatCsvNumber(vRow.usedPln),
         vRow.remainingPln !== null ? formatCsvNumber(vRow.remainingPln) : 'Brak limitu',
         percentCell,

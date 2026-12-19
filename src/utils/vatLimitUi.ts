@@ -1,5 +1,5 @@
 import type { Company, Project, User, VatExemptionLimit } from '../types/index.js';
-import { formatMoney, parseMoney, toGrosze } from './money.js';
+import { addMoney, formatMoney, parseMoney, toGrosze } from './money.js';
 import { can } from './permissions.js';
 import {
   VAT_LIMIT_MAX_PLN,
@@ -413,5 +413,143 @@ export function hasMatchingExemptCompanyWithLimits(
     if (!c || c.vatPayer !== false) return false;
     if (companyFilter !== 'all' && c.id !== companyFilter) return false;
     return true;
+  });
+}
+
+export interface VatLimitSimulateRowLike {
+  year: number;
+  limitPln: number | null;
+  invoicedPln: number;
+  plannedPln: number;
+  tendersPln: number;
+  extraPln: number;
+  remainingBefore: number | null;
+  remainingAfter: number | null;
+  willExceed: boolean;
+  shortfallPln: number;
+  warnings?: string[];
+}
+
+export interface FormattedVatLimitNoticeRow {
+  year: number;
+  hasLimit: boolean;
+  isExceeded: boolean;
+  isDepletedOrExceeded: boolean;
+  prefixText: string;
+  remainingText: string | null;
+  suffixText: string | null;
+  exceededText: string | null;
+  warnings: string[];
+  fullText: string;
+}
+
+export function formatVatLimitNoLimitMessage(year: number): string {
+  return `Brak zdefiniowanego limitu na ${year} – administrator ustawia go w Ustawieniach`;
+}
+
+export function formatVatLimitExceededMessage(shortfallPln: number): string {
+  return `Przekroczenie limitu o ${formatMoney(Math.max(0, shortfallPln))} zł`;
+}
+
+export function isVatLimitSimulateRowExceededOrZero(
+  row: Pick<VatLimitSimulateRowLike, 'limitPln' | 'remainingAfter' | 'willExceed'>
+): boolean {
+  if (row.limitPln === null) return false;
+  if (row.willExceed) return true;
+  return row.remainingAfter !== null && row.remainingAfter <= 0;
+}
+
+export function formatVatLimitSimulateRow(
+  row: VatLimitSimulateRowLike,
+  subjectLabel = 'po dodaniu projektu'
+): FormattedVatLimitNoticeRow {
+  const warnings = Array.isArray(row.warnings)
+    ? row.warnings.filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
+    : [];
+
+  if (row.limitPln === null) {
+    const msg = formatVatLimitNoLimitMessage(row.year);
+    return {
+      year: row.year,
+      hasLimit: false,
+      isExceeded: false,
+      isDepletedOrExceeded: false,
+      prefixText: msg,
+      remainingText: null,
+      suffixText: null,
+      exceededText: null,
+      warnings,
+      fullText: msg,
+    };
+  }
+
+  const usedTotal = addMoney(addMoney(row.invoicedPln, row.plannedPln), row.tendersPln);
+  const remainingAfter = row.remainingAfter ?? 0;
+  const isExceeded = Boolean(row.willExceed || remainingAfter < 0);
+  const isDepletedOrExceeded = isVatLimitSimulateRowExceededOrZero(row);
+  const shortfall =
+    row.shortfallPln > 0 ? row.shortfallPln : remainingAfter < 0 ? Math.abs(remainingAfter) : 0;
+
+  const prefixText = `Limit ${row.year}: ${formatMoney(row.limitPln)} zł, wykorzystano ${formatMoney(usedTotal)} zł (zafakturowane ${formatMoney(row.invoicedPln)} zł, przewidywane ${formatMoney(row.plannedPln)} zł, przetargi ${formatMoney(row.tendersPln)} zł), `;
+  const remainingText = `pozostało ${formatMoney(remainingAfter)} zł`;
+  const suffixText = ` ${subjectLabel}`;
+  const exceededText = isExceeded
+    ? formatVatLimitExceededMessage(shortfall)
+    : remainingAfter === 0
+      ? 'Limit został w pełni wykorzystany (pozostało 0,00 zł)'
+      : null;
+
+  return {
+    year: row.year,
+    hasLimit: true,
+    isExceeded,
+    isDepletedOrExceeded,
+    prefixText,
+    remainingText,
+    suffixText,
+    exceededText,
+    warnings,
+    fullText: `${prefixText}${remainingText}${suffixText}${exceededText ? `. ${exceededText}` : ''}`,
+  };
+}
+
+/**
+ * Wybiera wiersze symulacji wyłącznie dla dotkniętych lat (z pozycji `entries` lub `fallbackYears`).
+ * Jeśli dla danego roku serwer nie zwrócił wiersza (np. brak limitu i przychodów),
+ * wstawiany jest wiersz zastępczy z `limitPln: null`.
+ */
+export function selectAffectedSimulateRows(
+  rows: readonly VatLimitSimulateRowLike[],
+  affectedYears: readonly number[]
+): VatLimitSimulateRowLike[] {
+  const uniqueYears = Array.from(
+    new Set(affectedYears.filter((y) => Number.isInteger(y) && y >= 1900 && y <= 2999))
+  ).sort((a, b) => a - b);
+
+  if (uniqueYears.length === 0) return [];
+
+  const byYear = new Map<number, VatLimitSimulateRowLike>();
+  for (const r of rows) {
+    if (r && Number.isInteger(r.year)) {
+      byYear.set(r.year, r);
+    }
+  }
+
+  return uniqueYears.map((yr) => {
+    const existing = byYear.get(yr);
+    if (existing) return existing;
+    return {
+      year: yr,
+      limitPln: null,
+      invoicedPln: 0,
+      plannedPln: 0,
+      tendersPln: 0,
+      extraPln: 0,
+      remainingBefore: null,
+      remainingAfter: null,
+      willExceed: false,
+      shortfallPln: 0,
+      warnings: [],
+    };
   });
 }

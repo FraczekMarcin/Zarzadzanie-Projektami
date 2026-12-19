@@ -2,6 +2,8 @@ import React, { useId, useMemo, useRef, useState } from 'react';
 import { ScrollRegion } from './ScrollRegion';
 import type { Company, Contractor, Project, User } from '../types';
 import { ProjectNameLabel } from './ProjectNameLabel';
+import { VatLimitNotice } from './VatLimitNotice';
+import { getTenderRevenueEntries } from '../utils/vatLimitTenders';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useVariables } from '../hooks/useVariables';
@@ -116,7 +118,7 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
     disableEscape: isDeleting,
   });
 
-  const { projectTypes } = useVariables();
+  const { projectTypes, vatRates } = useVariables();
 
   const companyMap = useMemo(() => {
     const map = new Map<string, Company>();
@@ -302,6 +304,12 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
                     {tender.resolutionDate}
                   </dd>
                 </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-600 dark:text-slate-400">Termin wykonania:</dt>
+                  <dd className="font-mono text-slate-900 dark:text-white" data-testid="tender-detail-execution-date">
+                    {tender.executionDate || '—'}
+                  </dd>
+                </div>
               </dl>
             </div>
 
@@ -361,6 +369,71 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
               </dl>
             </div>
           </div>
+
+          {(() => {
+            if (tender.linkedProjectId || tender.status === 'cancelled') return null;
+            const ourBidder = tender.bidders.find((b) => b && b.isOurs && !b.isDisqualified);
+            const ourCompany = ourBidder?.companyId ? companyMap.get(ourBidder.companyId) : undefined;
+            if (!ourCompany || ourCompany.vatPayer !== false) return null;
+            const vatRev = getTenderRevenueEntries(tender, companies, vatRates);
+            const fallbackDateStr = tender.executionDate || tender.resolutionDate;
+            const fallbackYearNum =
+              fallbackDateStr && /^\d{4}/.test(fallbackDateStr)
+                ? Number(fallbackDateStr.slice(0, 4))
+                : new Date().getFullYear();
+            return (
+              <VatLimitNotice
+                companyId={ourCompany.id}
+                isVatExempt={true}
+                entries={vatRev.entries}
+                fallbackYears={[fallbackYearNum]}
+                excludeTenderId={tender.id}
+                subjectLabel="po uwzględnieniu przetargu"
+                extraWarnings={vatRev.warnings}
+                testId="tender-detail-vat-limit-notice"
+              />
+            );
+          })()}
+
+          {Array.isArray(tender.plannedPayments) && tender.plannedPayments.length > 0 && (
+            <div className="space-y-2" data-testid="tender-detail-planned-payments">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                  Płatności częściowe ({tender.plannedPayments.length})
+                </h3>
+                <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                  Podstawa: {TENDER_PRICE_BASIS_LABELS[tender.priceBasis]}
+                </span>
+              </div>
+              <ScrollRegion
+                label="Tabela płatności częściowych przetargu"
+                className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800"
+              >
+                <table className="w-full text-left border-collapse">
+                  <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px]">
+                    <tr>
+                      <th scope="col" className="px-3 py-2 font-semibold">Tytuł</th>
+                      <th scope="col" className="px-3 py-2 font-semibold text-right">Kwota</th>
+                      <th scope="col" className="px-3 py-2 font-semibold text-right">Termin płatności</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                    {tender.plannedPayments.map((pp) => (
+                      <tr key={pp.id} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200">
+                        <td className="px-3 py-2 font-semibold text-slate-900 dark:text-white">{pp.title}</td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap font-semibold">
+                          {formatTenderPln(pp.amount)}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                          {pp.dueDate || '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </ScrollRegion>
+            </div>
+          )}
 
           {safeUrl && (
             <div className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 text-slate-800 dark:text-slate-200 px-3 py-2">

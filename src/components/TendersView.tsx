@@ -1047,6 +1047,16 @@ export const TendersView: React.FC<TendersViewProps> = ({
                                 </span>
                               )}
 
+                              {item.exceedsVatLimit && (
+                                <span
+                                  data-testid={`tender-vat-limit-badge-${item.id}`}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950/70 text-rose-900 dark:text-rose-200 border border-rose-300 dark:border-rose-800 font-bold text-[10px]"
+                                >
+                                  <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                                  <span>Przekroczenie limitu</span>
+                                </span>
+                              )}
+
                               {linkedProj && (
                                 <>
                                   <button

@@ -301,7 +301,9 @@ export interface TenderComputedMetrics {
   scopeQuotesHasWarnings?: boolean;
 }
 
-export interface TenderListItem extends Omit<Tender, 'scopeQuotes'>, TenderComputedMetrics {}
+export interface TenderListItem extends Omit<Tender, 'scopeQuotes'>, TenderComputedMetrics {
+  exceedsVatLimit?: boolean;
+}
 
 export interface TenderDetail extends Omit<Tender, 'bidders'>, TenderComputedMetrics {
   bidders: ComputedBidder[];

@@ -627,8 +627,25 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
     });
     expect(contractorCreatedStatus).toBe(200);
 
-    // Utworzenie firmy zwolnionej z VAT z rocznym limitem przychodu i projektem (>80%) do audytu WCAG w Ekonomii i Ustawieniach
+    // Utworzenie firmy zwolnionej z VAT z globalnym rocznym limitem przychodu i projektem (>80%) do audytu WCAG w Ekonomii i Ustawieniach
     const vatLimitSeedStatus = await page.evaluate(async () => {
+      const limitsGet = await fetch('/api/vat-limits', { credentials: 'same-origin' });
+      if (!limitsGet.ok) return limitsGet.status;
+      const limitsData = await limitsGet.json();
+      const limitsPut = await fetch('/api/vat-limits', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': String(limitsData.revision ?? 0),
+        },
+        body: JSON.stringify({
+          limits: [{ year: 2026, limitPln: 200000 }],
+          expectedRevision: limitsData.revision ?? 0,
+        }),
+      });
+      if (!limitsPut.ok) return limitsPut.status;
+
       const compRes = await fetch('/api/companies', {
         method: 'POST',
         credentials: 'same-origin',
@@ -639,7 +656,6 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
           isActive: true,
           vatPayer: false,
           vatExemptionBasis: 'art. 113 ust. 1 ustawy o VAT',
-          vatExemptionLimits: [{ year: 2026, limitPln: 200000 }],
         }),
       });
       if (!compRes.ok) return compRes.status;
@@ -652,8 +668,8 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
           name: 'Projekt ZW A11y',
           companyId: company.id,
           startDate: '2026-04-01',
-          dueDate: '2027-06-01',
-          durationDays: 426,
+          dueDate: '2026-12-15',
+          durationDays: 258,
           projectValue: 170000,
           projectValueGross: 170000,
           projectVatRate: 0,

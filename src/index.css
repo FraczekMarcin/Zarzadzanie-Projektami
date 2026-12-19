@@ -325,6 +325,47 @@ html.dark :where(a, button, input, select, textarea, summary, [tabindex], [role=
   html.dark .kanban-unblocked-highlight {
     border-color: #34d399 !important;
   }
+
+  .animate-limit-blink {
+    animation: none !important;
+    background-color: #fee2e2 !important;
+  }
+
+  html.dark .animate-limit-blink {
+    background-color: rgba(127, 29, 29, 0.55) !important;
+  }
+}
+
+@keyframes limitBlink {
+  0%,
+  100% {
+    background-color: #fef2f2;
+  }
+  50% {
+    background-color: #fecaca;
+  }
+}
+
+@keyframes limitBlinkDark {
+  0%,
+  100% {
+    background-color: rgba(127, 29, 29, 0.32);
+  }
+  50% {
+    background-color: rgba(153, 27, 27, 0.62);
+  }
+}
+
+.animate-limit-blink {
+  background-color: #fef2f2;
+  border-color: #dc2626;
+  animation: limitBlink 1.4s ease-in-out infinite;
+}
+
+html.dark .animate-limit-blink {
+  background-color: rgba(127, 29, 29, 0.32);
+  border-color: #f87171;
+  animation: limitBlinkDark 1.4s ease-in-out infinite;
 }
 
 @keyframes kanban-unblocked-glow {
