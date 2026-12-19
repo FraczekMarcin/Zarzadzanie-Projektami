@@ -32,6 +32,10 @@ import {
   calculateDaysBetween,
   MAX_DEPENDENCY_EVENTS,
 } from '../../utils/taskDependencies.js';
+import {
+  buildTaskRemovalPlan,
+  validateRemovalSelection,
+} from '../../utils/taskRemovalPlan.js';
 import { getClientIp } from '../security.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
 import { SessionStore } from '../sessions.js';
@@ -150,6 +154,86 @@ export function registerTaskRoutes(
       }
     }
     return anyChanged;
+  };
+
+  const resolveTopSelectedAncestorId = (
+    target: any,
+    selectedSet: ReadonlySet<string>,
+    taskById: ReadonlyMap<string, any>,
+    projectId: string | undefined | null
+  ): string | null => {
+    const visited = new Set<string>([target.id]);
+    let topAncestorId: string | null = null;
+    let currParentId = typeof target.parentId === 'string' ? target.parentId.trim() : '';
+    while (currParentId && !visited.has(currParentId)) {
+      visited.add(currParentId);
+      const parent = taskById.get(currParentId);
+      if (!parent || parent.projectId !== projectId) break;
+      if (selectedSet.has(currParentId)) {
+        topAncestorId = currParentId;
+      }
+      currParentId = typeof parent.parentId === 'string' ? parent.parentId.trim() : '';
+    }
+    return topAncestorId;
+  };
+
+  const checkExpectedRevisionsMap = (
+    rawExpected: unknown,
+    tasksToCheck: any[],
+    appState: any
+  ): { status: number; body: Record<string, any> } | null => {
+    if (rawExpected === undefined || rawExpected === null) return null;
+    if (typeof rawExpected !== 'object' || Array.isArray(rawExpected)) {
+      return {
+        status: 400,
+        body: { error: 'Pole expectedRevisions musi być obiektem { taskId: revision }.' },
+      };
+    }
+    const mapObj = rawExpected as Record<string, unknown>;
+    for (const candidate of tasksToCheck) {
+      if (!candidate || !candidate.id) continue;
+      if (!Object.prototype.hasOwnProperty.call(mapObj, candidate.id)) continue;
+      const expectedRaw = mapObj[candidate.id];
+      const expectedStr = String(expectedRaw ?? '').replace(/["W\/]/g, '').trim();
+      const currentStr = String(candidate.revision !== undefined ? candidate.revision : 1);
+      if (expectedStr !== '*' && expectedStr !== currentStr) {
+        return {
+          status: 409,
+          body: {
+            error: `Konflikt wersji zadania ${candidate.code || candidate.id} (zostało zmodyfikowane przez innego użytkownika).`,
+            currentTask: candidate,
+            revision: appState.revision,
+          },
+        };
+      }
+    }
+    return null;
+  };
+
+  const markProgressChangedTasks = (
+    appState: any,
+    projectId: string,
+    preProgressById: ReadonlyMap<string, number>,
+    nowIso: string,
+    affectedTaskIds: Set<string>,
+    alreadyBumpedIds: Set<string>
+  ): void => {
+    for (const t of appState.tasks || []) {
+      if (!t || !t.id || t.projectId !== projectId) continue;
+      const prevProg = preProgressById.get(t.id);
+      if (prevProg === undefined || prevProg === t.progress) continue;
+      if (!alreadyBumpedIds.has(t.id)) {
+        t.revision = (t.revision || 1) + 1;
+        t.updatedAt = nowIso;
+        alreadyBumpedIds.add(t.id);
+      }
+      affectedTaskIds.add(t.id);
+    }
+  };
+
+  const serializeIdList = (raw: unknown): string => {
+    if (!Array.isArray(raw)) return '';
+    return raw.map((item) => String(item ?? '').trim()).filter(Boolean).join('|');
   };
 
   // POST /api/tasks
@@ -812,6 +896,301 @@ export function registerTaskRoutes(
     }
   });
 
+  // POST /api/tasks/:id/delete-selected (P125 — wyłącznie administrator)
+  app.post('/api/tasks/:id/delete-selected', requireAuth, async (req, res) => {
+    try {
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+      const { id } = req.params;
+      const caller = (req as any).user;
+
+      if (!canDeleteTasks(caller)) {
+        return res.status(403).json({
+          error:
+            'Usuwanie zadań jest dostępne tylko dla administratora. Jeśli jesteś przypisany do zadania, możesz je anulować.',
+        });
+      }
+      if (hasForbiddenKeys(req.body)) {
+        return res.status(400).json({
+          error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).',
+        });
+      }
+
+      const body = req.body || {};
+      const task = (appState.tasks || []).find((t: any) => t && t.id === id);
+      if (!task) {
+        return res.status(404).json({ error: `Zadanie o ID "${id}" nie istnieje.` });
+      }
+
+      const rawIfMatch =
+        req.headers['if-match'] ||
+        (body.expectedRevision !== undefined ? String(body.expectedRevision) : null);
+      if (rawIfMatch) {
+        const cleanMatch = String(rawIfMatch).replace(/["W\/]/g, '').trim();
+        const currentRev = String(task.revision !== undefined ? task.revision : 1);
+        if (cleanMatch !== '*' && cleanMatch !== currentRev) {
+          return res.status(409).json({
+            error: 'Konflikt wersji zadania (zostało zmodyfikowane przez innego użytkownika).',
+            currentTask: task,
+            revision: appState.revision,
+          });
+        }
+      }
+
+      if (!Array.isArray(body.taskIds) || body.taskIds.length === 0) {
+        return res.status(400).json({
+          error: 'Nie wybrano żadnych zadań do usunięcia.',
+        });
+      }
+
+      const targetProject = (appState.projects || []).find(
+        (p: any) => p && p.id === task.projectId
+      );
+      const taskStatuses = appState.variables?.taskStatuses;
+      const plan = buildTaskRemovalPlan(appState.tasks || [], task.id, 'delete', caller, {
+        project: targetProject || null,
+        permissionConfig: permConfig,
+        taskStatuses,
+      });
+
+      const validation = validateRemovalSelection(plan, body.taskIds);
+      if (!validation.valid) {
+        return res.status(validation.errorStatus || 400).json({ error: validation.error });
+      }
+      if (validation.effectiveSelection.length === 0) {
+        return res.status(400).json({ error: 'Nie wybrano żadnych zadań do usunięcia.' });
+      }
+
+      const taskById = new Map<string, any>();
+      for (const t of appState.tasks || []) {
+        if (t && t.id) taskById.set(t.id, t);
+      }
+
+      const selectedSet = new Set(validation.effectiveSelection);
+      const selectedTasksForRevCheck = [
+        task,
+        ...validation.effectiveSelection
+          .filter((tid) => tid !== task.id)
+          .map((tid) => taskById.get(tid))
+          .filter(Boolean),
+      ];
+      const revConflict = checkExpectedRevisionsMap(
+        body.expectedRevisions,
+        selectedTasksForRevCheck,
+        appState
+      );
+      if (revConflict) {
+        return res.status(revConflict.status).json(revConflict.body);
+      }
+
+      const deletedProjectId = task.projectId;
+      const preDeleteProjectTasks = deletedProjectId
+        ? (appState.tasks || [])
+            .filter((t: any) => t && t.projectId === deletedProjectId)
+            .map((t: any) => ({ ...t }))
+        : [];
+      const preProgressById = new Map<string, number>();
+      if (deletedProjectId) {
+        for (const t of appState.tasks || []) {
+          if (t && t.id && t.projectId === deletedProjectId) {
+            preProgressById.set(t.id, Number(t.progress ?? 0));
+          }
+        }
+      }
+      const preDeleteRefsById = new Map<string, { blocking: string; deps: string }>();
+      for (const t of appState.tasks || []) {
+        if (!t || !t.id || selectedSet.has(t.id)) continue;
+        preDeleteRefsById.set(t.id, {
+          blocking: serializeIdList(t.blockingTaskIds),
+          deps: serializeIdList(t.dependencies),
+        });
+      }
+
+      // Usuwaj od najgłębszych podzadań w górę, aby zachować parentId w wpisach kosza dzieci
+      const planItemById = new Map(plan.items.map((item) => [item.id, item]));
+      const orderedToDelete = [...validation.effectiveSelection].sort((a, b) => {
+        const da = planItemById.get(a)?.depth ?? 0;
+        const db = planItemById.get(b)?.depth ?? 0;
+        return db - da;
+      });
+
+      const retentionDays = settingsService.getEffectiveTrashRetentionDays();
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const removedIds: string[] = [];
+      const removedCodes: string[] = [];
+      const trashIds: string[] = [];
+
+      for (const tid of orderedToDelete) {
+        const targetTask = (appState.tasks || []).find((t: any) => t && t.id === tid);
+        if (!targetTask) continue;
+        const { trashEntry } = moveTaskToTrash(appState, targetTask, caller, retentionDays, nowMs);
+        removedIds.push(targetTask.id);
+        removedCodes.push(targetTask.code || targetTask.id);
+        trashIds.push(trashEntry.id);
+      }
+
+      const affectedTaskIds = new Set<string>();
+      const alreadyBumpedIds = new Set<string>();
+
+      // Podbij revision dla pozostałych zadań, którym wyczyszczono referencje do usuniętych blokad
+      for (const t of appState.tasks || []) {
+        if (!t || !t.id) continue;
+        const prevRef = preDeleteRefsById.get(t.id);
+        if (!prevRef) continue;
+        if (
+          prevRef.blocking !== serializeIdList(t.blockingTaskIds) ||
+          prevRef.deps !== serializeIdList(t.dependencies)
+        ) {
+          t.revision = (t.revision || 1) + 1;
+          t.updatedAt = nowIso;
+          alreadyBumpedIds.add(t.id);
+          affectedTaskIds.add(t.id);
+        }
+      }
+
+      if (!Array.isArray(appState.activityLogs)) {
+        appState.activityLogs = [];
+      }
+      const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+      appState.activityLogs.unshift({
+        id: `act-${nowMs}-${crypto.randomUUID().slice(0, 8)}`,
+        projectId: deletedProjectId || undefined,
+        taskId: task.id,
+        userId: caller.id,
+        action: `${actorName} usunął wybrane zadania (tryb: delete_selected): ${removedCodes.join(', ')}`,
+        timestamp: nowIso,
+      });
+      if (appState.activityLogs.length > 500) {
+        appState.activityLogs = appState.activityLogs.slice(0, 500);
+      }
+
+      const timezone = settingsService.getEffectiveReminderSettings().timezone;
+      const todayIso = getTodayIsoInTimezone(timezone);
+      let dependencyEvents: string[] = [];
+      let activatedProject: any = null;
+
+      if (deletedProjectId) {
+        const progressWeighting = settingsService.getEffectiveProgressWeighting();
+        recomputeProjectProgress(appState, deletedProjectId, {
+          weighting: progressWeighting,
+          taskStatuses,
+        });
+        markProgressChangedTasks(
+          appState,
+          deletedProjectId,
+          preProgressById,
+          nowIso,
+          affectedTaskIds,
+          alreadyBumpedIds
+        );
+        maybeActivateWaitingParentTasks(
+          appState,
+          deletedProjectId,
+          todayIso,
+          nowIso,
+          caller,
+          affectedTaskIds
+        );
+        for (const idItem of affectedTaskIds) {
+          alreadyBumpedIds.add(idItem);
+        }
+
+        const depResult = applyDependencyRules(appState.tasks || [], {
+          projectId: deletedProjectId,
+          today: todayIso,
+          timezone,
+          nowIso,
+          statuses: taskStatuses,
+          previousTasks: preDeleteProjectTasks,
+          skipParentAutoCompletion: true,
+        });
+        dependencyEvents = depResult.events.slice(0, MAX_DEPENDENCY_EVENTS);
+        if (
+          applyTaskDependencyPatches(
+            appState,
+            depResult.patches,
+            nowIso,
+            null,
+            affectedTaskIds,
+            alreadyBumpedIds
+          )
+        ) {
+          recomputeProjectProgress(appState, deletedProjectId, {
+            weighting: progressWeighting,
+            taskStatuses,
+          });
+          markProgressChangedTasks(
+            appState,
+            deletedProjectId,
+            preProgressById,
+            nowIso,
+            affectedTaskIds,
+            alreadyBumpedIds
+          );
+          maybeActivateWaitingParentTasks(
+            appState,
+            deletedProjectId,
+            todayIso,
+            nowIso,
+            caller,
+            affectedTaskIds
+          );
+        }
+        activatedProject = maybeAutoActivateWaitingProject(
+          appState,
+          deletedProjectId,
+          caller,
+          nowIso
+        );
+      }
+
+      const affectedTasks =
+        affectedTaskIds.size > 0
+          ? (appState.tasks || []).filter((t: any) => affectedTaskIds.has(t.id))
+          : [];
+      const newRev = stateStore.bumpStateRevision();
+      await stateStore.saveStateAtomicAsync();
+
+      await stateStore.securityLogger
+        .record('task_deleted', {
+          userId: caller.id,
+          ip: getClientIp(req),
+          userAgent: (req.headers['user-agent'] || '').slice(0, 100),
+          details: {
+            mode: 'delete_selected',
+            taskId: task.id,
+            taskKey: task.code || null,
+            title: task.title || null,
+            projectId: deletedProjectId || null,
+            projectKey: targetProject?.key || null,
+            removedIds,
+            taskKeys: removedCodes,
+            trashIds,
+          },
+        })
+        .catch(() => {});
+
+      res.json({
+        success: true,
+        revision: newRev,
+        removedIds,
+        trashIds,
+        ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
+        ...(dependencyEvents.length > 0 ? { events: dependencyEvents } : {}),
+        ...(activatedProject
+          ? { activatedProjects: [filterProjectForUser(activatedProject, caller, permConfig)] }
+          : {}),
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Server API] Błąd usuwania wybranych zadań:', err);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   // POST /api/tasks/:id/cancel
   app.post('/api/tasks/:id/cancel', requireAuth, async (req, res) => {
     try {
@@ -838,11 +1217,7 @@ export function registerTaskRoutes(
       const targetProject = (appState.projects || []).find(
         (p: any) => p && p.id === task.projectId
       );
-      if (!canCancelTask(caller, task, targetProject || null, permConfig)) {
-        return res.status(403).json({
-          error: 'Anulować zadanie może wyłącznie administrator lub osoba przypisana do zadania.',
-        });
-      }
+      const taskStatuses = appState.variables?.taskStatuses;
 
       const rawIfMatch =
         req.headers['if-match'] ||
@@ -859,7 +1234,252 @@ export function registerTaskRoutes(
         }
       }
 
-      const taskStatuses = appState.variables?.taskStatuses;
+      // P125: tryb z jawną listą wybranych zadań (taskIds)
+      if (body.taskIds !== undefined) {
+        if (!Array.isArray(body.taskIds) || body.taskIds.length === 0) {
+          return res.status(400).json({ error: 'Nie wybrano żadnych zadań do anulowania.' });
+        }
+
+        let trimmedReasonSelected = '';
+        if (body.reason !== undefined && body.reason !== null) {
+          if (typeof body.reason !== 'string') {
+            return res.status(400).json({ error: 'Powód anulowania musi być tekstem.' });
+          }
+          trimmedReasonSelected = body.reason.trim();
+          if (trimmedReasonSelected.length > FIELD_LIMITS.cancelReason) {
+            return res.status(400).json({
+              error: `Powód anulowania może mieć maksymalnie ${FIELD_LIMITS.cancelReason} znaków.`,
+            });
+          }
+        }
+
+        const plan = buildTaskRemovalPlan(appState.tasks || [], task.id, 'cancel', caller, {
+          project: targetProject || null,
+          permissionConfig: permConfig,
+          taskStatuses,
+        });
+        const validation = validateRemovalSelection(plan, body.taskIds);
+        if (!validation.valid) {
+          return res.status(validation.errorStatus || 400).json({ error: validation.error });
+        }
+        if (validation.effectiveSelection.length === 0) {
+          return res.status(400).json({ error: 'Nie wybrano żadnych zadań do anulowania.' });
+        }
+
+        const taskById = new Map<string, any>();
+        for (const t of appState.tasks || []) {
+          if (t && t.id) taskById.set(t.id, t);
+        }
+
+        const selectedSet = new Set(validation.effectiveSelection);
+        const selectedTasksForRevCheck = [
+          task,
+          ...validation.effectiveSelection
+            .filter((tid) => tid !== task.id)
+            .map((tid) => taskById.get(tid))
+            .filter(Boolean),
+        ];
+        const revConflict = checkExpectedRevisionsMap(
+          body.expectedRevisions,
+          selectedTasksForRevCheck,
+          appState
+        );
+        if (revConflict) {
+          return res.status(revConflict.status).json(revConflict.body);
+        }
+
+        const projectId = task.projectId;
+        const nowIso = new Date().toISOString();
+        const timezone = settingsService.getEffectiveReminderSettings().timezone;
+        const todayIso = getTodayIsoInTimezone(timezone);
+        const progressWeighting = settingsService.getEffectiveProgressWeighting();
+
+        const preMutationProjectTasks = projectId
+          ? (appState.tasks || [])
+              .filter((t: any) => t && t.projectId === projectId)
+              .map((t: any) => ({ ...t }))
+          : [];
+        const preProgressById = new Map<string, number>();
+        if (projectId) {
+          for (const t of appState.tasks || []) {
+            if (t && t.id && t.projectId === projectId) {
+              preProgressById.set(t.id, Number(t.progress ?? 0));
+            }
+          }
+        }
+
+        const affectedTaskIds = new Set<string>();
+        const alreadyBumpedIds = new Set<string>();
+        const cancelledIds: string[] = [];
+        const cancelledCodes: string[] = [];
+
+        for (const tid of validation.effectiveSelection) {
+          const targetTask = taskById.get(tid);
+          if (!targetTask) continue;
+          const topAncestorId = resolveTopSelectedAncestorId(
+            targetTask,
+            selectedSet,
+            taskById,
+            projectId
+          );
+          targetTask.status = 'cancelled';
+          targetTask.cancelledAt = nowIso;
+          targetTask.cancelledBy = caller.id;
+          if (topAncestorId) {
+            targetTask.cancelledWithParentId = topAncestorId;
+          } else {
+            delete targetTask.cancelledWithParentId;
+          }
+          if (trimmedReasonSelected) {
+            targetTask.cancelReason = trimmedReasonSelected;
+          } else {
+            delete targetTask.cancelReason;
+          }
+          targetTask.revision = (targetTask.revision || 1) + 1;
+          targetTask.updatedAt = nowIso;
+          affectedTaskIds.add(targetTask.id);
+          alreadyBumpedIds.add(targetTask.id);
+          cancelledIds.push(targetTask.id);
+          cancelledCodes.push(targetTask.code || targetTask.id);
+        }
+
+        if (!Array.isArray(appState.activityLogs)) {
+          appState.activityLogs = [];
+        }
+        const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+        appState.activityLogs.unshift({
+          id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+          projectId: projectId || undefined,
+          taskId: task.id,
+          userId: caller.id,
+          action: `${actorName} anulował wybrane zadania (tryb: cancel_selected): ${cancelledCodes.join(', ')}${trimmedReasonSelected ? ` (powód: ${trimmedReasonSelected})` : ''}`,
+          timestamp: nowIso,
+        });
+        if (appState.activityLogs.length > 500) {
+          appState.activityLogs = appState.activityLogs.slice(0, 500);
+        }
+
+        let dependencyEvents: string[] = [];
+        let activatedProject: any = null;
+        if (projectId) {
+          recomputeProjectProgress(appState, projectId, {
+            weighting: progressWeighting,
+            taskStatuses,
+          });
+          markProgressChangedTasks(
+            appState,
+            projectId,
+            preProgressById,
+            nowIso,
+            affectedTaskIds,
+            alreadyBumpedIds
+          );
+          maybeActivateWaitingParentTasks(
+            appState,
+            projectId,
+            todayIso,
+            nowIso,
+            caller,
+            affectedTaskIds
+          );
+          for (const idItem of affectedTaskIds) {
+            alreadyBumpedIds.add(idItem);
+          }
+
+          const depResult = applyDependencyRules(appState.tasks || [], {
+            projectId,
+            today: todayIso,
+            timezone,
+            nowIso,
+            statuses: taskStatuses,
+            previousTasks: preMutationProjectTasks,
+          });
+          dependencyEvents = depResult.events.slice(0, MAX_DEPENDENCY_EVENTS);
+          if (
+            applyTaskDependencyPatches(
+              appState,
+              depResult.patches,
+              nowIso,
+              null,
+              affectedTaskIds,
+              alreadyBumpedIds
+            )
+          ) {
+            recomputeProjectProgress(appState, projectId, {
+              weighting: progressWeighting,
+              taskStatuses,
+            });
+            markProgressChangedTasks(
+              appState,
+              projectId,
+              preProgressById,
+              nowIso,
+              affectedTaskIds,
+              alreadyBumpedIds
+            );
+            maybeActivateWaitingParentTasks(
+              appState,
+              projectId,
+              todayIso,
+              nowIso,
+              caller,
+              affectedTaskIds
+            );
+          }
+          activatedProject = maybeAutoActivateWaitingProject(
+            appState,
+            projectId,
+            caller,
+            nowIso
+          );
+        }
+
+        const affectedTasks =
+          affectedTaskIds.size > 0
+            ? (appState.tasks || []).filter((t: any) => affectedTaskIds.has(t.id))
+            : [];
+        const newRev = stateStore.bumpStateRevision();
+        await stateStore.saveStateAtomicAsync();
+
+        await stateStore.securityLogger
+          .record('task_cancelled', {
+            userId: caller.id,
+            ip: getClientIp(req),
+            userAgent: (req.headers['user-agent'] || '').slice(0, 100),
+            details: {
+              mode: 'cancel_selected',
+              taskId: task.id,
+              taskKey: task.code || null,
+              title: task.title || null,
+              projectId: projectId || null,
+              projectKey: targetProject?.key || null,
+              reason: trimmedReasonSelected || null,
+              cancelledIds,
+              taskKeys: cancelledCodes,
+              cascadedCount: Math.max(0, cancelledIds.length - (selectedSet.has(task.id) ? 1 : 0)),
+            },
+          })
+          .catch(() => {});
+
+        return res.json({
+          success: true,
+          task,
+          cancelledIds,
+          revision: newRev,
+          ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
+          ...(dependencyEvents.length > 0 ? { events: dependencyEvents } : {}),
+          ...(activatedProject
+            ? { activatedProjects: [filterProjectForUser(activatedProject, caller, permConfig)] }
+            : {}),
+        });
+      }
+
+      if (!canCancelTask(caller, task, targetProject || null, permConfig)) {
+        return res.status(403).json({
+          error: 'Anulować zadanie może wyłącznie administrator lub osoba przypisana do zadania.',
+        });
+      }
+
       if (isTaskCancelled(task)) {
         return res.status(400).json({ error: 'Zadanie jest już anulowane.' });
       }
