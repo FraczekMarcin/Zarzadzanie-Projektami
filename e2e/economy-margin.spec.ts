@@ -149,12 +149,11 @@ test.describe.serial('Ekonomia — kolumna Marża w tabeli projektów i firm (E2
       body: JSON.stringify({
         letter: 'A',
         name: 'Studio Marża VAT',
-        color: 'blue',
         isActive: true,
         vatPayer: true,
       }),
     });
-    if (!compARes.ok) throw new Error(`create company A failed: ${compARes.status}`);
+    if (!compARes.ok) throw new Error(`create company A failed: ${compARes.status} ${await compARes.text()}`);
     companyAId = (await compARes.json()).company.id as string;
 
     // Firma B: zwolniona z VAT
@@ -164,13 +163,12 @@ test.describe.serial('Ekonomia — kolumna Marża w tabeli projektów i firm (E2
       body: JSON.stringify({
         letter: 'B',
         name: 'Pracownia Marża ZW',
-        color: 'emerald',
         isActive: true,
-        isVatPayer: false,
+        vatPayer: false,
         vatExemptionBasis: 'art. 113 ust. 1 ustawy o VAT',
       }),
     });
-    if (!compBRes.ok) throw new Error(`create company B failed: ${compBRes.status}`);
+    if (!compBRes.ok) throw new Error(`create company B failed: ${compBRes.status} ${await compBRes.text()}`);
     companyBId = (await compBRes.json()).company.id as string;
 
     // Projekt 1 (Firma A): netto 10000 (brutto 12300), koszt 2000 (VAT 0% -> brutto 2000)

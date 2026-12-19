@@ -1320,7 +1320,7 @@ describe('Ekonomia — testy integracyjne API i synchronizacji z harmonogramem',
       name: 'Pracownia ZW',
       color: 'emerald',
       isActive: true,
-      isVatPayer: false,
+      vatPayer: false,
       vatExemptionBasis: 'art. 113 ust. 1',
     };
 
