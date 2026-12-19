@@ -14,6 +14,7 @@ import {
   WEEKLY_MIN_ITEMS_PER_PROJECT,
 } from './weeklySummary.js';
 import type { ProgressWeighting } from './progress.js';
+import type { VatExemptionLimit } from '../types/index.js';
 
 export interface StoredReminderSettings {
   enabled?: boolean;
@@ -81,6 +82,7 @@ export interface StoredServerSettings {
   progress?: {
     weighting?: ProgressWeighting;
   };
+  vatExemptionLimits?: VatExemptionLimit[];
 }
 
 export interface SettingFieldState<T> {

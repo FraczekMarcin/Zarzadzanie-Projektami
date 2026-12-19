@@ -1,13 +1,13 @@
 import express from 'express';
 import crypto from 'crypto';
-import type { Company, ProjectNumberingScope, VatExemptionLimit } from '../../types/index.js';
+import type { Company, ProjectNumberingScope } from '../../types/index.js';
 import { filterCompaniesForUser, hasForbiddenKeys } from '../../utils/access.js';
 import {
   getDefaultCompanyColor,
   isValidCompanyColor,
   normalizeCompanyColor,
 } from '../../utils/colorContrast.js';
-import { sanitizeVatExemptionLimits, validateVatExemptionLimits } from '../../utils/vatLimit.js';
+import { sanitizeVatExemptionLimits } from '../../utils/vatLimit.js';
 import { getClientIp } from '../security.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
 import { SessionStore } from '../sessions.js';
@@ -40,21 +40,6 @@ function findUnknownBodyKey(body: Record<string, unknown>, allowedKeys: Readonly
     if (!allowedKeys.has(key)) return key;
   }
   return null;
-}
-
-function areVatExemptionLimitsEqual(
-  a?: readonly VatExemptionLimit[],
-  b?: readonly VatExemptionLimit[]
-): boolean {
-  const listA = Array.isArray(a) ? a : [];
-  const listB = Array.isArray(b) ? b : [];
-  if (listA.length !== listB.length) return false;
-  for (let i = 0; i < listA.length; i++) {
-    if (listA[i].year !== listB[i].year || listA[i].limitPln !== listB[i].limitPln) {
-      return false;
-    }
-  }
-  return true;
 }
 
 export function companyHasProjects(appState: any, companyId: string): boolean {
@@ -282,19 +267,7 @@ export function registerCompanyRoutes(
         return res.status(400).json({ error: 'Podstawa zwolnienia z VAT musi być ciągiem znaków.' });
       }
 
-      let vatExemptionLimits: VatExemptionLimit[] | undefined;
-      if (body.vatExemptionLimits !== undefined) {
-        const limitsValidation = validateVatExemptionLimits(body.vatExemptionLimits);
-        if (!limitsValidation.valid) {
-          return res.status(400).json({
-            error: limitsValidation.error,
-            ...(limitsValidation.field ? { field: limitsValidation.field } : {}),
-          });
-        }
-        if (limitsValidation.limits && limitsValidation.limits.length > 0) {
-          vatExemptionLimits = limitsValidation.limits;
-        }
-      }
+      // P123: pole vatExemptionLimits w żądaniu firmy jest akceptowane dla kompatybilności, ale ignorowane.
 
       const nip = typeof body.nip === 'string' ? body.nip.trim() : '';
       if (nip.length > 50) {
@@ -335,7 +308,6 @@ export function registerCompanyRoutes(
         isActive: body.isActive !== undefined ? body.isActive : true,
         vatPayer: body.vatPayer !== undefined ? body.vatPayer : true,
         ...(vatExemptionBasis ? { vatExemptionBasis } : {}),
-        ...(vatExemptionLimits ? { vatExemptionLimits } : {}),
       };
 
       companies.push(newCompany);
@@ -353,9 +325,6 @@ export function registerCompanyRoutes(
             companyId: newCompany.id,
             name: newCompany.name,
             letter: newCompany.letter,
-            ...(newCompany.vatExemptionLimits
-              ? { vatExemptionLimitsCount: newCompany.vatExemptionLimits.length }
-              : {}),
           },
         })
         .catch(() => {});
@@ -487,22 +456,7 @@ export function registerCompanyRoutes(
         }
       }
 
-      let hasVatLimitsPatch = false;
-      let nextVatLimits: VatExemptionLimit[] | undefined;
-      if (Object.prototype.hasOwnProperty.call(body, 'vatExemptionLimits') && body.vatExemptionLimits !== undefined) {
-        const limitsValidation = validateVatExemptionLimits(body.vatExemptionLimits);
-        if (!limitsValidation.valid) {
-          return res.status(400).json({
-            error: limitsValidation.error,
-            ...(limitsValidation.field ? { field: limitsValidation.field } : {}),
-          });
-        }
-        hasVatLimitsPatch = true;
-        nextVatLimits =
-          limitsValidation.limits && limitsValidation.limits.length > 0
-            ? limitsValidation.limits
-            : undefined;
-      }
+      // P123: pole vatExemptionLimits w żądaniu firmy jest akceptowane dla kompatybilności, ale ignorowane.
 
       let nextColorPatch: { provided: boolean; value: string | undefined } = {
         provided: false,
@@ -523,9 +477,6 @@ export function registerCompanyRoutes(
 
       // Zastosowanie zwalidowanych zmian
       const previousVatPayer = company.vatPayer !== false;
-      const previousVatLimits = Array.isArray(company.vatExemptionLimits)
-        ? company.vatExemptionLimits.map((l) => ({ ...l }))
-        : undefined;
 
       if (nextName !== undefined) {
         company.name = nextName;
@@ -571,13 +522,6 @@ export function registerCompanyRoutes(
           else delete company.vatExemptionBasis;
         }
       }
-      if (hasVatLimitsPatch) {
-        if (nextVatLimits && nextVatLimits.length > 0) {
-          company.vatExemptionLimits = nextVatLimits;
-        } else {
-          delete company.vatExemptionLimits;
-        }
-      }
       if (nextColorPatch.provided) {
         if (nextColorPatch.value) {
           company.color = nextColorPatch.value;
@@ -587,8 +531,6 @@ export function registerCompanyRoutes(
       }
 
       const vatPayerChanged = company.vatPayer !== previousVatPayer;
-      const vatExemptionLimitsChanged =
-        hasVatLimitsPatch && !areVatExemptionLimitsEqual(previousVatLimits, company.vatExemptionLimits);
 
       const newRev = stateStore.bumpStateRevision();
       await stateStore.saveStateAtomicAsync();
@@ -605,12 +547,6 @@ export function registerCompanyRoutes(
             isActive: company.isActive,
             vatPayer: company.vatPayer,
             ...(vatPayerChanged ? { vatPayerChanged: true, previousVatPayer } : {}),
-            ...(vatExemptionLimitsChanged
-              ? {
-                  vatExemptionLimitsChanged: true,
-                  vatExemptionLimitsCount: company.vatExemptionLimits?.length ?? 0,
-                }
-              : {}),
           },
         })
         .catch(() => {});

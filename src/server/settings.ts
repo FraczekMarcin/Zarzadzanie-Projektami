@@ -929,6 +929,9 @@ export function createSettingsService(deps: {
             progress: appState.serverSettings.progress
               ? { ...appState.serverSettings.progress }
               : undefined,
+            vatExemptionLimits: Array.isArray(appState.serverSettings.vatExemptionLimits)
+              ? appState.serverSettings.vatExemptionLimits.map((l: any) => ({ ...l }))
+              : undefined,
           }
         : {};
 

@@ -223,6 +223,7 @@ export interface Company {
   isActive: boolean;
   vatPayer: boolean;
   vatExemptionBasis?: string;
+  /** @deprecated Użyj globalnych limitów serverSettings.vatExemptionLimits; pole zachowane wyłącznie dla kompatybilności importu i migracji. */
   vatExemptionLimits?: VatExemptionLimit[];
 }
 
@@ -461,6 +462,13 @@ export interface Bidder {
   components?: TenderPriceComponent[];
 }
 
+export interface TenderPlannedPayment {
+  id: string;
+  title: string;
+  amount: number;
+  dueDate: string; // YYYY-MM-DD
+}
+
 export interface Tender {
   id: string;
   name: string;
@@ -472,6 +480,8 @@ export interface Tender {
   announcementDate?: string;
   submissionDeadline?: string;
   resolutionDate: string;
+  executionDate?: string; // Planowany termin wykonania (YYYY-MM-DD)
+  plannedPayments?: TenderPlannedPayment[]; // Planowane płatności w podstawie ceny przetargu (priceBasis)
   status: TenderStatus;
   priceBasis: TenderPriceBasis;
   authorityBudget?: number;

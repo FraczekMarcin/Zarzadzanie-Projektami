@@ -108,13 +108,15 @@ describe('Zadanie P115 – pomocnicze funkcje interfejsu limitów VAT', () => {
       makeProject({ id: 'p-2', companyId: 'c-zw', projectValue: 30000, projectValueGross: 30000 }),
     ];
 
-    expect(formatCompanyListVatLimitSummary(existingProjects, companyZw, 2026)).toBe(
+    const globalLimits = [{ year: 2026, limitPln: 200000 }];
+
+    expect(formatCompanyListVatLimitSummary(existingProjects, companyZw, 2026, globalLimits)).toBe(
       'Limit 2026: 200 000,00 zł, wykorzystano 40%'
     );
-    expect(formatCompanyListVatLimitSummary(existingProjects, companyZw, 2025)).toBe(
+    expect(formatCompanyListVatLimitSummary(existingProjects, companyZw, 2025, globalLimits)).toBe(
       'Limit 2025: Brak limitu'
     );
-    expect(formatCompanyListVatLimitSummary(existingProjects, companyVat, 2026)).toBeNull();
+    expect(formatCompanyListVatLimitSummary(existingProjects, companyVat, 2026, globalLimits)).toBeNull();
 
     expect(extractProjectFormYear('2027-01-15', 2026)).toBe(2027);
     expect(extractProjectFormYear('', 2026)).toBe(2026);
@@ -130,6 +132,7 @@ describe('Zadanie P115 – pomocnicze funkcje interfejsu limitów VAT', () => {
       startDate: '2026-05-01',
       fallbackYear: 2026,
       projectValueNet: 160000,
+      globalLimits,
     });
     expect(infoExceed?.hasLimit).toBe(true);
     expect(infoExceed?.mainMessage).toBe(
@@ -147,6 +150,7 @@ describe('Zadanie P115 – pomocnicze funkcje interfejsu limitów VAT', () => {
       fallbackYear: 2026,
       projectValueNet: 100000,
       excludeProjectId: 'p-2',
+      globalLimits,
     });
     expect(infoEdit?.willExceed).toBe(false);
     expect(infoEdit?.warningMessage).toBeNull();
@@ -159,6 +163,7 @@ describe('Zadanie P115 – pomocnicze funkcje interfejsu limitów VAT', () => {
       startDate: '2025-05-01',
       fallbackYear: 2026,
       projectValueNet: 10000,
+      globalLimits,
     });
     expect(infoNoLimit?.hasLimit).toBe(false);
     expect(infoNoLimit?.mainMessage).toBe(
@@ -173,6 +178,7 @@ describe('Zadanie P115 – pomocnicze funkcje interfejsu limitów VAT', () => {
         startDate: '2026-05-01',
         fallbackYear: 2026,
         projectValueNet: 10000,
+        globalLimits,
       })
     ).toBeNull();
   });
@@ -201,9 +207,11 @@ describe('Zadanie P115 – pomocnicze funkcje interfejsu limitów VAT', () => {
       vatPayer: false,
     };
 
-    expect(hasMatchingExemptCompanyWithLimits([formulaCompany, otherExemptNoLimits], 'all')).toBe(true);
-    expect(hasMatchingExemptCompanyWithLimits([formulaCompany, otherExemptNoLimits], 'c-nolim')).toBe(false);
-    expect(hasMatchingExemptCompanyWithLimits([formulaCompany, otherExemptNoLimits], 'none')).toBe(false);
+    const globalLimits = [{ year: 2026, limitPln: 200000 }];
+    expect(hasMatchingExemptCompanyWithLimits([formulaCompany, otherExemptNoLimits], 'all', globalLimits)).toBe(true);
+    expect(hasMatchingExemptCompanyWithLimits([formulaCompany, otherExemptNoLimits], 'c-nolim', globalLimits)).toBe(true);
+    expect(hasMatchingExemptCompanyWithLimits([formulaCompany, otherExemptNoLimits], 'all', [])).toBe(false);
+    expect(hasMatchingExemptCompanyWithLimits([formulaCompany, otherExemptNoLimits], 'none', globalLimits)).toBe(false);
 
     const projects = [
       makeProject({
@@ -223,8 +231,8 @@ describe('Zadanie P115 – pomocnicze funkcje interfejsu limitów VAT', () => {
       }),
     ];
 
-    const summary = computeVatLimitSummary(projects, [formulaCompany, otherExemptNoLimits]);
-    expect(filterVatLimitSummaryRows(summary, 'all', 2026)).toHaveLength(1);
+    const summary = computeVatLimitSummary(projects, [formulaCompany, otherExemptNoLimits], globalLimits);
+    expect(filterVatLimitSummaryRows(summary, 'all', 2026)).toHaveLength(2);
     expect(filterVatLimitSummaryRows(summary, 'c-eq', 'all')).toHaveLength(1);
 
     const economyRows = buildEconomyRows(projects, [formulaCompany, otherExemptNoLimits], {
@@ -252,6 +260,5 @@ describe('Zadanie P115 – pomocnicze funkcje interfejsu limitów VAT', () => {
     ]);
     expect(csvSanitized).toContain("'=HYPERLINK(");
     expect(csv).toContain('Powyżej 80%');
-    expect(csv).toContain('Brak limitu');
   });
 });

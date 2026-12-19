@@ -226,11 +226,12 @@ export function formatVatLimitPercent(percent: number | null): string {
  */
 export function formatCompanyListVatLimitSummary(
   projects: readonly Project[] | null | undefined,
-  company: Pick<Company, 'id' | 'vatPayer' | 'vatExemptionBasis' | 'vatExemptionLimits'>,
-  currentYear: number
+  company: Pick<Company, 'id' | 'vatPayer' | 'vatExemptionBasis'>,
+  currentYear: number,
+  globalLimits?: readonly { year: number; limitPln: number }[] | null
 ): string | null {
   if (!company || company.vatPayer !== false) return null;
-  const usage = computeVatLimitUsage(projects, company, currentYear);
+  const usage = computeVatLimitUsage(projects, company, currentYear, globalLimits);
   if (usage.limitPln === null) {
     return `Limit ${currentYear}: Brak limitu`;
   }
@@ -277,17 +278,18 @@ export interface ProjectVatLimitInfo {
 
 export function buildProjectVatLimitInfo(params: {
   projects: readonly Project[] | null | undefined;
-  company: Pick<Company, 'id' | 'vatPayer' | 'vatExemptionBasis' | 'vatExemptionLimits'> | null | undefined;
+  company: Pick<Company, 'id' | 'vatPayer' | 'vatExemptionBasis'> | null | undefined;
   startDate?: string | null;
   fallbackYear: number;
   projectValueNet?: number | null;
   excludeProjectId?: string;
+  globalLimits?: readonly { year: number; limitPln: number }[] | null;
 }): ProjectVatLimitInfo | null {
-  const { projects, company, startDate, fallbackYear, projectValueNet, excludeProjectId } = params;
+  const { projects, company, startDate, fallbackYear, projectValueNet, excludeProjectId, globalLimits } = params;
   if (!company || company.vatPayer !== false) return null;
 
   const year = extractProjectFormYear(startDate, fallbackYear);
-  const usage = computeVatLimitUsage(projects, company, year);
+  const usage = computeVatLimitUsage(projects, company, year, globalLimits);
 
   if (usage.limitPln === null) {
     return {
@@ -337,7 +339,8 @@ export function buildProjectVatLimitInfo(params: {
     company,
     year,
     projectValueNet,
-    excludeProjectId
+    excludeProjectId,
+    globalLimits
   );
 
   const projectedMessage = `Po doliczeniu projektu: pozostało ${formatMoney(projected.remainingPln ?? 0)} zł (${formatVatLimitPercent(projected.percent)} limitu)`;
@@ -401,12 +404,14 @@ export function filterVatLimitSummaryRows(
 
 export function hasMatchingExemptCompanyWithLimits(
   companies: readonly Company[] | null | undefined,
-  companyFilter: string
+  companyFilter: string,
+  globalLimits?: readonly { year: number; limitPln: number }[] | null
 ): boolean {
   if (!Array.isArray(companies) || companyFilter === 'none') return false;
+  if (!Array.isArray(globalLimits) || globalLimits.length === 0) return false;
   return companies.some((c) => {
     if (!c || c.vatPayer !== false) return false;
     if (companyFilter !== 'all' && c.id !== companyFilter) return false;
-    return Array.isArray(c.vatExemptionLimits) && c.vatExemptionLimits.length > 0;
+    return true;
   });
 }

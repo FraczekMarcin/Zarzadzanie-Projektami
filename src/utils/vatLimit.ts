@@ -1,4 +1,5 @@
 import type { Company, PaymentTranche, Project, VatExemptionLimit } from '../types/index.js';
+import { getTodayIsoInTimezone } from './deadlines.js';
 import { extractProjectYear } from './economy.js';
 import { computeProjectFinance } from './finance.js';
 import { addMoney, parseMoney, roundMoney, subtractMoney, toGrosze } from './money.js';
@@ -10,7 +11,7 @@ export const VAT_LIMIT_MAX_YEARS = 30;
 
 const ALLOWED_VAT_LIMIT_KEYS = new Set<string>(['year', 'limitPln']);
 const FORBIDDEN_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
-const ISO_DATE_YEAR_RE = /^(\d{4})-\d{2}-\d{2}/;
+const ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})/;
 
 export interface VatExemptionLimitsValidationResult {
   valid: boolean;
@@ -19,9 +20,17 @@ export interface VatExemptionLimitsValidationResult {
   field?: string;
 }
 
+export interface VatRevenueBreakdown {
+  invoicedPln: number;
+  plannedPln: number;
+  totalPln: number;
+}
+
 export interface VatLimitUsage {
   year: number;
   limitPln: number | null;
+  invoicedPln: number;
+  plannedPln: number;
   usedPln: number;
   remainingPln: number | null;
   percent: number | null;
@@ -40,6 +49,12 @@ export interface VatLimitSummaryRow extends VatLimitUsage {
   companyId: string;
   companyName: string;
   companyLetter: string;
+  tendersPln?: number;
+}
+
+export interface LegacyVatLimitsMigrationResult {
+  changed: boolean;
+  limits: VatExemptionLimit[];
 }
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {
@@ -47,7 +62,7 @@ function isPlainObject(val: unknown): val is Record<string, unknown> {
 }
 
 /**
- * Ścisła walidacja tablicy rocznych limitów zwolnienia z VAT (używana w API POST/PUT/PATCH).
+ * Ścisła walidacja tablicy rocznych limitów zwolnienia z VAT (używana w API PUT /api/vat-limits).
  * Wymaga tablicy obiektów `{ year, limitPln }` (bez nieznanych kluczy, duplikatów lat i spoza zakresów).
  */
 export function validateVatExemptionLimits(rawLimits: unknown): VatExemptionLimitsValidationResult {
@@ -62,7 +77,7 @@ export function validateVatExemptionLimits(rawLimits: unknown): VatExemptionLimi
   if (rawLimits.length > VAT_LIMIT_MAX_YEARS) {
     return {
       valid: false,
-      error: `Można zdefiniować maksymalnie ${VAT_LIMIT_MAX_YEARS} limitów rocznych dla jednej firmy.`,
+      error: `Można zdefiniować maksymalnie ${VAT_LIMIT_MAX_YEARS} limitów rocznych.`,
       field: 'vatExemptionLimits',
     };
   }
@@ -195,64 +210,174 @@ export function sanitizeVatExemptionLimits(rawLimits: unknown): VatExemptionLimi
   return normalized;
 }
 
-function extractYearFromDateString(dateStr?: string | null): number | null {
-  if (typeof dateStr !== 'string') return null;
-  const trimmed = dateStr.trim();
-  const match = trimmed.match(ISO_DATE_YEAR_RE);
-  if (!match) return null;
-  const yr = Number(match[1]);
-  if (!Number.isInteger(yr) || yr < 1900 || yr > 2999) return null;
-  return yr;
+/**
+ * Zwraca znormalizowaną tablicę globalnych limitów z `appState.serverSettings.vatExemptionLimits`
+ * (zawsze posortowaną rosnąco po roku).
+ */
+export function getGlobalVatLimitsForState(appState: any): VatExemptionLimit[] {
+  const raw = appState?.serverSettings?.vatExemptionLimits;
+  if (!Array.isArray(raw)) return [];
+  return sanitizeVatExemptionLimits(raw) ?? [];
 }
 
 /**
- * Wyznacza rok podatkowy przychodu dla pojedynczej transzy płatności:
+ * Jednorazowa migracja historycznych limitów per-firma (`company.vatExemptionLimits`)
+ * do jednego globalnego ustawienia `appState.serverSettings.vatExemptionLimits`.
+ *
+ * Reguła scalania (P123):
+ * - Migracja uruchamia się WYŁĄCZNIE gdy `serverSettings.vatExemptionLimits === undefined`.
+ *   (Jeśli admin świadomie zapisał pustą tablicę `[]`, migracja nie nadpisuje jego decyzji.)
+ * - Jeśli dla danego roku kilka firm ma ustawione limity, wybierana jest NAJWIĘKSZA wartość `limitPln`.
+ * - Historyczne pola `company.vatExemptionLimits` NIE są usuwane (zachowana zgodność wsteczna).
+ */
+export function migrateLegacyCompanyVatLimits(appState: any): LegacyVatLimitsMigrationResult {
+  if (!appState || typeof appState !== 'object') {
+    return { changed: false, limits: [] };
+  }
+
+  if (
+    appState.serverSettings &&
+    typeof appState.serverSettings === 'object' &&
+    appState.serverSettings.vatExemptionLimits !== undefined
+  ) {
+    return {
+      changed: false,
+      limits: sanitizeVatExemptionLimits(appState.serverSettings.vatExemptionLimits) ?? [],
+    };
+  }
+
+  const companies = Array.isArray(appState.companies) ? appState.companies : [];
+  const maxByYear = new Map<number, number>();
+
+  for (const company of companies) {
+    if (!company || typeof company !== 'object') continue;
+    const sanitized = sanitizeVatExemptionLimits(company.vatExemptionLimits);
+    if (!sanitized) continue;
+    for (const entry of sanitized) {
+      const prev = maxByYear.get(entry.year);
+      if (prev === undefined || toGrosze(entry.limitPln) > toGrosze(prev)) {
+        maxByYear.set(entry.year, entry.limitPln);
+      }
+    }
+  }
+
+  if (maxByYear.size === 0) {
+    return { changed: false, limits: [] };
+  }
+
+  const sorted = Array.from(maxByYear.entries())
+    .map(([year, limitPln]) => ({ year, limitPln }))
+    .sort((a, b) => a.year - b.year);
+  const limits = sorted.length > VAT_LIMIT_MAX_YEARS ? sorted.slice(-VAT_LIMIT_MAX_YEARS) : sorted;
+
+  if (!appState.serverSettings || typeof appState.serverSettings !== 'object') {
+    appState.serverSettings = {};
+  }
+  appState.serverSettings.vatExemptionLimits = limits;
+
+  return { changed: true, limits };
+}
+
+function extractIsoDatePrefix(dateStr?: string | null): string | null {
+  if (typeof dateStr !== 'string') return null;
+  const trimmed = dateStr.trim();
+  const match = trimmed.match(ISO_DATE_PREFIX_RE);
+  if (!match) return null;
+  const yr = Number(match[1]);
+  const mo = Number(match[2]);
+  const da = Number(match[3]);
+  if (!Number.isInteger(yr) || yr < 1900 || yr > 2999) return null;
+  if (!Number.isInteger(mo) || mo < 1 || mo > 12) return null;
+  if (!Number.isInteger(da) || da < 1 || da > 31) return null;
+  const dt = new Date(Date.UTC(yr, mo - 1, da));
+  if (dt.getUTCFullYear() !== yr || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== da) {
+    return null;
+  }
+  return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
+function extractYearFromDateString(dateStr?: string | null): number | null {
+  const prefix = extractIsoDatePrefix(dateStr);
+  if (!prefix) return null;
+  return Number(prefix.slice(0, 4));
+}
+
+function resolveTodayIso(todayIso?: string | null): string {
+  const normalized = extractIsoDatePrefix(todayIso);
+  return normalized ?? getTodayIsoInTimezone('Europe/Warsaw');
+}
+
+/**
+ * Wyznacza rok podatkowy przychodu dla pojedynczej transzy płatności (P123):
  * 1) transze pominięte (`isSkipped`) nie liczą się (zwraca null),
- * 2) rok z daty faktycznej zapłaty (`paidAt`),
- * 3) w razie braku — rok z terminu płatności (`dueDate`),
+ * 2) rok z terminu płatności transzy (`tranche.dueDate`),
+ * 3) w razie braku — rok z terminu zakończenia projektu (`project.dueDate`),
  * 4) w razie braku — rok projektu z klucza/daty rozpoczęcia (`extractProjectYear`).
+ * Data faktycznej zapłaty (`paidAt`) NIE decyduje o roku podatkowym.
  * Parsowanie prefiksu YYYY-MM-DD unika przesunięć stref czasowych na granicy 31.12 / 01.01.
  */
 export function getRevenueYearForTranche(
   tranche: PaymentTranche | null | undefined,
-  project: Pick<Project, 'key' | 'startDate'> | null | undefined
+  project: Pick<Project, 'key' | 'startDate' | 'dueDate'> | null | undefined
 ): number | null {
   if (!tranche || tranche.isSkipped) return null;
 
-  const paidYear = extractYearFromDateString(tranche.paidAt);
-  if (paidYear !== null) return paidYear;
+  const trancheDueYear = extractYearFromDateString(tranche.dueDate);
+  if (trancheDueYear !== null) return trancheDueYear;
 
-  const dueYear = extractYearFromDateString(tranche.dueDate);
-  if (dueYear !== null) return dueYear;
+  if (project) {
+    const projectDueYear = extractYearFromDateString(project.dueDate);
+    if (projectDueYear !== null) return projectDueYear;
+    return extractProjectYear(project);
+  }
 
-  return project ? extractProjectYear(project) : null;
+  return null;
 }
 
 /**
- * Reguła naliczania przychodu firmy zwolnionej z VAT w podziale na lata podatkowe.
+ * Reguła naliczania przychodu firmy zwolnionej z VAT w podziale na lata podatkowe (P123).
  *
  * UWAGA KSIĘGOWA (pojedynczy punkt prawdy — łatwy do korekty po konsultacji z księgową):
  * - Liczymy wyłącznie projekty przypisane do wskazanej firmy (`project.companyId === company.id`).
- * - Wykluczamy projekty demo (`isDemo === true`) oraz ewentualne obiekty z kosza (`inTrash` / `isDeleted` / `deletedAt`;
- *   w `appState` projekty w koszu są już w osobnej tablicy `trash` poza `projects`).
+ * - Wykluczamy projekty demo (`isDemo === true`) oraz obiekty z kosza (`inTrash` / `isDeleted` / `deletedAt`).
  * - Projekty zarchiwizowane (`isArchived === true`) SĄ wliczane do przychodu firmy.
- * - Kwota to przychód netto z projektu (dla firmy zwolnionej z VAT `vatPayer === false` brutto = netto).
+ * - Kwota to przychód netto (dla firmy zwolnionej z VAT `vatPayer === false` brutto = netto).
  * - Brak podwójnego liczenia:
- *   • Jeśli projekt ma zdefiniowane transze płatności (`paymentTranches.length > 0`), przychód pochodzi wyłącznie
- *     z niepominiętych transz (`!t.isSkipped`), przypisanych do roku przez `getRevenueYearForTranche(t, project)`;
- *     wartość bazowa umowy ani wyceny nie są wtedy dodawane osobno.
- *   • Jeśli projekt nie ma transz (`!paymentTranches || paymentTranches.length === 0`), cały efektywny przychód
- *     z wartości projektu (`computeProjectFinance(project, company).effectiveRevenueNet`) przypisywany jest do roku
- *     projektu (`extractProjectYear(project)`).
+ *   (a) Projekt z transzami (`paymentTranches.length > 0`): liczymy wyłącznie niepominięte transze (`!t.isSkipped`).
+ *       Rok = `dueDate` transzy → `project.dueDate` → `extractProjectYear(project)`. NIE używamy `paidAt`.
+ *       Kwota: dla opłaconej transzy (`isPaid`) `paidAmount ?? amountNet`, w przeciwnym razie `amountNet`.
+ *   (b) Projekt bez transz (`paymentTranches.length === 0`): cały `effectiveRevenueNet`
+ *       (`computeProjectFinance(project, company).effectiveRevenueNet`) przypisywany jest do roku z `project.dueDate`,
+ *       a przy braku — `extractProjectYear(project)`.
+ *   (c) Podział `invoicedPln` / `plannedPln`:
+ *       - `invoicedPln`: transza opłacona (`isPaid`) LUB `effectiveDueDate <= todayIso`
+ *         (dla projektu bez transz: `project.dueDate <= todayIso`).
+ *       - `plannedPln`: pozostałe pozycje.
  */
-export function computeCompanyRevenueByYear(
+export function computeCompanyRevenueBreakdownByYear(
   projects: readonly Project[] | null | undefined,
-  company: Pick<Company, 'id' | 'vatPayer' | 'vatExemptionBasis'> | null | undefined
-): Record<number, number> {
-  const byYear: Record<number, number> = {};
+  company: Pick<Company, 'id' | 'vatPayer' | 'vatExemptionBasis'> | null | undefined,
+  todayIso?: string | null
+): Record<number, VatRevenueBreakdown> {
+  const byYear: Record<number, VatRevenueBreakdown> = {};
   if (!company || !company.id || !Array.isArray(projects)) {
     return byYear;
   }
+
+  const resolvedToday = resolveTodayIso(todayIso);
+
+  const addEntry = (year: number, amountNet: number, isInvoiced: boolean): void => {
+    const safeAmount = roundMoney(amountNet);
+    if (toGrosze(safeAmount) <= 0) return;
+    const prev = byYear[year] || { invoicedPln: 0, plannedPln: 0, totalPln: 0 };
+    const invoicedPln = isInvoiced ? addMoney(prev.invoicedPln, safeAmount) : prev.invoicedPln;
+    const plannedPln = !isInvoiced ? addMoney(prev.plannedPln, safeAmount) : prev.plannedPln;
+    byYear[year] = {
+      invoicedPln,
+      plannedPln,
+      totalPln: addMoney(invoicedPln, plannedPln),
+    };
+  };
 
   for (const project of projects) {
     if (!project || typeof project !== 'object') continue;
@@ -262,39 +387,72 @@ export function computeCompanyRevenueByYear(
       continue;
     }
 
+    const projectDueDate = extractIsoDatePrefix(project.dueDate);
     const tranches = Array.isArray(project.paymentTranches) ? project.paymentTranches : [];
+
     if (tranches.length > 0) {
       for (const tranche of tranches) {
         if (!tranche || tranche.isSkipped) continue;
         const year = getRevenueYearForTranche(tranche, project);
         if (year === null) continue;
-        const amountNet = roundMoney(Number(tranche.amountNet || 0));
-        if (toGrosze(amountNet) <= 0) continue;
-        byYear[year] = addMoney(byYear[year] || 0, amountNet);
+
+        const rawAmount = tranche.isPaid
+          ? tranche.paidAmount ?? tranche.amountNet ?? 0
+          : tranche.amountNet ?? 0;
+        const amountNet = roundMoney(Number(rawAmount));
+        if (!Number.isFinite(amountNet) || toGrosze(amountNet) <= 0) continue;
+
+        const trancheDueDate = extractIsoDatePrefix(tranche.dueDate);
+        const effectiveDueDate = trancheDueDate ?? projectDueDate;
+        const isInvoiced =
+          Boolean(tranche.isPaid) || (effectiveDueDate !== null && effectiveDueDate <= resolvedToday);
+
+        addEntry(year, amountNet, isInvoiced);
       }
       continue;
     }
 
-    const projectYear = extractProjectYear(project);
+    const projectYear =
+      projectDueDate !== null ? Number(projectDueDate.slice(0, 4)) : extractProjectYear(project);
     if (projectYear === null) continue;
+
     const summary = computeProjectFinance(project, company);
     const revenueNet = roundMoney(summary.effectiveRevenueNet);
-    if (toGrosze(revenueNet) <= 0) continue;
-    byYear[projectYear] = addMoney(byYear[projectYear] || 0, revenueNet);
+    if (!Number.isFinite(revenueNet) || toGrosze(revenueNet) <= 0) continue;
+
+    const isInvoiced = projectDueDate !== null && projectDueDate <= resolvedToday;
+    addEntry(projectYear, revenueNet, isInvoiced);
   }
 
   return byYear;
 }
 
-function getEffectiveLimitForYear(
-  company: Pick<Company, 'vatPayer' | 'vatExemptionLimits'> | null | undefined,
+/**
+ * Zwraca łączny przychód (`totalPln`) firmy w podziale na lata podatkowe.
+ */
+export function computeCompanyRevenueByYear(
+  projects: readonly Project[] | null | undefined,
+  company: Pick<Company, 'id' | 'vatPayer' | 'vatExemptionBasis'> | null | undefined,
+  todayIso?: string | null
+): Record<number, number> {
+  const breakdown = computeCompanyRevenueBreakdownByYear(projects, company, todayIso);
+  const result: Record<number, number> = {};
+  for (const [rawYear, val] of Object.entries(breakdown)) {
+    result[Number(rawYear)] = val.totalPln;
+  }
+  return result;
+}
+
+export function getEffectiveGlobalLimitForYear(
+  company: Pick<Company, 'vatPayer'> | null | undefined,
+  globalLimits: readonly VatExemptionLimit[] | null | undefined,
   year: number
 ): number | null {
   // Limity zwolnienia z VAT dotyczą wyłącznie firm ze statusem vatPayer === false.
-  // Dla płatników VAT zachowane w danych limity są ignorowane w obliczeniach.
+  // Źródłem limitów są WYŁĄCZNIE globalne limity (serverSettings.vatExemptionLimits).
   if (!company || company.vatPayer !== false) return null;
-  const limits = Array.isArray(company.vatExemptionLimits) ? company.vatExemptionLimits : [];
-  const found = limits.find((entry) => entry && entry.year === year);
+  if (!Array.isArray(globalLimits) || globalLimits.length === 0) return null;
+  const found = globalLimits.find((entry) => entry && entry.year === year);
   if (!found || typeof found.limitPln !== 'number' || !Number.isFinite(found.limitPln)) {
     return null;
   }
@@ -302,17 +460,24 @@ function getEffectiveLimitForYear(
   return toGrosze(rounded) > 0 ? rounded : null;
 }
 
-function buildUsageFromUsedAndLimit(
+export function buildUsageFromBreakdownAndLimit(
   year: number,
-  usedPln: number,
-  limitPln: number | null
+  invoicedPln: number,
+  plannedPln: number,
+  limitPln: number | null,
+  extraPln = 0
 ): VatLimitUsage {
-  const safeUsed = roundMoney(Math.max(0, Number.isFinite(usedPln) ? usedPln : 0));
+  const safeInvoiced = roundMoney(Math.max(0, Number.isFinite(invoicedPln) ? invoicedPln : 0));
+  const safePlanned = roundMoney(Math.max(0, Number.isFinite(plannedPln) ? plannedPln : 0));
+  const safeExtra = roundMoney(Math.max(0, Number.isFinite(extraPln) ? extraPln : 0));
+  const safeUsed = addMoney(addMoney(safeInvoiced, safePlanned), safeExtra);
 
   if (limitPln === null) {
     return {
       year,
       limitPln: null,
+      invoicedPln: safeInvoiced,
+      plannedPln: safePlanned,
       usedPln: safeUsed,
       remainingPln: null,
       percent: null,
@@ -330,6 +495,8 @@ function buildUsageFromUsedAndLimit(
   return {
     year,
     limitPln,
+    invoicedPln: safeInvoiced,
+    plannedPln: safePlanned,
     usedPln: safeUsed,
     remainingPln,
     percent,
@@ -338,36 +505,46 @@ function buildUsageFromUsedAndLimit(
 }
 
 /**
- * Oblicza wykorzystanie rocznego limitu zwolnienia z VAT dla wskazanej firmy i roku.
+ * Oblicza wykorzystanie globalnego rocznego limitu zwolnienia z VAT dla wskazanej firmy i roku.
+ * Nie odczytuje przestarzałego pola `company.vatExemptionLimits`.
  */
 export function computeVatLimitUsage(
   projects: readonly Project[] | null | undefined,
-  company: Pick<Company, 'id' | 'vatPayer' | 'vatExemptionBasis' | 'vatExemptionLimits'> | null | undefined,
-  year: number
+  company: Pick<Company, 'id' | 'vatPayer' | 'vatExemptionBasis'> | null | undefined,
+  year: number,
+  globalLimits?: readonly VatExemptionLimit[] | null,
+  todayIso?: string | null
 ): VatLimitUsage {
-  const revenueByYear = computeCompanyRevenueByYear(projects, company);
-  const usedPln = revenueByYear[year] ?? 0;
-  const limitPln = getEffectiveLimitForYear(company, year);
-  return buildUsageFromUsedAndLimit(year, usedPln, limitPln);
+  const breakdownByYear = computeCompanyRevenueBreakdownByYear(projects, company, todayIso);
+  const yearBreakdown = breakdownByYear[year] || { invoicedPln: 0, plannedPln: 0, totalPln: 0 };
+  const limitPln = getEffectiveGlobalLimitForYear(company, globalLimits, year);
+  return buildUsageFromBreakdownAndLimit(
+    year,
+    yearBreakdown.invoicedPln,
+    yearBreakdown.plannedPln,
+    limitPln
+  );
 }
 
 /**
- * Oblicza prognozowane wykorzystanie limitu zwolnienia z VAT po doliczeniu planowanego przychodu
+ * Oblicza prognozowane wykorzystanie globalnego limitu zwolnienia z VAT po doliczeniu planowanego przychodu
  * nowego lub edytowanego projektu (z opcjonalnym wykluczeniem dotychczasowego przychodu `excludeProjectId`).
  */
 export function computeProjectedLimitUsage(
   projects: readonly Project[] | null | undefined,
-  company: Pick<Company, 'id' | 'vatPayer' | 'vatExemptionBasis' | 'vatExemptionLimits'> | null | undefined,
+  company: Pick<Company, 'id' | 'vatPayer' | 'vatExemptionBasis'> | null | undefined,
   year: number,
   newProjectRevenueNet: number,
-  excludeProjectId?: string
+  excludeProjectId?: string,
+  globalLimits?: readonly VatExemptionLimit[] | null,
+  todayIso?: string | null
 ): ProjectedVatLimitUsage {
   const filteredProjects =
     Array.isArray(projects) && excludeProjectId
       ? projects.filter((p) => p && p.id !== excludeProjectId)
       : projects;
 
-  const baseUsage = computeVatLimitUsage(filteredProjects, company, year);
+  const baseUsage = computeVatLimitUsage(filteredProjects, company, year, globalLimits, todayIso);
   const addedRevenuePln =
     typeof newProjectRevenueNet === 'number' &&
     Number.isFinite(newProjectRevenueNet) &&
@@ -375,8 +552,13 @@ export function computeProjectedLimitUsage(
       ? roundMoney(newProjectRevenueNet)
       : 0;
 
-  const projectedUsedPln = addMoney(baseUsage.usedPln, addedRevenuePln);
-  const projectedUsage = buildUsageFromUsedAndLimit(year, projectedUsedPln, baseUsage.limitPln);
+  const projectedPlannedPln = addMoney(baseUsage.plannedPln, addedRevenuePln);
+  const projectedUsage = buildUsageFromBreakdownAndLimit(
+    year,
+    baseUsage.invoicedPln,
+    projectedPlannedPln,
+    baseUsage.limitPln
+  );
   const willExceed = projectedUsage.limitPln !== null && projectedUsage.exceeded;
   const shortfallPln =
     willExceed && projectedUsage.limitPln !== null
@@ -394,40 +576,34 @@ export function computeProjectedLimitUsage(
 
 /**
  * Zwraca zestawienie limitów VAT dla wszystkich firm zwolnionych z VAT (`vatPayer === false`),
- * dla każdego roku posiadającego zdefiniowany limit lub niezerowy przychód.
+ * WYŁĄCZNIE dla lat posiadających globalny limit w `globalLimits`.
+ * Brak globalnego limitu na dany rok = brak wiersza dla tego roku.
  */
 export function computeVatLimitSummary(
   projects: readonly Project[] | null | undefined,
-  companies: readonly Company[] | null | undefined
+  companies: readonly Company[] | null | undefined,
+  globalLimits?: readonly VatExemptionLimit[] | null,
+  todayIso?: string | null
 ): VatLimitSummaryRow[] {
   if (!Array.isArray(companies) || companies.length === 0) return [];
+  const normalizedLimits = sanitizeVatExemptionLimits(globalLimits);
+  if (!normalizedLimits || normalizedLimits.length === 0) return [];
 
   const rows: VatLimitSummaryRow[] = [];
 
   for (const company of companies) {
     if (!company || company.vatPayer !== false) continue;
 
-    const revenueByYear = computeCompanyRevenueByYear(projects, company);
-    const yearsSet = new Set<number>();
-
-    const limits = Array.isArray(company.vatExemptionLimits) ? company.vatExemptionLimits : [];
-    for (const lim of limits) {
-      if (lim && Number.isInteger(lim.year)) {
-        yearsSet.add(lim.year);
-      }
-    }
-    for (const rawYear of Object.keys(revenueByYear)) {
-      const yr = Number(rawYear);
-      if (Number.isInteger(yr) && toGrosze(revenueByYear[yr] || 0) > 0) {
-        yearsSet.add(yr);
-      }
-    }
-
-    const sortedYears = Array.from(yearsSet).sort((a, b) => a - b);
-    for (const year of sortedYears) {
-      const usedPln = revenueByYear[year] ?? 0;
-      const limitPln = getEffectiveLimitForYear(company, year);
-      const usage = buildUsageFromUsedAndLimit(year, usedPln, limitPln);
+    const breakdownByYear = computeCompanyRevenueBreakdownByYear(projects, company, todayIso);
+    for (const lim of normalizedLimits) {
+      const year = lim.year;
+      const yearBreakdown = breakdownByYear[year] || { invoicedPln: 0, plannedPln: 0, totalPln: 0 };
+      const usage = buildUsageFromBreakdownAndLimit(
+        year,
+        yearBreakdown.invoicedPln,
+        yearBreakdown.plannedPln,
+        lim.limitPln
+      );
       rows.push({
         company,
         companyId: company.id,
@@ -439,4 +615,25 @@ export function computeVatLimitSummary(
   }
 
   return rows;
+}
+
+/**
+ * Wybiera lata do wyświetlenia w podsumowaniu limitów VAT (P123):
+ * - zachowuje `currentYear - 1` i `currentYear`, jeśli mają zdefiniowany globalny limit (`limitPln !== null`),
+ * - zachowuje lata przyszłe (`> currentYear`) wyłącznie gdy `plannedPln + tendersPln > 0`,
+ * - odrzuca lata starsze niż `currentYear - 1`.
+ */
+export function selectVatLimitYearsToShow<
+  T extends { year: number; limitPln: number | null; plannedPln?: number; tendersPln?: number }
+>(rows: readonly T[], currentYear: number): T[] {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  return rows.filter((row) => {
+    if (!row || !Number.isInteger(row.year)) return false;
+    if (row.year < currentYear - 1) return false;
+    if (row.year === currentYear - 1 || row.year === currentYear) {
+      return row.limitPln !== null;
+    }
+    const futurePlanned = addMoney(row.plannedPln ?? 0, row.tendersPln ?? 0);
+    return toGrosze(futurePlanned) > 0;
+  });
 }

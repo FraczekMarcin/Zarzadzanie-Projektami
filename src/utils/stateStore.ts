@@ -168,6 +168,18 @@ export function normalizeStateStructure(raw?: any): AppState {
       }
     }
   }
+  if (
+    state.serverSettings &&
+    typeof state.serverSettings === 'object' &&
+    state.serverSettings.vatExemptionLimits !== undefined
+  ) {
+    if (Array.isArray(state.serverSettings.vatExemptionLimits)) {
+      state.serverSettings.vatExemptionLimits =
+        sanitizeVatExemptionLimits(state.serverSettings.vatExemptionLimits) ?? [];
+    } else {
+      delete state.serverSettings.vatExemptionLimits;
+    }
+  }
   const companyById = new Map<string, any>();
   for (const comp of state.companies) {
     if (comp && typeof comp.id === 'string') {

@@ -4,6 +4,7 @@ import type {
   Company,
   Contractor,
   CostItem,
+  PaymentTranche,
   Project,
   ProjectMilestone,
   ProjectNumberingScope,
@@ -13,6 +14,7 @@ import type {
   QuotationItem,
   TemplateDeliverableBlueprint,
   Tender,
+  TenderPlannedPayment,
   TenderPriceBasis,
   TenderPriceComponent,
   TenderPriceComponentKind,
@@ -57,6 +59,8 @@ export const MAX_BIDDERS_PER_TENDER = 50;
 export const MAX_TENDER_COMPONENTS = 30;
 export const MAX_SCOPE_QUOTES = 30;
 export const MAX_OFFERS_PER_SCOPE_QUOTE = 20;
+export const MAX_TENDER_PLANNED_PAYMENTS = 20;
+export const TENDER_PLANNED_PAYMENT_TITLE_MAX = 120;
 export const COMPONENT_SUM_TOLERANCE_GROSZE = 5;
 export const TENDER_MONEY_MAX = 999_999_999.99;
 
@@ -87,6 +91,8 @@ export const TENDER_STRING_LIMITS = {
   scopeOfferContractorId: 100,
   scopeOfferContractorName: 200,
   scopeOfferNotes: 500,
+  plannedPaymentId: 100,
+  plannedPaymentTitle: TENDER_PLANNED_PAYMENT_TITLE_MAX,
 } as const;
 
 export const COMMON_SCOPE_UNITS = ['km', 'm', 'm2', 'm3', 'ha', 'szt.', 'kpl.'] as const;
@@ -123,6 +129,8 @@ export const TENDER_WRITABLE_KEYS = new Set<string>([
   'announcementDate',
   'submissionDeadline',
   'resolutionDate',
+  'executionDate',
+  'plannedPayments',
   'status',
   'priceBasis',
   'authorityBudget',
@@ -181,6 +189,13 @@ export const SCOPE_OFFER_ALLOWED_KEYS = new Set<string>([
   'basis',
   'validUntil',
   'notes',
+]);
+
+export const PLANNED_PAYMENT_ALLOWED_KEYS = new Set<string>([
+  'id',
+  'title',
+  'amount',
+  'dueDate',
 ]);
 
 export const TENDER_PRICE_COMPONENT_KINDS: readonly TenderPriceComponentKind[] = ['own', 'subcontract'];
@@ -1529,6 +1544,23 @@ export function validateTenderWritePayload(
     resolutionDate = existing!.resolutionDate;
   }
 
+  let executionDate: string | undefined;
+  if (rawInput.executionDate !== undefined) {
+    if (rawInput.executionDate === null || rawInput.executionDate === '') {
+      executionDate = undefined;
+    } else if (!isValidIsoDate(rawInput.executionDate)) {
+      return {
+        ok: false,
+        error: 'Nieprawidłowy format planowanego terminu wykonania (executionDate w formacie RRRR-MM-DD).',
+        field: 'executionDate',
+      };
+    } else {
+      executionDate = rawInput.executionDate.trim();
+    }
+  } else {
+    executionDate = existing?.executionDate;
+  }
+
   // status & priceBasis
   let status: TenderStatus;
   if (rawInput.status !== undefined) {
@@ -1823,6 +1855,161 @@ export function validateTenderWritePayload(
     }
   }
 
+  // plannedPayments
+  let plannedPayments: TenderPlannedPayment[] | undefined;
+  const hasExplicitPlannedPayments = Object.prototype.hasOwnProperty.call(rawInput, 'plannedPayments');
+  if (hasExplicitPlannedPayments) {
+    if (rawInput.plannedPayments === null) {
+      plannedPayments = undefined;
+    } else if (!Array.isArray(rawInput.plannedPayments)) {
+      return {
+        ok: false,
+        error: 'Pole "plannedPayments" musi być tablicą planowanych płatności.',
+        field: 'plannedPayments',
+      };
+    } else if (rawInput.plannedPayments.length > MAX_TENDER_PLANNED_PAYMENTS) {
+      return {
+        ok: false,
+        error: `Można zdefiniować maksymalnie ${MAX_TENDER_PLANNED_PAYMENTS} planowanych płatności.`,
+        field: 'plannedPayments',
+      };
+    } else if (rawInput.plannedPayments.length === 0) {
+      plannedPayments = undefined;
+    } else {
+      const normalizedPayments: TenderPlannedPayment[] = [];
+      const seenPaymentIds = new Set<string>();
+      for (let i = 0; i < rawInput.plannedPayments.length; i++) {
+        const rawItem = rawInput.plannedPayments[i];
+        const fieldPrefix = `plannedPayments[${i}]`;
+        if (!isPlainObject(rawItem) || hasForbiddenKeys(rawItem)) {
+          return {
+            ok: false,
+            error: `Pozycja nr ${i + 1} w planowanych płatnościach musi być poprawnym obiektem.`,
+            field: fieldPrefix,
+          };
+        }
+        for (const key of Object.keys(rawItem)) {
+          if (!PLANNED_PAYMENT_ALLOWED_KEYS.has(key)) {
+            return {
+              ok: false,
+              error: `Nieznane pole "${key}" w planowanej płatności nr ${i + 1}.`,
+              field: `${fieldPrefix}.${key}`,
+            };
+          }
+        }
+        let paymentId: string;
+        if (rawItem.id === undefined || rawItem.id === null || rawItem.id === '') {
+          paymentId = idFactory();
+        } else if (typeof rawItem.id !== 'string' || !rawItem.id.trim()) {
+          return {
+            ok: false,
+            error: `Identyfikator planowanej płatności nr ${i + 1} musi być niepustym tekstem.`,
+            field: `${fieldPrefix}.id`,
+          };
+        } else {
+          paymentId = rawItem.id.trim();
+          if (paymentId.length > TENDER_STRING_LIMITS.plannedPaymentId) {
+            return {
+              ok: false,
+              error: `Identyfikator planowanej płatności nr ${i + 1} może mieć maksymalnie ${TENDER_STRING_LIMITS.plannedPaymentId} znaków.`,
+              field: `${fieldPrefix}.id`,
+            };
+          }
+        }
+        if (seenPaymentIds.has(paymentId)) {
+          return {
+            ok: false,
+            error: `Zduplikowany identyfikator "${paymentId}" w planowanych płatnościach.`,
+            field: `${fieldPrefix}.id`,
+          };
+        }
+        seenPaymentIds.add(paymentId);
+
+        if (typeof rawItem.title !== 'string' || !rawItem.title.trim()) {
+          return {
+            ok: false,
+            error: `Tytuł planowanej płatności nr ${i + 1} jest wymagany.`,
+            field: `${fieldPrefix}.title`,
+          };
+        }
+        const paymentTitle = rawItem.title.trim();
+        if (paymentTitle.length > TENDER_STRING_LIMITS.plannedPaymentTitle) {
+          return {
+            ok: false,
+            error: `Tytuł planowanej płatności nr ${i + 1} może mieć maksymalnie ${TENDER_STRING_LIMITS.plannedPaymentTitle} znaków.`,
+            field: `${fieldPrefix}.title`,
+          };
+        }
+
+        if (!isValidIsoDate(rawItem.dueDate)) {
+          return {
+            ok: false,
+            error: `Nieprawidłowy termin płatności w planowanej płatności nr ${i + 1} (oczekiwano RRRR-MM-DD).`,
+            field: `${fieldPrefix}.dueDate`,
+          };
+        }
+        const paymentDueDate = rawItem.dueDate.trim();
+
+        if (typeof rawItem.amount !== 'number' || !Number.isFinite(rawItem.amount)) {
+          return {
+            ok: false,
+            error: `Kwota planowanej płatności nr ${i + 1} musi być liczbą.`,
+            field: `${fieldPrefix}.amount`,
+          };
+        }
+        const parsedAmount = parseMoney(rawItem.amount);
+        if (parsedAmount === null) {
+          return {
+            ok: false,
+            error: MONEY_PRECISION_ERROR,
+            field: `${fieldPrefix}.amount`,
+          };
+        }
+        if (parsedAmount <= 0 || parsedAmount > TENDER_MONEY_MAX) {
+          return {
+            ok: false,
+            error: `Kwota planowanej płatności nr ${i + 1} musi być większa od 0 i nie przekraczać ${formatMoney(TENDER_MONEY_MAX)} zł.`,
+            field: `${fieldPrefix}.amount`,
+          };
+        }
+
+        normalizedPayments.push({
+          id: paymentId,
+          title: paymentTitle,
+          amount: parsedAmount,
+          dueDate: paymentDueDate,
+        });
+      }
+      plannedPayments = normalizedPayments;
+    }
+  } else {
+    plannedPayments = existing?.plannedPayments;
+  }
+
+  // Walidacja sumy planowanych płatności względem ceny naszej oferty (+ 0,05 zł tolerancji)
+  if (plannedPayments && plannedPayments.length > 0) {
+    const winningOurOffer =
+      winnerBidderId !== undefined
+        ? bidders.find((b) => b.id === winnerBidderId && b.isOurs && !b.isDisqualified)
+        : undefined;
+    const ourOffer =
+      winningOurOffer ??
+      bidders.find(
+        (b) => b.isOurs && !b.isDisqualified && typeof b.price === 'number' && Number.isFinite(b.price)
+      );
+    if (ourOffer && typeof ourOffer.price === 'number' && Number.isFinite(ourOffer.price)) {
+      const plannedSumGrosze = plannedPayments.reduce((sum, p) => sum + toGrosze(p.amount), 0);
+      const ourOfferPriceGrosze = toGrosze(roundMoney(ourOffer.price));
+      if (plannedSumGrosze > ourOfferPriceGrosze + COMPONENT_SUM_TOLERANCE_GROSZE) {
+        return {
+          ok: false,
+          error: `Suma planowanych płatności (${formatMoney(fromGrosze(plannedSumGrosze))} zł) przekracza cenę naszej oferty (${formatMoney(roundMoney(ourOffer.price))} zł).`,
+          field: 'plannedPayments',
+        };
+      }
+    }
+  }
+
   const tender: Tender = {
     id: options.mode === 'create' ? idFactory() : existing!.id,
     name,
@@ -1834,6 +2021,8 @@ export function validateTenderWritePayload(
     ...(announcementDate !== undefined ? { announcementDate } : {}),
     ...(submissionDeadline !== undefined ? { submissionDeadline } : {}),
     resolutionDate,
+    ...(executionDate !== undefined ? { executionDate } : {}),
+    ...(plannedPayments && plannedPayments.length > 0 ? { plannedPayments } : {}),
     status,
     priceBasis,
     ...(authorityBudget !== undefined ? { authorityBudget } : {}),
@@ -1863,6 +2052,8 @@ export function validateTenderWritePayload(
       'announcementDate',
       'submissionDeadline',
       'resolutionDate',
+      'executionDate',
+      'plannedPayments',
       'status',
       'priceBasis',
       'authorityBudget',
@@ -2731,6 +2922,7 @@ export function buildProjectFromTender(
     startDate = body.startDate.trim();
   }
 
+  const earlyWarnings: string[] = [];
   let dueDate: string;
   if (body.dueDate !== undefined && body.dueDate !== null && body.dueDate !== '') {
     if (!isValidIsoDate(body.dueDate)) {
@@ -2747,6 +2939,21 @@ export function buildProjectFromTender(
         status: 400,
         error: 'Termin zakończenia (dueDate) nie może być wcześniejszy niż data rozpoczęcia (startDate).',
       };
+    }
+  } else if (tender.executionDate && isValidIsoDate(tender.executionDate)) {
+    const trimmedExec = tender.executionDate.trim();
+    if (trimmedExec >= startDate) {
+      dueDate = trimmedExec;
+    } else if (typeof opts.templateDurationDays === 'number' && opts.templateDurationDays >= 1) {
+      dueDate = addDaysIso(startDate, Math.max(0, Math.round(opts.templateDurationDays) - 1));
+      earlyWarnings.push(
+        `Termin wykonania z przetargu (${trimmedExec}) jest wcześniejszy niż data rozpoczęcia (${startDate}); użyto czasu trwania szablonu.`
+      );
+    } else {
+      dueDate = addDaysIso(startDate, 30);
+      earlyWarnings.push(
+        `Termin wykonania z przetargu (${trimmedExec}) jest wcześniejszy niż data rozpoczęcia (${startDate}); ustawiono domyślne 30 dni.`
+      );
     }
   } else if (typeof opts.templateDurationDays === 'number' && opts.templateDurationDays >= 1) {
     dueDate = addDaysIso(startDate, Math.max(0, Math.round(opts.templateDurationDays) - 1));
@@ -3177,7 +3384,7 @@ export function buildProjectFromTender(
     };
   }
 
-  const warnings: string[] = [];
+  const warnings: string[] = [...earlyWarnings];
   if (
     revenueQuotations.length > 0 &&
     typeof winner.price === 'number' &&
@@ -3193,6 +3400,60 @@ export function buildProjectFromTender(
       warnings.push(
         `Suma wycen przychodowych (${formatMoney(fromGrosze(revenueSumGrosze))} zł) różni się od ceny zwycięskiej oferty (${formatMoney(winnerPriceRounded)} zł).`
       );
+    }
+  }
+
+  let copiedPaymentTranches: PaymentTranche[] | undefined;
+  if (Array.isArray(tender.plannedPayments) && tender.plannedPayments.length > 0) {
+    const convertAmount = (rawAmt: number): { amountNet: number; amountGross: number } => {
+      const rounded = roundMoney(rawAmt);
+      if (isVatExempt) {
+        return { amountNet: rounded, amountGross: rounded };
+      }
+      if (tender.priceBasis === 'net') {
+        return {
+          amountNet: rounded,
+          amountGross: calcGrossFromNet(rounded, effectiveVatRate),
+        };
+      }
+      return {
+        amountNet: calcNetFromGross(rounded, effectiveVatRate),
+        amountGross: rounded,
+      };
+    };
+
+    copiedPaymentTranches = tender.plannedPayments.map((pp) => {
+      const { amountNet, amountGross } = convertAmount(pp.amount);
+      return {
+        id: `tranche-${idFactory().slice(0, 12)}`,
+        title: pp.title,
+        amountNet,
+        amountGross,
+        ...(pp.dueDate && isValidIsoDate(pp.dueDate) ? { dueDate: pp.dueDate.trim() } : {}),
+        isPaid: false,
+      };
+    });
+
+    if (typeof winner.price === 'number' && Number.isFinite(winner.price)) {
+      const plannedSumGrosze = tender.plannedPayments.reduce(
+        (sum, pp) => sum + toGrosze(roundMoney(pp.amount)),
+        0
+      );
+      const winnerPriceGrosze = toGrosze(roundMoney(winner.price));
+      const remainderGrosze = winnerPriceGrosze - plannedSumGrosze;
+      if (remainderGrosze > COMPONENT_SUM_TOLERANCE_GROSZE) {
+        const { amountNet, amountGross } = convertAmount(fromGrosze(remainderGrosze));
+        copiedPaymentTranches.push({
+          id: `tranche-${idFactory().slice(0, 12)}`,
+          title: 'Pozostała kwota',
+          amountNet,
+          amountGross,
+          ...(tender.executionDate && isValidIsoDate(tender.executionDate)
+            ? { dueDate: tender.executionDate.trim() }
+            : {}),
+          isPaid: false,
+        });
+      }
     }
   }
 
@@ -3231,6 +3492,9 @@ export function buildProjectFromTender(
       : {}),
     ...(copiedQuotations.length > 0 ? { quotations: copiedQuotations } : {}),
     ...(subcontractCosts.length > 0 ? { costs: subcontractCosts } : {}),
+    ...(copiedPaymentTranches && copiedPaymentTranches.length > 0
+      ? { paymentTranches: copiedPaymentTranches }
+      : {}),
     revision: 1,
   };
 

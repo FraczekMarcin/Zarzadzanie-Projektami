@@ -252,14 +252,14 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
       ],
     };
 
-    // getRevenueYearForTranche: paidAt > dueDate > rok projektu; pominięta -> null; granica roku 31.12 / 01.01
-    const baseProj = makeBaseProject({ key: '2024-5_Z', startDate: '2024-05-01' });
+    // P123: getRevenueYearForTranche używa dueDate transzy > project.dueDate > rok projektu (bez paidAt); pominięta -> null
+    const baseProj = makeBaseProject({ key: '2024-5_Z', startDate: '2024-05-01', dueDate: '' });
     expect(
       getRevenueYearForTranche(
         { id: 't1', title: 'R1', amountNet: 1000, amountGross: 1000, dueDate: '2026-01-01', paidAt: '2025-12-31', isPaid: true },
         baseProj
       )
-    ).toBe(2025);
+    ).toBe(2026);
     expect(
       getRevenueYearForTranche(
         { id: 't2', title: 'R2', amountNet: 1000, amountGross: 1000, dueDate: '2026-01-01', isPaid: false },
@@ -283,6 +283,7 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
     const projWithTranches = makeBaseProject({
       id: 'p-tranches',
       key: '2025-1_Z',
+      dueDate: '',
       projectValue: 999999, // nie powinno być liczone osobno, bo są transze!
       projectValueGross: 999999,
       paymentTranches: [
@@ -297,6 +298,7 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
     const projArchivedNoTranches = makeBaseProject({
       id: 'p-arch',
       key: '2026-2_Z',
+      dueDate: '',
       isArchived: true,
       projectValue: 40000.15,
       projectValueGross: 49200.18,
@@ -351,8 +353,8 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
     );
 
     expect(revByYear).toEqual({
-      2025: 60000.15, // 50000.10 (paidAt 2025-12-31) + 10000.05 (fallback key 2025)
-      2026: 105000.35, // 60000.20 (dueDate 2026-01-01) + 40000.15 + 5000 (archived)
+      2025: 10000.05, // fallback key 2025
+      2026: 155000.45, // 50000.10 (dueDate 2026-01-15) + 60000.20 (dueDate 2026-01-01) + 40000.15 + 5000 (archived)
     });
   });
 
@@ -370,11 +372,17 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
       ],
     };
 
+    const globalLimits = [
+      { year: 2025, limitPln: 200000 },
+      { year: 2026, limitPln: 240000 },
+      { year: 2027, limitPln: 240000 },
+    ];
     const projects: Project[] = [
       // 2025: równo na limicie (200 000 zł)
       makeBaseProject({
         id: 'p-2025',
         key: '2025-1_Z',
+        dueDate: '',
         projectValue: 200000,
         projectValueGross: 200000,
       }),
@@ -382,12 +390,14 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
       makeBaseProject({
         id: 'p-2026-a',
         key: '2026-1_Z',
+        dueDate: '',
         projectValue: 180000,
         projectValueGross: 180000,
       }),
       makeBaseProject({
         id: 'p-2026-b',
         key: '2026-2_Z',
+        dueDate: '',
         projectValue: 80000,
         projectValueGross: 80000,
       }),
@@ -395,16 +405,19 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
       makeBaseProject({
         id: 'p-2023',
         key: '2023-1_Z',
+        dueDate: '',
         projectValue: 100000,
         projectValueGross: 100000,
       }),
     ];
 
     // Równo na limicie -> remaining 0, percent 100, exceeded false
-    const usage2025 = computeVatLimitUsage(projects, companyZw, 2025);
+    const usage2025 = computeVatLimitUsage(projects, companyZw, 2025, globalLimits, '2026-06-01');
     expect(usage2025).toEqual({
       year: 2025,
       limitPln: 200000,
+      invoicedPln: 0,
+      plannedPln: 200000,
       usedPln: 200000,
       remainingPln: 0,
       percent: 100,
@@ -412,10 +425,12 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
     });
 
     // Przekroczenie -> remaining ujemne, exceeded true, percent zaokrąglony do 0.1
-    const usage2026 = computeVatLimitUsage(projects, companyZw, 2026);
+    const usage2026 = computeVatLimitUsage(projects, companyZw, 2026, globalLimits, '2026-06-01');
     expect(usage2026).toEqual({
       year: 2026,
       limitPln: 240000,
+      invoicedPln: 0,
+      plannedPln: 260000,
       usedPln: 260000,
       remainingPln: -20000,
       percent: 108.3,
@@ -423,10 +438,12 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
     });
 
     // Brak limitu dla 2023 -> limitPln/remainingPln/percent null, exceeded false
-    const usage2023 = computeVatLimitUsage(projects, companyZw, 2023);
+    const usage2023 = computeVatLimitUsage(projects, companyZw, 2023, globalLimits, '2026-06-01');
     expect(usage2023).toEqual({
       year: 2023,
       limitPln: null,
+      invoicedPln: 0,
+      plannedPln: 100000,
       usedPln: 100000,
       remainingPln: null,
       percent: null,
@@ -434,10 +451,12 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
     });
 
     // Rok z limitem (2027), bez przychodu
-    const usage2027 = computeVatLimitUsage(projects, companyZw, 2027);
+    const usage2027 = computeVatLimitUsage(projects, companyZw, 2027, globalLimits, '2026-06-01');
     expect(usage2027).toEqual({
       year: 2027,
       limitPln: 240000,
+      invoicedPln: 0,
+      plannedPln: 0,
       usedPln: 0,
       remainingPln: 240000,
       percent: 0,
@@ -445,10 +464,12 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
     });
 
     // computeProjectedLimitUsage: nowy projekt w 2027 (250 000 > 240 000) -> willExceed: true, shortfallPln: 10 000
-    const projNewExceed = computeProjectedLimitUsage(projects, companyZw, 2027, 250000);
+    const projNewExceed = computeProjectedLimitUsage(projects, companyZw, 2027, 250000, undefined, globalLimits, '2026-06-01');
     expect(projNewExceed).toEqual({
       year: 2027,
       limitPln: 240000,
+      invoicedPln: 0,
+      plannedPln: 250000,
       baseUsedPln: 0,
       addedRevenuePln: 250000,
       usedPln: 250000,
@@ -460,10 +481,12 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
     });
 
     // computeProjectedLimitUsage: edycja istniejącego projektu p-2026-b (80 000 -> 50 000 => 180 000 + 50 000 = 230 000 <= 240 000)
-    const projEditOk = computeProjectedLimitUsage(projects, companyZw, 2026, 50000, 'p-2026-b');
+    const projEditOk = computeProjectedLimitUsage(projects, companyZw, 2026, 50000, 'p-2026-b', globalLimits, '2026-06-01');
     expect(projEditOk).toEqual({
       year: 2026,
       limitPln: 240000,
+      invoicedPln: 0,
+      plannedPln: 230000,
       baseUsedPln: 180000,
       addedRevenuePln: 50000,
       usedPln: 230000,
@@ -486,28 +509,30 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
       id: 'p-vat',
       companyId: 'c-vat',
       key: '2026-1_V',
+      dueDate: '',
       projectValue: 500000,
       projectValueGross: 615000,
     });
-    expect(computeVatLimitUsage([vatProject], companyVat, 2026)).toEqual({
+    expect(computeVatLimitUsage([vatProject], companyVat, 2026, globalLimits, '2026-06-01')).toEqual({
       year: 2026,
       limitPln: null,
+      invoicedPln: 0,
+      plannedPln: 500000,
       usedPln: 500000,
       remainingPln: null,
       percent: null,
       exceeded: false,
     });
-    expect(computeProjectedLimitUsage([vatProject], companyVat, 2026, 100000)).toMatchObject({
+    expect(computeProjectedLimitUsage([vatProject], companyVat, 2026, 100000, undefined, globalLimits, '2026-06-01')).toMatchObject({
       limitPln: null,
       willExceed: false,
       exceeded: false,
       shortfallPln: 0,
     });
 
-    // computeVatLimitSummary: tylko firmy zwolnione, lata z limitem lub z przychodem
-    const summary = computeVatLimitSummary([...projects, vatProject], [companyZw, companyVat]);
+    // P123: computeVatLimitSummary: tylko firmy zwolnione, tylko lata z globalnym limitem
+    const summary = computeVatLimitSummary([...projects, vatProject], [companyZw, companyVat], globalLimits, '2026-06-01');
     expect(summary.map((r) => [r.companyId, r.year, r.limitPln, r.usedPln, r.exceeded])).toEqual([
-      ['c-zw', 2023, null, 100000, false],
       ['c-zw', 2025, 200000, 200000, false],
       ['c-zw', 2026, 240000, 260000, true],
       ['c-zw', 2027, 240000, 0, false],
@@ -559,34 +584,21 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
     });
     expect(unknownTopKeyRes.status).toBe(400);
 
-    const unknownLimitKeyRes = await fetch(`${baseUrl}/api/companies`, {
+    // P123: POST /api/companies akceptuje klucz vatExemptionLimits bez błędu, ale go ignoruje
+    const ignoredLimitKeyRes = await fetch(`${baseUrl}/api/companies`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: admin.cookie },
       body: JSON.stringify({
-        name: 'Test',
-        letter: 'A',
+        name: 'Test Ignorowany',
+        letter: 'I',
         vatPayer: false,
         vatExemptionLimits: [{ year: 2026, limitPln: 240000, extra: true }],
       }),
     });
-    expect(unknownLimitKeyRes.status).toBe(400);
+    expect(ignoredLimitKeyRes.status).toBe(201);
+    expect((await ignoredLimitKeyRes.json()).company.vatExemptionLimits).toBeUndefined();
 
-    const dupYearRes = await fetch(`${baseUrl}/api/companies`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: admin.cookie },
-      body: JSON.stringify({
-        name: 'Test',
-        letter: 'A',
-        vatPayer: false,
-        vatExemptionLimits: [
-          { year: 2026, limitPln: 200000 },
-          { year: 2026, limitPln: 240000 },
-        ],
-      }),
-    });
-    expect(dupYearRes.status).toBe(400);
-
-    // Poprawne utworzenie firmy z limitami (admin)
+    // Poprawne utworzenie firmy (pole vatExemptionLimits jest ignorowane)
     const createRes = await fetch(`${baseUrl}/api/companies`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: admin.cookie },
@@ -605,10 +617,7 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
     });
     expect(createRes.status).toBe(201);
     const createdCompany = (await createRes.json()).company as Company;
-    expect(createdCompany.vatExemptionLimits).toEqual([
-      { year: 2025, limitPln: 200000 },
-      { year: 2026, limitPln: 240000 },
-    ]);
+    expect(createdCompany.vatExemptionLimits).toBeUndefined();
 
     // Projekt przypisany do devOwner (aby zweryfikować RBAC dla właściciela projektu vs obcego)
     const projRes = await fetch(`${baseUrl}/api/projects`, {
@@ -622,7 +631,7 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
     });
     expect(projRes.status).toBe(201);
 
-    // Uprawnienia zapisu: tylko admin (PM / devOwner / devOther / viewer -> 403)
+    // Uprawnienia zapisu firm: tylko admin (PM / devOwner / devOther / viewer -> 403)
     for (const cookie of [pm.cookie, devOwner.cookie, devOther.cookie, viewer.cookie]) {
       const putDeny = await fetch(`${baseUrl}/api/companies/${createdCompany.id}`, {
         method: 'PUT',
@@ -632,28 +641,14 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
       expect(putDeny.status).toBe(403);
     }
 
-    // RBAC GET /api/companies:
-    // - admin i PM widzą wszystko łącznie z vatExemptionLimits
-    const pmComp = (
-      await (await fetch(`${baseUrl}/api/companies`, { headers: { Cookie: pm.cookie } })).json()
-    ).companies.find((c: Company) => c.id === createdCompany.id);
-    expect(pmComp.vatExemptionLimits).toEqual([
-      { year: 2025, limitPln: 200000 },
-      { year: 2026, limitPln: 240000 },
-    ]);
-
-    // - devOwner (właściciel projektu w firmie) widzi vatPayer, vatExemptionBasis i vatExemptionLimits (bez nip/address)
+    // RBAC GET /api/companies: devOwner widzi vatPayer/vatExemptionBasis, bez nip/address; devOther i viewer nie widzą vatPayer
     const ownerComp = (
       await (await fetch(`${baseUrl}/api/companies`, { headers: { Cookie: devOwner.cookie } })).json()
     ).companies.find((c: Company) => c.id === createdCompany.id);
-    expect(ownerComp.vatExemptionLimits).toEqual([
-      { year: 2025, limitPln: 200000 },
-      { year: 2026, limitPln: 240000 },
-    ]);
+    expect(ownerComp.vatPayer).toBe(false);
     expect(ownerComp.nip).toBeUndefined();
     expect(ownerComp.address).toBeUndefined();
 
-    // - devOther i viewer NIE widzą vatExemptionLimits
     for (const restrictedCookie of [devOther.cookie, viewer.cookie]) {
       const restrictedComp = (
         await (await fetch(`${baseUrl}/api/companies`, { headers: { Cookie: restrictedCookie } })).json()
@@ -663,7 +658,7 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
       expect(restrictedComp.nip).toBeUndefined();
     }
 
-    // PUT /api/companies/:id: odrzuca nieznane klucze i błędne typy; zapisuje poprawną aktualizację
+    // PUT /api/companies/:id: odrzuca nieznane klucze; ignoruje vatExemptionLimits
     const badPutKeyRes = await fetch(`${baseUrl}/api/companies/${createdCompany.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Cookie: admin.cookie },
@@ -684,13 +679,9 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
     });
     expect(putUpdateRes.status).toBe(200);
     const updatedCompany = (await putUpdateRes.json()).company as Company;
-    expect(updatedCompany.vatExemptionLimits).toEqual([
-      { year: 2025, limitPln: 200000 },
-      { year: 2026, limitPln: 240000.5 },
-      { year: 2027, limitPln: 250000 },
-    ]);
+    expect(updatedCompany.vatExemptionLimits).toBeUndefined();
 
-    // Zmiana na płatnika VAT (vatPayer: true) ZACHOWUJE limity (nie kasuje)
+    // Zmiana na płatnika VAT (vatPayer: true)
     const switchVatRes = await fetch(`${baseUrl}/api/companies/${createdCompany.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Cookie: admin.cookie },
@@ -699,21 +690,6 @@ describe('Zadanie P113 – roczny limit przychodu firmy zwolnionej z VAT', () =>
     expect(switchVatRes.status).toBe(200);
     const switchedCompany = (await switchVatRes.json()).company as Company;
     expect(switchedCompany.vatPayer).toBe(true);
-    expect(switchedCompany.vatExemptionLimits).toEqual([
-      { year: 2025, limitPln: 200000 },
-      { year: 2026, limitPln: 240000.5 },
-      { year: 2027, limitPln: 250000 },
-    ]);
-
-    // Dziennik audytu odnotowuje zmianę limitów
-    const secEvents = (
-      await (await fetch(`${baseUrl}/api/security/events`, { headers: { Cookie: admin.cookie } })).json()
-    ).events as Array<{ type: string; details?: Record<string, unknown> }>;
-    const limitsAuditEvent = secEvents.find(
-      (ev) => ev.type === 'company_updated' && ev.details?.vatExemptionLimitsChanged === true
-    );
-    expect(limitsAuditEvent).toBeDefined();
-    expect(limitsAuditEvent?.details?.vatExemptionLimitsCount).toBe(3);
 
     // Import POST /api/state zachowuje i sanitizuje vatExemptionLimits oraz obsługuje stare firmy bez pola
     const stateRev = (

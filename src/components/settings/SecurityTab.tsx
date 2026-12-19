@@ -55,6 +55,7 @@ const SECURITY_EVENT_LABELS: Record<SecurityEventType, string> = {
   company_created: 'Utworzenie firmy',
   company_updated: 'Aktualizacja firmy',
   company_deleted: 'Usunięcie firmy',
+  vat_limits_changed: 'Zmiana globalnych limitów zwolnienia z VAT',
   finance_changed: 'Zmiana danych finansowych projektu',
   task_deleted: 'Usunięcie zadania',
   task_cancelled: 'Anulowanie zadania',
