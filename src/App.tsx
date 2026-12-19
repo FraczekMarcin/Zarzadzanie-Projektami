@@ -10,6 +10,11 @@ import { useDismissOnOutsideClick } from './hooks/useDismissOnOutsideClick';
 import type { FormSubmitResult } from './hooks/useFormSubmit';
 import { ScrollRegion } from './components/ScrollRegion';
 import { TaskCancelModal, TaskRestoreModal } from './components/TaskCancelRestoreModals';
+import { TaskRemovalSelector } from './components/TaskRemovalSelector';
+import {
+  buildTaskRemovalPlan,
+  getDefaultSelection,
+} from './utils/taskRemovalPlan';
 import {
   getShowCancelledTasksPreference,
   setShowCancelledTasksPreference,
@@ -711,6 +716,29 @@ export default function App() {
     onOpenDependencyDetails: (details) => setDependencyEventsModal(details),
   });
 
+  const [deleteSelectedIds, setDeleteSelectedIds] = useState<string[]>([]);
+
+  const deleteRemovalPlan = useMemo(() => {
+    if (!taskToDelete) return null;
+    const targetProject = projects.find((p) => p.id === taskToDelete.projectId) || null;
+    return buildTaskRemovalPlan(tasks, taskToDelete.id, 'delete', currentUser, {
+      project: targetProject,
+      taskStatuses,
+    });
+  }, [taskToDelete, tasks, currentUser, projects, taskStatuses]);
+
+  const hasDeleteSelector = Boolean(deleteRemovalPlan && deleteRemovalPlan.items.length > 1);
+
+  useEffect(() => {
+    if (taskToDelete && deleteRemovalPlan) {
+      setDeleteSelectedIds(getDefaultSelection(deleteRemovalPlan));
+    } else {
+      setDeleteSelectedIds([]);
+    }
+    // Inicjalizuj zaznaczenie wyłącznie przy otwarciu okna dla nowego zadania
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [taskToDelete?.id]);
+
   const { backdropProps: deleteTaskBackdropProps } = useDismissOnOutsideClick({
     isOpen: Boolean(taskToDelete),
     mode: 'form',
@@ -726,6 +754,7 @@ export default function App() {
     onClose: () => {
       if (!isDeletingTask) setTaskToDelete(null);
     },
+    disableEscape: isDeletingTask,
   });
 
   const { backdropProps: dependencyEventsBackdropProps } = useDismissOnOutsideClick({
@@ -2447,12 +2476,8 @@ export default function App() {
 
       {/* Accessible Task Delete Confirmation Modal */}
       {taskToDelete && (() => {
-        const deleteSubtasksCount = tasks.filter((t) => t.parentId === taskToDelete.id).length;
-        const deleteBlockedDependentsCount = tasks.filter((t) => {
-          const bIds = t.blockingTaskIds || t.dependencies || [];
-          return bIds.includes(taskToDelete.id);
-        }).length;
         const isCancelledTask = isTaskCancelled(taskToDelete);
+        const deleteSelectedCount = deleteSelectedIds.length;
 
         return (
           <div
@@ -2465,7 +2490,10 @@ export default function App() {
           >
             <div
               ref={taskDeleteModalRef}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 max-w-md w-full shadow-2xl space-y-3"
+              tabIndex={0}
+              className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 ${
+                hasDeleteSelector ? 'max-w-2xl' : 'max-w-md'
+              } w-full max-h-[90vh] overflow-y-auto shadow-2xl space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500`}
             >
               <div className="flex items-center gap-2.5 text-rose-700 dark:text-rose-400">
                 <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
@@ -2474,7 +2502,16 @@ export default function App() {
                 </h3>
               </div>
               <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
-                Czy na pewno chcesz usunąć zadanie <strong>[{taskToDelete.code}] {taskToDelete.title}</strong>? Zadanie trafi do kosza na {trashRetentionDays} dni i będzie można je przywrócić.
+                {hasDeleteSelector ? (
+                  <>
+                    Wybierz zadania do usunięcia dla{' '}
+                    <strong>[{taskToDelete.code}] {taskToDelete.title}</strong>. Wybrane zadania trafią do kosza na {trashRetentionDays} dni i będzie można je przywrócić.
+                  </>
+                ) : (
+                  <>
+                    Czy na pewno chcesz usunąć zadanie <strong>[{taskToDelete.code}] {taskToDelete.title}</strong>? Zadanie trafi do kosza na {trashRetentionDays} dni i będzie można je przywrócić.
+                  </>
+                )}
               </p>
 
               {isCancelledTask && (
@@ -2483,19 +2520,15 @@ export default function App() {
                 </div>
               )}
 
-              {(deleteSubtasksCount > 0 || deleteBlockedDependentsCount > 0) && (
-                <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/80 rounded-lg p-3">
-                  {deleteSubtasksCount > 0 && (
-                    <li>
-                      Podzadania powiązane z tym zadaniem: <strong>{deleteSubtasksCount}</strong> — zostaną odłączone i przeniesione na poziom główny.
-                    </li>
-                  )}
-                  {deleteBlockedDependentsCount > 0 && (
-                    <li>
-                      Zadania blokowane przez to zadanie: <strong>{deleteBlockedDependentsCount}</strong> — ich blokada i terminy zostaną ponownie ocenione.
-                    </li>
-                  )}
-                </ul>
+              {hasDeleteSelector && deleteRemovalPlan && (
+                <TaskRemovalSelector
+                  plan={deleteRemovalPlan}
+                  selectedIds={deleteSelectedIds}
+                  onChange={setDeleteSelectedIds}
+                  users={users}
+                  taskStatuses={taskStatuses}
+                  disabled={isDeletingTask}
+                />
               )}
 
               {deleteTaskError && (
@@ -2515,15 +2548,23 @@ export default function App() {
                   onClick={() => setTaskToDelete(null)}
                   className="px-3 py-1.5 rounded text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
                 >
-                  Anuluj
+                  {hasDeleteSelector ? 'Zamknij' : 'Anuluj'}
                 </button>
                 <button
                   type="button"
-                  disabled={isDeletingTask}
-                  onClick={confirmDeleteTask}
+                  disabled={isDeletingTask || (hasDeleteSelector && deleteSelectedCount === 0)}
+                  onClick={() =>
+                    hasDeleteSelector
+                      ? void confirmDeleteTask(deleteSelectedIds)
+                      : void confirmDeleteTask()
+                  }
                   className="px-3.5 py-1.5 rounded bg-rose-700 hover:bg-rose-600 disabled:opacity-50 text-white text-xs font-semibold shadow-xs"
                 >
-                  {isDeletingTask ? 'Usuwanie...' : 'Usuń'}
+                  {isDeletingTask
+                    ? 'Usuwanie...'
+                    : hasDeleteSelector
+                      ? `Usuń zaznaczone (${deleteSelectedCount})`
+                      : 'Usuń'}
                 </button>
               </div>
             </div>
@@ -2534,6 +2575,9 @@ export default function App() {
       <TaskCancelModal
         task={taskToCancel}
         allTasks={tasks}
+        currentUser={currentUser}
+        project={taskToCancel ? projects.find((p) => p.id === taskToCancel.projectId) || null : null}
+        users={users}
         taskStatuses={taskStatuses}
         isSubmitting={isCancellingTask}
         error={cancelTaskError}

@@ -1,7 +1,7 @@
 # 🏗️ Zarządzanie Projektami (Pracownia Projektowa / Budownictwo)
 
 [![CI](https://github.com/FraczekMarcin/Zarzadzanie-Projektami/actions/workflows/ci.yml/badge.svg)](https://github.com/FraczekMarcin/Zarzadzanie-Projektami/actions/workflows/ci.yml)
-[![Wersja](https://img.shields.io/badge/Wersja-plik%20VERSION-emerald.svg)](VERSION)
+[![Wersja](https://img.shields.io/badge/Wersja-v0.17.0-emerald.svg)](VERSION)
 [![Docker](https://img.shields.io/badge/Docker-App%20Data%20Volume-blue.svg)](https://www.docker.com/)
 [![Licencja](https://img.shields.io/badge/Licencja-MIT-green.svg)](LICENSE)
 [![GitHub](https://img.shields.io/badge/GitHub-FraczekMarcin%2FZarzadzanie--Projektami-purple.svg)](https://github.com/FraczekMarcin/Zarzadzanie-Projektami)
@@ -127,9 +127,10 @@ openssl s_client -connect <APP_HOST>:443 -servername <APP_HOST>
    - Kanał subskrypcji iCal (`/api/calendar/all.ics` oraz `/api/calendar/user/:id.ics`).
    - Bezpośredni eksport plików `.ics` oraz automatyczne odświeżanie zadań w smartfonie i programach Outlook / Google Calendar.
 
-5. **Tablica Kanban & Terminarz Miesięczny:**
-   - Pełna synchronizacja stanów zadań (Do zrobienia, W toku, Do weryfikacji, Zablokowane).
-   - **Wyróżnik "Ukończone":** zakończone zadania są automatycznie filtrowane z aktywnego widoku roboczego i przenoszone do dedykowanego wyróżnika z możliwością łatwego przywrócenia.
+5. **Tablica Kanban, Stany Zadań & Terminarz Miesięczny:**
+   - Konfigurowalne stany zadań oraz systemowe stany **Oczekujący** (`waiting`), **W toku**, **Do weryfikacji**, **Zablokowane**, **Ukończone** i **Anulowane** (`cancelled`).
+   - **Anulowanie i usuwanie zadań:** przypisany użytkownik lub administrator może anulować (z opcjonalnym powodem) i przywracać zadania; usuwanie zadań (przenoszenie do kosza) dostępne jest wyłącznie dla administratora. Jeśli zadanie ma podzadania lub blokuje inne zadania, okno umożliwia wybór konkretnych pozycji do anulowania/usunięcia (z ochroną spójności rodzica).
+   - **Wyróżnik "Ukończone":** zakończone zadania są automatycznie filtrowane z aktywnego widoku roboczego i przenoszone do dedykowanego wyróżnika z możliwością łatwego przywrócenia; ukończenie poprzednika automatycznie odblokowuje zależne zadania i przesuwa terminy następników na serwerze.
 
 6. **Finanse, Zamawiający & Kosztorys Projektu:**
    - **Dane Zamawiającego (Inwestora):** NIP, osoba kontaktowa, telefon, e-mail, adres inwestycji.
@@ -544,7 +545,7 @@ W trybie deweloperskim (`NODE_ENV !== 'production'`) aplikacja uruchamia się be
 
 ## 🗑️ Kosz
 
-Usunięcie zadania (`DELETE /api/tasks/:id`) lub projektu (`DELETE /api/projects/:id`) przenosi element do kosza (`appState.trash`) zamiast natychmiastowego trwałego usunięcia:
+Usunięcie zadania (`DELETE /api/tasks/:id` lub wybór podzadań i zadań blokowanych przez `POST /api/tasks/:id/delete-selected` — **wyłącznie administrator**) lub projektu (`DELETE /api/projects/:id`) przenosi element do kosza (`appState.trash`) zamiast natychmiastowego trwałego usunięcia:
 
 - **Kompletność migawki i zależności:** wraz z zadaniem w koszu zapisywane są powiązane komentarze oraz relacje zależności (`parentId`, `blockingTaskIds`, `dependencies`) obowiązujące w momencie usunięcia; projekt trafia do kosza razem ze wszystkimi swoimi zadaniami i komentarzami.
 - **Okres przechowywania i limity:** domyślnie elementy pozostają w koszu przez **30 dni** (zakres `1–365` dni, ustawiany zmienną `TRASH_RETENTION_DAYS` lub w *Ustawienia → Dostęp i sesje*), przy limicie maksymalnie **2000** najnowszych wpisów. Wygasłe wpisy są automatycznie usuwane przy starcie serwera i cyklicznie co 6 godzin.
@@ -610,7 +611,7 @@ Zakładka **Ekonomia** w głównej nawigacji (`?view=economy`, ładowana leniwie
 
 - **Kontrola dostępu:** pozycja menu jest widoczna dla `admin`, `project_manager` oraz właścicieli projektów mających prawo `canViewFinance` do co najmniej jednego projektu; zestawienie obejmuje wyłącznie projekty dostępne finansowo dla zalogowanego użytkownika.
 - **Filtry, firmy i przełącznik netto/brutto:** zakładki firm (`Wszystkie`, aktywne firmy `L - Nazwa`, `Bez firmy`), filtry roku, statusu projektu i archiwum, wyszukiwanie po numerze i nazwie oraz przełącznik kwot **Netto / Brutto** zapamiętywany w `localStorage` pod kluczem `oph_pref_economy_amounts`.
-- **Zestawienie, szczegóły i harmonogram płatności:** sortowalna tabela z bilansem, oczekiwanymi wpływami i wydatkami oraz najbliższym terminem płatności (wraz z wierszem sum i eksportem CSV). Kliknięcie wiersza otwiera panel szczegółów finansowych projektu oraz umożliwia zaplanowanie terminu płatności jako zadania w harmonogramie Gantta.
+- **Zestawienie, marża, szczegóły i harmonogram płatności:** sortowalna tabela projektów oraz tabela **Podsumowanie wg firm** prezentują wartość, koszty, bilans, kolumnę **Marża** oraz przewidywane płatności (wraz z wierszem sum i eksportem CSV), a także roczne zestawienie wykorzystania globalnego limitu przychodu dla firm zwolnionych z VAT. Kliknięcie wiersza otwiera panel szczegółów finansowych projektu oraz umożliwia zaplanowanie terminu płatności jako zadania w harmonogramie Gantta.
 
 ---
 
@@ -629,6 +630,7 @@ Każda firma w rejestrze (**Ustawienia → Firmy**) posiada flagę `vatPayer` (d
 
 - **Firma będąca płatnikiem VAT (`vatPayer = true`):** przychody i koszty rozliczane są w kwotach netto (VAT jest przepływem przechodnim), a bilans projektu to różnica przychodów netto i kosztów netto.
 - **Firma zwolniona z VAT (`vatPayer = false`):** nie nalicza podatku VAT od przychodów (stawka `ZW`, brutto równe netto, walidacja odrzuca stawki VAT większe od zera), a VAT z faktur kosztowych jest nieodliczalny — kosztem ekonomicznym w bilansie projektu i w widoku **Ekonomia** (`src/utils/finance.ts`, `src/utils/economy.ts`) staje się kwota **brutto**, z przejrzystą informacją i obsługą przełącznika Netto / Brutto.
+- **Globalny roczny limit przychodu (jednakowy dla firm zwolnionych z VAT):** limit przychodu definiowany jest globalnie w **Ustawienia → Firmy** (`GET/PUT /api/vat-limits`, symulacja przez `POST /api/vat-limits/simulate`, zużycie `GET /api/vat-limits/usage`) i dotyczy w jednakowej wysokości każdej firmy ze statusem `vatPayer = false`. Przychód zaliczany jest do roku podatkowego **według terminu płatności transzy**, a przekroczenie lub zbliżanie się do limitu sygnalizowane jest w zestawieniu w widoku **Ekonomia** oraz w ostrzeżeniu `VatLimitNotice` przy tworzeniu/edycji projektów i przetargów.
 - **Zabezpieczenie zmian i kompatybilność:** istniejące rekordy w `app_state.json` bez pola `vatPayer` domyślnie przyjmują `true`; właściciele projektów spoza grona kierowników widzą pola `vatPayer` i `vatExemptionBasis` wyłącznie dla firm przypisanych do swoich projektów.
 
 ---
@@ -638,7 +640,7 @@ Każda firma w rejestrze (**Ustawienia → Firmy**) posiada flagę `vatPayer` (d
 Postęp zadań nadrzędnych oraz całych projektów jest wyliczany deterministycznie oddolnie (bottom-up) po stronie serwera i w przeglądarce (`src/utils/progress.ts`):
 
 - **Zadania liściowe i zadania nadrzędne:** zadanie bez nieanulowanych podzadań zachowuje swój postęp `0–100%` (status `done` zawsze wymusza `100%`), natomiast zadanie nadrzędne dziedziczy ważoną średnią swoich nieanulowanych podzadań (suwak postępu w jego szczegółach jest zablokowany, a ręczna próba modyfikacji przez `PATCH /api/tasks/:id` zwraca kod `400`). Zadania anulowane (`cancelled`) są pomijane w wyliczeniach.
-- **Ważenie i przeliczanie projektu:** administrator wybiera w **Ustawienia → Dostęp i sesje** tryb ważenia (`progress.weighting`): według pracochłonności `estimatedHours` (domyślnie `'estimate'`, z rezerwą na czas trwania zadania lub wagę `1`) albo równe wagi (`'equal'`). Postęp projektu jest wyliczany z zadań najwyższego poziomu po każdej operacji CRUD/kosza na zadaniach oraz przy starcie serwera (`recomputeProjectProgress`) bez podbijania rewizji przeliczonych rodziców.
+- **Ważenie, stan projektu „Oczekujący” i przeliczanie projektu:** administrator wybiera w **Ustawienia → Dostęp i sesje** tryb ważenia (`progress.weighting`): według pracochłonności `estimatedHours` (domyślnie `'estimate'`, z rezerwą na czas trwania zadania lub wagę `1`) albo równe wagi (`'equal'`). Postęp projektu jest wyliczany z zadań najwyższego poziomu po każdej operacji CRUD/kosza na zadaniach oraz przy starcie serwera (`recomputeProjectProgress`) bez podbijania rewizji przeliczonych rodziców. Projekt w stanie **Oczekujący** (`waiting`) aktywuje się automatycznie po przekroczeniu `1%` postępu.
 
 ---
 
@@ -692,8 +694,18 @@ Administrator konfiguruje słownik **Rodzaje projektów** w zakładce **Ustawien
 
 Zakładka **Odbiory częściowe** w oknie finansów projektu (`ProjectFinancialsModal`, `src/utils/finance.ts`) pozwala rozbić projekt na elementy odbierane i rozliczane oddzielnie:
 
-- **Elementy i status VAT firmy:** każdy element (maks. 100 na projekt, wprowadzany ręcznie lub przenoszony ze składowych wygranego przetargu) zawiera nazwę, rodzaj/podrodzaj, kwotę netto i brutto (automatycznie wg statusu płatnika VAT firmy), planowaną datę odbioru oraz status odbioru z datą.
-- **Powiązanie z płatnościami i harmonogramem:** bezpośrednio z elementu można utworzyć transzę płatności (`PaymentTranche.milestoneId`) oraz zadanie w harmonogramie Gantta (`scheduledTaskId`). Przełącznik **Wartość z elementów** synchronizuje wartość bazową projektu z sumą elementów, a przy wyłączonej synchronizacji różnica sum wyświetla nieblokujące ostrzeżenie.
+- **Elementy, podkategorie i status VAT firmy:** każdy element (maks. 100 na projekt, wprowadzany ręcznie lub przenoszony ze składowych wygranego przetargu) obsługuje podkategorie, częściowe wykonanie ilościowe, kwotę netto i brutto (wg statusu płatnika VAT firmy), planowaną datę odbioru oraz status odbioru z datą; szybki podgląd i edycja dostępne są także z poziomu kolumny **Odbiory** w liście projektów.
+- **Powiązanie z płatnościami, pominięcie transzy i harmonogramem:** bezpośrednio z elementu można utworzyć lub powiązać transzę płatności (`PaymentTranche.milestoneId`) z sugestią ilości pozostałej do rozliczenia oraz zadanie w harmonogramie Gantta (`scheduledTaskId`). Oznaczenie transzy jako pominiętej jest uwzględniane w bilansie i podsumowaniach projektu. Przełącznik **Wartość z elementów** synchronizuje wartość bazową projektu z sumą elementów, a przy wyłączonej synchronizacji różnica sum wyświetla nieblokujące ostrzeżenie.
+
+---
+
+## 📑 Przetargi i wyceny branżowe
+
+Moduł **Przetargi** (`?view=tenders`, `src/utils/tenders.ts`, `src/components/TendersView.tsx`) rozszerza ewidencję postępowań o planowanie kosztów podwykonawców i harmonogramu płatności przed wygraniem zamówienia:
+
+- **Wyceny branżowe i oferty podwykonawców:** w formularzu i szczegółach przetargu można rejestrować oferty podwykonawców wraz z bilansem przetargu oraz powiązać składowe ceny własnej oferty z wycenami branżowymi. Oferty są widoczne również w module **Kontrahenci**.
+- **Termin wykonania, płatności częściowe i limit VAT:** przetarg obsługuje planowany termin wykonania oraz harmonogram płatności częściowych (z oceną wpływu na globalny roczny limit przychodu firmy zwolnionej z VAT poprzez `VatLimitNotice`).
+- **Przejście do projektu:** podczas kopiowania wygranego przetargu do nowego projektu powiązane wyceny i składowe przenoszą się jako koszty i wyceny częściowe projektu.
 
 ---
 

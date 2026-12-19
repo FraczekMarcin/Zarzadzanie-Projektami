@@ -19,6 +19,10 @@ import {
 } from '../utils/access';
 import { can } from '../utils/permissions';
 import { canReparent, reconcileParentCompletionOnReparent } from '../utils/taskTree';
+import {
+  buildTaskRemovalPlan,
+  validateRemovalSelection,
+} from '../utils/taskRemovalPlan';
 import { getAppTimezone, getTaskStatuses } from '../utils/variableSettings';
 import {
   getTaskStatusMeta,
@@ -183,9 +187,14 @@ export function useTaskActions({
       task?: Task;
       affectedTasks?: Task[];
       events?: string[];
+      cancelledIds?: string[];
+      removedIds?: string[];
     },
     prevSnapshot?: Task[],
-    options?: { mode?: 'default' | 'cancel' | 'restore' }
+    options?: {
+      mode?: 'default' | 'cancel' | 'restore' | 'cancel_selected' | 'delete_selected';
+      primaryCount?: number;
+    }
   ) => {
     const mode = options?.mode ?? 'default';
     const baseTasks = prevSnapshot || tasksRef.current;
@@ -197,9 +206,17 @@ export function useTaskActions({
     const allReturned = [...(serverTask ? [serverTask] : []), ...affected];
     const allCurrentTasks = tasksRef.current;
 
+    const taskStatuses = getTaskStatuses();
+    const excludedIds = new Set<string>([
+      ...(Array.isArray(data.cancelledIds) ? data.cancelledIds : []),
+      ...(Array.isArray(data.removedIds) ? data.removedIds : []),
+    ]);
+
     const unblockedIds: string[] = [];
     for (const srv of allReturned) {
       if (!srv || !srv.id) continue;
+      if (excludedIds.has(srv.id)) continue;
+      if (isTaskCancelled(srv)) continue;
       const prev = prevById.get(srv.id);
       if (prev && prev.status === 'blocked' && srv.status !== 'blocked') {
         unblockedIds.push(srv.id);
@@ -208,8 +225,6 @@ export function useTaskActions({
     if (unblockedIds.length > 0) {
       markTasksUnblocked(unblockedIds);
     }
-
-    const taskStatuses = getTaskStatuses();
     if (serverTask && serverTask.id) {
       const prevPrimary = prevById.get(serverTask.id);
       const prevClosed = prevPrimary ? isTaskCompleted(prevPrimary, taskStatuses) : false;
@@ -230,6 +245,51 @@ export function useTaskActions({
     }
 
     const events = Array.isArray(data.events) ? data.events.filter(Boolean) : [];
+    const combinedPool = [...allReturned, ...allCurrentTasks];
+    for (const evt of events) {
+      const targetId = resolveEventTaskId(evt, combinedPool, serverTask?.id);
+      logActivity(evt, targetId);
+    }
+
+    let unlockedCount = 0;
+    let shiftedCount = 0;
+    for (const evt of events) {
+      if (/^Odblokowano zadanie\b/i.test(evt)) unlockedCount += 1;
+      else if (/^Przesunięto termin zadania\b/i.test(evt)) shiftedCount += 1;
+    }
+
+    if (mode === 'cancel_selected' || mode === 'delete_selected') {
+      const count =
+        typeof options?.primaryCount === 'number'
+          ? options.primaryCount
+          : mode === 'cancel_selected'
+            ? (data.cancelledIds?.length ?? 0)
+            : (data.removedIds?.length ?? 0);
+      const verb = mode === 'cancel_selected' ? 'Anulowano' : 'Usunięto';
+      const effectiveUnlocked = Math.max(unlockedCount, unblockedIds.length);
+      const message = `${verb} ${count}, odblokowano ${effectiveUnlocked}, przesunięto ${shiftedCount} terminów`;
+      setNotificationToast({
+        message,
+        type: 'success',
+        durationMs: 8000,
+        action:
+          events.length > 0 && onOpenDependencyDetails
+            ? {
+                label: 'Szczegóły',
+                onClick: () =>
+                  onOpenDependencyDetails({
+                    title:
+                      mode === 'cancel_selected'
+                        ? `Skutki anulowania zadań (${count})`
+                        : `Skutki usunięcia zadań (${count})`,
+                    events,
+                  }),
+              }
+            : undefined,
+      });
+      return;
+    }
+
     if (events.length === 0) {
       if (mode === 'cancel' && serverTask) {
         setNotificationToast({
@@ -249,19 +309,6 @@ export function useTaskActions({
         });
       }
       return;
-    }
-
-    const combinedPool = [...allReturned, ...allCurrentTasks];
-    for (const evt of events) {
-      const targetId = resolveEventTaskId(evt, combinedPool, serverTask?.id);
-      logActivity(evt, targetId);
-    }
-
-    let unlockedCount = 0;
-    let shiftedCount = 0;
-    for (const evt of events) {
-      if (/^Odblokowano zadanie\b/i.test(evt)) unlockedCount += 1;
-      else if (/^Przesunięto termin zadania\b/i.test(evt)) shiftedCount += 1;
     }
 
     const isPrimaryClosed = serverTask
@@ -958,7 +1005,145 @@ export function useTaskActions({
     setTaskToDeleteState(target);
   };
 
-  const confirmDeleteTask = async () => {
+  const deleteSelectedTasksOnServer = async (
+    rootTaskId: string,
+    taskIds: string[],
+    baseRevision?: number,
+    expectedRevisions?: Record<string, number>,
+    retryCount = 0
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const targetRev = baseRevision !== undefined ? baseRevision : 1;
+      const res = await fetch(`/api/tasks/${encodeURIComponent(rootTaskId)}/delete-selected`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': String(targetRev),
+        },
+        body: JSON.stringify({
+          taskIds,
+          expectedRevision: targetRev,
+          ...(expectedRevisions ? { expectedRevisions } : {}),
+        }),
+      });
+      if (res.status === 401) {
+        const deviceAuth = await attemptSilentDeviceLogin();
+        if (deviceAuth.ok && retryCount === 0) {
+          return deleteSelectedTasksOnServer(
+            rootTaskId,
+            taskIds,
+            baseRevision,
+            expectedRevisions,
+            retryCount + 1
+          );
+        }
+        if (!deviceAuth.ok) {
+          setIsAuthenticated(false);
+        }
+        return { ok: false, error: 'Sesja wygasła. Zaloguj się ponownie.' };
+      }
+      if (!res.ok) {
+        const parsed = await parseApiErrorResponse(res, 'Nie udało się usunąć wybranych zadań.');
+        return { ok: false, error: parsed.error };
+      }
+      const data = await res.json();
+      if (typeof data.revision === 'number') {
+        applyRevision(data.revision);
+      }
+      const capturedSnapshot = tasksRef.current;
+      const removedIds: string[] = Array.isArray(data.removedIds) ? data.removedIds : taskIds;
+      const removedSet = new Set(removedIds);
+      const serverUpdates = new Map<string, Task>();
+      if (Array.isArray(data.affectedTasks)) {
+        for (const at of data.affectedTasks) {
+          if (at && at.id && !removedSet.has(at.id)) {
+            serverUpdates.set(at.id, at);
+          }
+        }
+      }
+
+      setTasks((prev) =>
+        prev
+          .filter((t) => !removedSet.has(t.id))
+          .map((t) => {
+            const srv = serverUpdates.get(t.id);
+            let nextTask = t;
+            let changed = false;
+
+            if (nextTask.parentId && removedSet.has(nextTask.parentId)) {
+              const { parentId: _omitParent, ...rest } = nextTask;
+              nextTask = rest;
+              changed = true;
+            }
+            if (
+              Array.isArray(nextTask.blockingTaskIds) &&
+              nextTask.blockingTaskIds.some((id) => removedSet.has(id))
+            ) {
+              nextTask = {
+                ...nextTask,
+                blockingTaskIds: nextTask.blockingTaskIds.filter((id) => !removedSet.has(id)),
+              };
+              changed = true;
+            }
+            if (
+              Array.isArray(nextTask.dependencies) &&
+              nextTask.dependencies.some((id) => removedSet.has(id))
+            ) {
+              nextTask = {
+                ...nextTask,
+                dependencies: nextTask.dependencies.filter((id) => !removedSet.has(id)),
+              };
+              changed = true;
+            }
+
+            if (srv) {
+              return mergeServerTaskUpdate(changed ? nextTask : t, srv);
+            }
+            return nextTask;
+          })
+      );
+
+      setSelectedTaskDetail((prev) => {
+        if (!prev) return prev;
+        if (removedSet.has(prev.id)) return null;
+        const srv = serverUpdates.get(prev.id);
+        return srv ? mergeServerTaskUpdate(prev, srv) : prev;
+      });
+
+      const removedCodes = removedIds
+        .map((rid) => capturedSnapshot.find((t) => t.id === rid)?.code || rid)
+        .join(', ');
+      logActivity(
+        `${currentUser.name} usunął wybrane zadania (${removedIds.length}): ${removedCodes}`,
+        rootTaskId
+      );
+
+      applyServerDependencyEffects(
+        {
+          affectedTasks: Array.isArray(data.affectedTasks) ? data.affectedTasks : undefined,
+          events: Array.isArray(data.events) ? data.events : undefined,
+          removedIds,
+        },
+        capturedSnapshot,
+        { mode: 'delete_selected', primaryCount: removedIds.length }
+      );
+
+      if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
+        await fetchFreshState(false);
+      }
+
+      return { ok: true };
+    } catch (err) {
+      const normalized = normalizeSubmitError(
+        err,
+        'Błąd połączenia z serwerem podczas usuwania zadań.'
+      );
+      return { ok: false, error: normalized.error };
+    }
+  };
+
+  const confirmDeleteTask = async (selectedTaskIds?: string[]) => {
     if (!taskToDelete || isDeletingTask) return;
     if (!canDeleteTasks(currentUser)) {
       setDeleteTaskError(
@@ -969,7 +1154,27 @@ export function useTaskActions({
     const taskId = taskToDelete.id;
     setIsDeletingTask(true);
     setDeleteTaskError(null);
-    const result = await deleteTaskOnServer(taskId);
+    let result: { ok: boolean; error?: string };
+    if (Array.isArray(selectedTaskIds)) {
+      if (selectedTaskIds.length === 0) {
+        setIsDeletingTask(false);
+        setDeleteTaskError('Nie wybrano żadnych zadań do usunięcia.');
+        return;
+      }
+      const expectedRevisions: Record<string, number> = {};
+      for (const tid of new Set([taskId, ...selectedTaskIds])) {
+        const found = tasksRef.current.find((t) => t.id === tid);
+        if (found) expectedRevisions[tid] = found.revision || 1;
+      }
+      result = await deleteSelectedTasksOnServer(
+        taskId,
+        selectedTaskIds,
+        taskToDelete.revision || 1,
+        expectedRevisions
+      );
+    } else {
+      result = await deleteTaskOnServer(taskId);
+    }
     setIsDeletingTask(false);
     if (!result.ok) {
       setDeleteTaskError(result.error || 'Nie udało się usunąć zadania.');
@@ -983,10 +1188,24 @@ export function useTaskActions({
     taskId: string,
     reason: string,
     baseRevision?: number,
+    options?: {
+      taskIds?: string[];
+      expectedRevisions?: Record<string, number>;
+    },
     retryCount = 0
   ): Promise<{ ok: boolean; error?: string }> => {
     try {
       const targetRev = baseRevision !== undefined ? baseRevision : 1;
+      const bodyPayload: Record<string, any> = {
+        reason,
+        expectedRevision: targetRev,
+      };
+      if (Array.isArray(options?.taskIds)) {
+        bodyPayload.taskIds = options.taskIds;
+      }
+      if (options?.expectedRevisions) {
+        bodyPayload.expectedRevisions = options.expectedRevisions;
+      }
       const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, {
         method: 'POST',
         credentials: 'same-origin',
@@ -994,15 +1213,12 @@ export function useTaskActions({
           'Content-Type': 'application/json',
           'If-Match': String(targetRev),
         },
-        body: JSON.stringify({
-          reason,
-          expectedRevision: targetRev,
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       if (res.status === 401) {
         const deviceAuth = await attemptSilentDeviceLogin();
         if (deviceAuth.ok && retryCount === 0) {
-          return cancelTaskOnServer(taskId, reason, baseRevision, retryCount + 1);
+          return cancelTaskOnServer(taskId, reason, baseRevision, options, retryCount + 1);
         }
         if (!deviceAuth.ok) {
           setIsAuthenticated(false);
@@ -1043,12 +1259,32 @@ export function useTaskActions({
         });
       }
       const trimmedReason = reason.trim();
-      const taskCode = data.task?.code || capturedSnapshot.find((t) => t.id === taskId)?.code || taskId;
-      logActivity(
-        `${currentUser.name} anulował zadanie [${taskCode}]${trimmedReason ? ` (powód: ${trimmedReason})` : ''}`,
-        taskId
-      );
-      applyServerDependencyEffects(data, capturedSnapshot, { mode: 'cancel' });
+      const isSelectedMode = Array.isArray(options?.taskIds);
+      const cancelledIds: string[] = Array.isArray(data.cancelledIds)
+        ? data.cancelledIds
+        : isSelectedMode
+          ? options!.taskIds!
+          : [taskId];
+      if (isSelectedMode) {
+        const cancelledCodes = cancelledIds
+          .map((cid) => capturedSnapshot.find((t) => t.id === cid)?.code || cid)
+          .join(', ');
+        logActivity(
+          `${currentUser.name} anulował wybrane zadania (${cancelledIds.length}): ${cancelledCodes}${trimmedReason ? ` (powód: ${trimmedReason})` : ''}`,
+          taskId
+        );
+        applyServerDependencyEffects(data, capturedSnapshot, {
+          mode: 'cancel_selected',
+          primaryCount: cancelledIds.length,
+        });
+      } else {
+        const taskCode = data.task?.code || capturedSnapshot.find((t) => t.id === taskId)?.code || taskId;
+        logActivity(
+          `${currentUser.name} anulował zadanie [${taskCode}]${trimmedReason ? ` (powód: ${trimmedReason})` : ''}`,
+          taskId
+        );
+        applyServerDependencyEffects(data, capturedSnapshot, { mode: 'cancel' });
+      }
       if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
         await fetchFreshState(false);
       }
@@ -1078,9 +1314,54 @@ export function useTaskActions({
     setTaskToCancelState(target);
   };
 
-  const confirmCancelTask = async (reason: string) => {
+  const confirmCancelTask = async (reason: string, selectedTaskIds?: string[]) => {
     if (!taskToCancel || isCancellingTask) return;
     const targetProject = projects.find((p) => p.id === taskToCancel.projectId) || null;
+    const isSelectedMode = Array.isArray(selectedTaskIds);
+    if (isSelectedMode) {
+      if (selectedTaskIds.length === 0) {
+        setCancelTaskError('Nie wybrano żadnych zadań do anulowania.');
+        return;
+      }
+      const plan = buildTaskRemovalPlan(tasksRef.current, taskToCancel.id, 'cancel', currentUser, {
+        project: targetProject,
+        taskStatuses: getTaskStatuses(),
+      });
+      const validation = validateRemovalSelection(plan, selectedTaskIds);
+      if (!validation.valid) {
+        setCancelTaskError(validation.error || 'Nieprawidłowy wybór zadań.');
+        return;
+      }
+      for (const tid of selectedTaskIds) {
+        const queued = taskPatchDebounceTimers.current.get(tid);
+        if (queued) {
+          clearTimeout(queued.timer);
+          taskPatchDebounceTimers.current.delete(tid);
+        }
+      }
+      const expectedRevisions: Record<string, number> = {};
+      for (const tid of new Set([taskToCancel.id, ...selectedTaskIds])) {
+        const found = tasksRef.current.find((t) => t.id === tid);
+        if (found) expectedRevisions[tid] = found.revision || 1;
+      }
+      setIsCancellingTask(true);
+      setCancelTaskError(null);
+      const result = await cancelTaskOnServer(
+        taskToCancel.id,
+        reason,
+        taskToCancel.revision || 1,
+        { taskIds: selectedTaskIds, expectedRevisions }
+      );
+      setIsCancellingTask(false);
+      if (!result.ok) {
+        setCancelTaskError(result.error || 'Nie udało się anulować zadania.');
+        return;
+      }
+      setTaskToCancelState(null);
+      setCancelTaskError(null);
+      return;
+    }
+
     if (!canCancelTask(currentUser, taskToCancel, targetProject)) {
       setCancelTaskError('Anulować zadanie może wyłącznie administrator lub osoba przypisana do zadania.');
       return;

@@ -1,26 +1,37 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, Ban, RotateCcw } from 'lucide-react';
-import type { Task, TaskStatusOption } from '../types';
+import type { Project, Task, TaskStatusOption, User } from '../types';
 import { FIELD_LIMITS } from '../utils/access';
 import { computeTaskCancelPreview, computeTaskRestorePreview } from '../utils/taskCancelUi';
+import {
+  buildTaskRemovalPlan,
+  getDefaultSelection,
+} from '../utils/taskRemovalPlan';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { DiscardChangesModal } from './DiscardChangesModal';
+import { TaskRemovalSelector } from './TaskRemovalSelector';
 
 interface TaskCancelModalProps {
   task: Task | null;
   allTasks: readonly Task[];
+  currentUser?: User | null;
+  project?: Project | null;
+  users?: readonly User[];
   taskStatuses?: readonly TaskStatusOption[] | null;
   isSubmitting: boolean;
   error: string | null;
   onClearError?: () => void;
   onClose: () => void;
-  onConfirm: (reason: string) => void | Promise<void>;
+  onConfirm: (reason: string, selectedTaskIds?: string[]) => void | Promise<void>;
 }
 
 export const TaskCancelModal: React.FC<TaskCancelModalProps> = ({
   task,
   allTasks,
+  currentUser,
+  project,
+  users = [],
   taskStatuses,
   isSubmitting,
   error,
@@ -29,12 +40,30 @@ export const TaskCancelModal: React.FC<TaskCancelModalProps> = ({
   onConfirm,
 }) => {
   const [reason, setReason] = useState('');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const panelRef = useRef<HTMLDivElement>(null);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
+  const removalPlan = useMemo(() => {
+    if (!task) return null;
+    return buildTaskRemovalPlan(allTasks, task.id, 'cancel', currentUser ?? null, {
+      project: project ?? null,
+      taskStatuses,
+    });
+  }, [task, allTasks, currentUser, project, taskStatuses]);
+
+  const hasSelector = Boolean(removalPlan && removalPlan.items.length > 1);
+
   useEffect(() => {
     setReason('');
+    if (task && removalPlan) {
+      setSelectedIds(getDefaultSelection(removalPlan));
+    } else {
+      setSelectedIds([]);
+    }
+    // Inicjalizuj zaznaczenie wyłącznie przy otwarciu okna dla nowego zadania
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task?.id]);
 
   const preview = useMemo(
@@ -76,8 +105,15 @@ export const TaskCancelModal: React.FC<TaskCancelModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
-    void onConfirm(reason.trim());
+    if (hasSelector) {
+      if (selectedIds.length === 0) return;
+      void onConfirm(reason.trim(), selectedIds);
+    } else {
+      void onConfirm(reason.trim());
+    }
   };
+
+  const selectedCount = selectedIds.length;
 
   return (
     <div
@@ -90,7 +126,10 @@ export const TaskCancelModal: React.FC<TaskCancelModalProps> = ({
     >
       <div
         ref={panelRef}
-        className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 max-w-md w-full shadow-2xl space-y-3.5 ${flashClassName}`}
+        tabIndex={0}
+        className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 ${
+          hasSelector ? 'max-w-2xl' : 'max-w-md'
+        } w-full max-h-[90vh] overflow-y-auto shadow-2xl space-y-3.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${flashClassName}`}
       >
         <div className="flex items-center gap-2.5 text-slate-800 dark:text-slate-100">
           <Ban className="w-5 h-5 text-slate-600 dark:text-slate-300 shrink-0" aria-hidden="true" />
@@ -139,20 +178,34 @@ export const TaskCancelModal: React.FC<TaskCancelModalProps> = ({
             />
           </div>
 
-          <div
-            className="space-y-1.5 text-xs text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg p-3"
-            data-testid="cancel-task-impact"
-          >
-            {preview.subtasksCount > 0 && (
+          {hasSelector && removalPlan ? (
+            <TaskRemovalSelector
+              plan={removalPlan}
+              selectedIds={selectedIds}
+              onChange={(nextIds) => {
+                setSelectedIds(nextIds);
+                if (error && onClearError) onClearError();
+              }}
+              users={users}
+              taskStatuses={taskStatuses}
+              disabled={isSubmitting}
+            />
+          ) : (
+            <div
+              className="space-y-1.5 text-xs text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg p-3"
+              data-testid="cancel-task-impact"
+            >
+              {preview.subtasksCount > 0 && (
+                <div>
+                  Podzadania do anulowania razem z zadaniem:{' '}
+                  <strong>{preview.subtasksCount}</strong>
+                </div>
+              )}
               <div>
-                Podzadania do anulowania razem z zadaniem:{' '}
-                <strong>{preview.subtasksCount}</strong>
+                Zostaną odblokowane: <strong>{preview.unblockedCount}</strong>
               </div>
-            )}
-            <div>
-              Zostaną odblokowane: <strong>{preview.unblockedCount}</strong>
             </div>
-          </div>
+          )}
 
           {error && (
             <div
@@ -176,11 +229,17 @@ export const TaskCancelModal: React.FC<TaskCancelModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || (hasSelector && selectedCount === 0)}
               className="px-3.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 dark:bg-slate-200 dark:hover:bg-white text-white dark:text-slate-900 disabled:opacity-50 text-xs font-semibold shadow-xs inline-flex items-center gap-1.5"
             >
               <Ban className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{isSubmitting ? 'Anulowanie...' : 'Anuluj zadanie'}</span>
+              <span>
+                {isSubmitting
+                  ? 'Anulowanie...'
+                  : hasSelector
+                    ? `Anuluj zaznaczone (${selectedCount})`
+                    : 'Anuluj zadanie'}
+              </span>
             </button>
           </div>
         </form>
