@@ -1441,6 +1441,11 @@ describe('Ekonomia — testy integracyjne API i synchronizacji z harmonogramem',
     expect(getRowMargin(r1, 'gross')).toBe(83.7);
     expect(getRowMargin(r2, 'net')).toBe(-25);
     expect(getRowMargin(r2, 'gross')).toBe(-1.6);
+    expect(r3.isVatExempt).toBe(true);
+    expect(r3.valueNet).toBe(6000);
+    expect(r3.valueGross).toBe(6000);
+    expect(r3.costsNet).toBe(1230);
+    expect(r3.costsGross).toBe(1230);
     expect(getRowMargin(r3, 'net')).toBe(79.5);
     expect(getRowMargin(r3, 'gross')).toBe(79.5);
     expect(getRowMargin(r4, 'net')).toBeNull();
