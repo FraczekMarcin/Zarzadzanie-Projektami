@@ -734,6 +734,29 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
       await scanView(page, scanResults, 'gantt-compact', 'Harmonogram Gantta: Widok kompaktowy', theme);
       await page.getByRole('button', { name: 'Widok dni' }).click();
 
+      // 1a. Okno potwierdzenia zmiany terminów na Gancie (P130)
+      const draggableGanttBar = page.locator('[data-testid="gantt-task-bar"][data-draggable="true"]').first();
+      if ((await draggableGanttBar.count()) > 0) {
+        const dragTaskId = await draggableGanttBar.getAttribute('data-task-id');
+        if (dragTaskId) {
+          const rightEdge = page.getByTestId(`gantt-handle-right-${dragTaskId}`);
+          const edgeBox = await rightEdge.boundingBox();
+          if (edgeBox) {
+            await page.mouse.move(edgeBox.x + edgeBox.width / 2, edgeBox.y + edgeBox.height / 2);
+            await page.mouse.down();
+            await page.mouse.move(edgeBox.x + edgeBox.width / 2 + 40, edgeBox.y + edgeBox.height / 2, { steps: 5 });
+            await page.mouse.up();
+            const rescheduleDialog = page.getByTestId('gantt-reschedule-dialog');
+            if ((await rescheduleDialog.count()) > 0) {
+              await expect(rescheduleDialog).toBeVisible();
+              await scanView(page, scanResults, 'gantt-reschedule-dialog', 'Harmonogram Gantta: okno zmiany terminów', theme);
+              await page.getByTestId('gantt-reschedule-close').click();
+              await expect(rescheduleDialog).toHaveCount(0);
+            }
+          }
+        }
+      }
+
       // 1b. Wyszukiwarka projektu w podpasku roboczym (otwarta lista wyników i stan pusty)
       const workspaceToolbar = page.getByTestId('workspace-toolbar');
       await expect(page.locator('header').getByRole('combobox', { name: 'Szukaj projektu' })).toHaveCount(0);

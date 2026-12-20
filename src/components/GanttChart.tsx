@@ -30,6 +30,7 @@ import {
   formatWaitingTaskDeadlineText,
   getOrderedTaskStatuses,
   isTaskCancelled,
+  isTaskCompleted,
   isTaskStatusClosed,
 } from '../utils/taskMeta';
 import {
@@ -37,6 +38,17 @@ import {
   getShowCancelledTasksPreference,
   setShowCancelledTasksPreference,
 } from '../utils/taskCancelUi';
+import {
+  buildGanttReschedulePreview,
+  computeDraggedDateRange,
+  formatPolishDateRange,
+  formatPolishDaysCount,
+  pixelsToDeltaDays,
+  type GanttDragMode,
+} from '../utils/ganttDrag';
+import { diffCalendarDays } from '../utils/deadlines';
+import { GanttRescheduleModal } from './GanttRescheduleModal';
+import type { FormSubmitResult } from '../hooks/useFormSubmit';
 
 const ROW_HEIGHT = 56;
 const HEADER_HEIGHT = 64;
@@ -53,6 +65,44 @@ interface GanttChartProps {
   onToggleShowCancelledTasks?: (show: boolean) => void;
   onSelectTask: (task: Task) => void;
   onOpenNewTask: () => void;
+  onRescheduleTask?: (
+    taskId: string,
+    startDate: string,
+    dueDate: string,
+    options?: {
+      baseRevision?: number;
+      expectedRevisions?: Record<string, number>;
+    }
+  ) => Promise<FormSubmitResult<Task>>;
+}
+
+interface ActiveDragSession {
+  pointerId: number;
+  task: Task;
+  mode: GanttDragMode;
+  originClientX: number;
+  originClientY: number;
+  originStartDate: string;
+  originDueDate: string;
+  dayWidthPx: number;
+  hasMovedBeyondThreshold: boolean;
+  captureEl: HTMLElement | null;
+}
+
+interface DragOverlayState {
+  taskId: string;
+  mode: GanttDragMode;
+  startDate: string;
+  dueDate: string;
+  durationDays: number;
+  cursorX: number;
+  cursorY: number;
+}
+
+interface PendingRescheduleState {
+  task: Task;
+  startDate: string;
+  dueDate: string;
 }
 
 export const GanttChart: React.FC<GanttChartProps> = ({
@@ -66,6 +116,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   onToggleShowCancelledTasks,
   onSelectTask,
   onOpenNewTask,
+  onRescheduleTask,
 }) => {
   const isDark = useIsDarkTheme();
   const { taskStatuses: rawTaskStatuses } = useVariables();
@@ -288,6 +339,260 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         break;
     }
   };
+
+  const dragSessionRef = useRef<ActiveDragSession | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const pendingPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
+  const suppressClickTaskIdRef = useRef<string | null>(null);
+  const [dragOverlay, setDragOverlay] = useState<DragOverlayState | null>(null);
+  const [pendingReschedule, setPendingReschedule] = useState<PendingRescheduleState | null>(null);
+
+  const cancelPendingRaf = useCallback(() => {
+    if (dragRafRef.current !== null) {
+      window.cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    pendingPointerRef.current = null;
+  }, []);
+
+  const releaseCapture = useCallback((session: ActiveDragSession | null) => {
+    if (!session?.captureEl) return;
+    try {
+      if (
+        typeof session.captureEl.hasPointerCapture === 'function' &&
+        session.captureEl.hasPointerCapture(session.pointerId)
+      ) {
+        session.captureEl.releasePointerCapture(session.pointerId);
+      }
+    } catch {
+      // Ignore synthetic pointer capture release errors
+    }
+  }, []);
+
+  const cancelActiveDrag = useCallback(() => {
+    cancelPendingRaf();
+    const session = dragSessionRef.current;
+    dragSessionRef.current = null;
+    releaseCapture(session);
+    setDragOverlay(null);
+  }, [cancelPendingRaf, releaseCapture]);
+
+  useEffect(() => {
+    return () => {
+      cancelPendingRaf();
+      releaseCapture(dragSessionRef.current);
+      dragSessionRef.current = null;
+    };
+  }, [cancelPendingRaf, releaseCapture]);
+
+  useEffect(() => {
+    if (!dragOverlay) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelActiveDrag();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [dragOverlay, cancelActiveDrag]);
+
+  const handleBarPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLElement>, task: Task, mode: GanttDragMode) => {
+      if (e.button !== 0 || pendingReschedule) return;
+      e.stopPropagation();
+      const target = e.currentTarget;
+      const cellEl = target.closest('[data-testid="gantt-timeline-cell"]') as HTMLElement | null;
+      const measuredCellWidth = cellEl ? cellEl.getBoundingClientRect().width : 0;
+      const effectiveDayWidthPx =
+        totalDays > 0 && measuredCellWidth > 0 ? measuredCellWidth / totalDays : dayColWidth;
+
+      try {
+        if (typeof target.setPointerCapture === 'function') {
+          target.setPointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore synthetic pointer capture errors
+      }
+
+      const originStart = task.startDate;
+      const originDue = task.dueDate;
+      const originDuration = Math.max(
+        1,
+        (diffCalendarDays(originDue, originStart) ?? (task.durationDays || 1) - 1) + 1
+      );
+
+      dragSessionRef.current = {
+        pointerId: e.pointerId,
+        task,
+        mode,
+        originClientX: e.clientX,
+        originClientY: e.clientY,
+        originStartDate: originStart,
+        originDueDate: originDue,
+        dayWidthPx: effectiveDayWidthPx,
+        hasMovedBeyondThreshold: false,
+        captureEl: target,
+      };
+
+      setDragOverlay({
+        taskId: task.id,
+        mode,
+        startDate: originStart,
+        dueDate: originDue,
+        durationDays: originDuration,
+        cursorX: e.clientX,
+        cursorY: e.clientY,
+      });
+    },
+    [dayColWidth, pendingReschedule, totalDays]
+  );
+
+  const handleBarPointerMove = useCallback((e: React.PointerEvent<HTMLElement>) => {
+    const session = dragSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+
+    const deltaPx = e.clientX - session.originClientX;
+    if (Math.abs(deltaPx) >= 4) {
+      session.hasMovedBeyondThreshold = true;
+    }
+
+    pendingPointerRef.current = { clientX: e.clientX, clientY: e.clientY };
+    if (dragRafRef.current !== null) return;
+
+    dragRafRef.current = window.requestAnimationFrame(() => {
+      dragRafRef.current = null;
+      const active = dragSessionRef.current;
+      const latest = pendingPointerRef.current;
+      pendingPointerRef.current = null;
+      if (!active || !latest) return;
+
+      const deltaDays = pixelsToDeltaDays(latest.clientX - active.originClientX, active.dayWidthPx);
+      const range = computeDraggedDateRange(
+        active.originStartDate,
+        active.originDueDate,
+        active.mode,
+        deltaDays
+      );
+
+      setDragOverlay({
+        taskId: active.task.id,
+        mode: active.mode,
+        startDate: range.startDate,
+        dueDate: range.dueDate,
+        durationDays: range.durationDays,
+        cursorX: latest.clientX,
+        cursorY: latest.clientY,
+      });
+    });
+  }, []);
+
+  const handleBarPointerUp = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      const session = dragSessionRef.current;
+      if (!session || session.pointerId !== e.pointerId) return;
+      e.stopPropagation();
+      cancelPendingRaf();
+      dragSessionRef.current = null;
+      releaseCapture(session);
+
+      const deltaPx = e.clientX - session.originClientX;
+      if (Math.abs(deltaPx) >= 4) {
+        session.hasMovedBeyondThreshold = true;
+      }
+
+      const deltaDays = pixelsToDeltaDays(deltaPx, session.dayWidthPx);
+      const range = computeDraggedDateRange(
+        session.originStartDate,
+        session.originDueDate,
+        session.mode,
+        deltaDays
+      );
+
+      setDragOverlay(null);
+
+      if (session.hasMovedBeyondThreshold) {
+        suppressClickTaskIdRef.current = session.task.id;
+        window.setTimeout(() => {
+          if (suppressClickTaskIdRef.current === session.task.id) {
+            suppressClickTaskIdRef.current = null;
+          }
+        }, 0);
+      }
+
+      // Zmiana 0 dni nie otwiera okna
+      if (
+        range.startDate === session.originStartDate &&
+        range.dueDate === session.originDueDate
+      ) {
+        return;
+      }
+
+      setPendingReschedule({
+        task: session.task,
+        startDate: range.startDate,
+        dueDate: range.dueDate,
+      });
+    },
+    [cancelPendingRaf, releaseCapture]
+  );
+
+  const handleBarPointerCancel = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      const session = dragSessionRef.current;
+      if (!session || session.pointerId !== e.pointerId) return;
+      cancelActiveDrag();
+    },
+    [cancelActiveDrag]
+  );
+
+  const handleAcceptReschedule = useCallback(
+    async (
+      taskId: string,
+      startDate: string,
+      dueDate: string,
+      expectedRevisions: Record<string, number>
+    ): Promise<FormSubmitResult<Task>> => {
+      if (!onRescheduleTask) {
+        return { ok: false, error: 'Zapis terminów nie jest dostępny.' };
+      }
+      const targetTask = tasks.find((t) => t.id === taskId);
+      return onRescheduleTask(taskId, startDate, dueDate, {
+        baseRevision: targetTask?.revision,
+        expectedRevisions,
+      });
+    },
+    [onRescheduleTask, tasks]
+  );
+
+  const activePreviewSource = dragOverlay
+    ? {
+        taskId: dragOverlay.taskId,
+        startDate: dragOverlay.startDate,
+        dueDate: dragOverlay.dueDate,
+      }
+    : pendingReschedule
+      ? {
+          taskId: pendingReschedule.task.id,
+          startDate: pendingReschedule.startDate,
+          dueDate: pendingReschedule.dueDate,
+        }
+      : null;
+
+  const activePreview = useMemo(() => {
+    if (!activePreviewSource) return null;
+    return buildGanttReschedulePreview(
+      tasks,
+      activePreviewSource.taskId,
+      activePreviewSource.startDate,
+      activePreviewSource.dueDate,
+      orderedStatuses
+    );
+  }, [activePreviewSource, tasks, orderedStatuses]);
+
+  const isDragging = Boolean(dragOverlay);
 
   const handleTaskItemFocus = (e: React.FocusEvent<HTMLElement>) => {
     const el = e.currentTarget;
@@ -601,7 +906,14 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                 const isWaiting = task.status === 'waiting';
                 const isCancelled = isTaskCancelled(task);
                 const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
+                const isCompleted = isTaskCompleted(task, orderedStatuses);
                 const isBlocked = !isCancelled && task.status === 'blocked';
+                const canEditTask =
+                  currentUser === null
+                    ? false
+                    : currentUser === undefined
+                      ? true
+                      : can(currentUser, 'tasks.edit', { type: 'task', task, project: taskProject });
                 const isOverdue =
                   !isWaiting &&
                   !isClosed &&
@@ -611,27 +923,45 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                   !isCancelled && isApproachingOfficialDeadline(task, undefined, orderedStatuses);
                 const businessDaysRemaining = getBusinessDaysRemaining(task.dueDate);
 
-                const sIdx = daysList.findIndex((d) => d.dateStr === task.startDate);
-                const eIdx = daysList.findIndex((d) => d.dateStr === task.dueDate);
+                const previewChange = activePreview?.changesById.get(task.id);
+                const displayStartDate = previewChange ? previewChange.startDate : task.startDate;
+                const displayDueDate = previewChange ? previewChange.dueDate : task.dueDate;
+
+                const sIdx = daysList.findIndex((d) => d.dateStr === displayStartDate);
+                const eIdx = daysList.findIndex((d) => d.dateStr === displayDueDate);
                 const startOffset =
                   sIdx !== -1
                     ? sIdx
                     : Math.max(
                         0,
                         Math.floor(
-                          (parseIsoDate(task.startDate).getTime() - minDate.getTime()) /
+                          (parseIsoDate(displayStartDate).getTime() - minDate.getTime()) /
                             (1000 * 60 * 60 * 24)
                         )
                       );
                 const durationDays =
                   eIdx !== -1 && eIdx >= startOffset
                     ? eIdx - startOffset + 1
-                    : Math.max(1, task.durationDays || 1);
+                    : Math.max(
+                        1,
+                        (diffCalendarDays(displayDueDate, displayStartDate) ??
+                          (task.durationDays || 1) - 1) + 1
+                      );
 
                 const leftPercent = totalDays > 0 ? Math.max(0, (startOffset / totalDays) * 100) : 0;
                 const widthPercent =
                   totalDays > 0 ? Math.min(100 - leftPercent, (durationDays / totalDays) * 100) : 0;
                 const isMilestone = task.type === 'milestone';
+                const canDrag = !isMilestone && !isCancelled && !isCompleted && canEditTask;
+                const isDraggedSelf = dragOverlay?.taskId === task.id;
+                const previewRingClass =
+                  previewChange?.reason === 'self'
+                    ? 'ring-2 ring-sky-500 border-sky-400 z-20'
+                    : previewChange?.reason === 'subtask'
+                      ? 'ring-2 ring-amber-500 border-amber-400 z-20'
+                      : previewChange?.reason === 'successor'
+                        ? 'ring-2 ring-emerald-500 border-emerald-400 z-20'
+                        : '';
 
                 return (
                   <div
@@ -889,149 +1219,210 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                         </div>
                       ) : (
                         <div
-                          role="button"
-                          tabIndex={0}
-                          data-testid="gantt-task-bar"
+                          data-testid={`gantt-bar-${task.id}`}
                           data-task-id={task.id}
-                          data-cancelled={isCancelled ? 'true' : undefined}
-                          data-start-date={task.startDate}
-                          data-due-date={task.dueDate}
-                          data-duration-days={String(task.durationDays || 1)}
+                          data-reschedule-preview={previewChange?.reason}
                           style={{
                             left: `${leftPercent}%`,
                             width: `${Math.max(2.2, widthPercent)}%`,
                           }}
-                          onClick={() => onSelectTask(task)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              onSelectTask(task);
-                            }
-                          }}
-                          aria-label={`Pasek zadania ${task.code}: ${task.title}`}
-                          title={
-                            isCancelled
-                              ? `Anulowano ${formatTaskCancelledDate(task)}`
-                              : isWaiting
-                                ? formatWaitingTaskDeadlineText(task.durationDays)
-                                : undefined
-                          }
-                          className={`absolute h-9 rounded-md cursor-pointer transition-all hover:ring-2 hover:ring-sky-400 shadow-xs flex items-center overflow-hidden border text-[11px] font-medium group/bar ${
-                            isCancelled
-                              ? 'border-slate-400 dark:border-slate-600 text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800'
-                              : isBlocked
-                                ? 'task-blocked-style border-slate-400 !text-slate-800'
-                                : isOverdue
-                                  ? 'border-rose-500 ring-2 ring-rose-500/80 bg-slate-800 text-white'
-                                  : isWaiting
-                                    ? 'border-purple-400 bg-purple-800 text-white'
-                                    : 'border-slate-300/80 bg-slate-700 text-white'
-                          } ${isOfficialWarning ? 'animate-official-deadline' : ''}`}
+                          className={`absolute h-9 rounded-md ${
+                            isDragging || previewChange ? 'transition-none' : 'transition-all'
+                          } ${previewChange ? 'z-20' : ''}`}
                         >
-                          {isCancelled && (
-                            <svg
-                              aria-hidden="true"
-                              className="absolute inset-0 w-full h-full pointer-events-none"
-                            >
-                              <rect
-                                width="100%"
-                                height="100%"
-                                fill={
-                                  isDark
-                                    ? 'url(#gantt-cancelled-hatch-dark)'
-                                    : 'url(#gantt-cancelled-hatch-light)'
-                                }
-                              />
-                            </svg>
-                          )}
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            data-testid="gantt-task-bar"
+                            data-task-id={task.id}
+                            data-cancelled={isCancelled ? 'true' : undefined}
+                            data-start-date={displayStartDate}
+                            data-due-date={displayDueDate}
+                            data-duration-days={String(durationDays)}
+                            data-draggable={canDrag ? 'true' : 'false'}
+                            onPointerDown={
+                              canDrag
+                                ? (e) => handleBarPointerDown(e, task, 'move')
+                                : undefined
+                            }
+                            onPointerMove={canDrag ? handleBarPointerMove : undefined}
+                            onPointerUp={canDrag ? handleBarPointerUp : undefined}
+                            onPointerCancel={canDrag ? handleBarPointerCancel : undefined}
+                            onClick={() => {
+                              if (suppressClickTaskIdRef.current === task.id) {
+                                suppressClickTaskIdRef.current = null;
+                                return;
+                              }
+                              onSelectTask(task);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                onSelectTask(task);
+                              }
+                            }}
+                            aria-label={`Pasek zadania ${task.code}: ${task.title}`}
+                            title={
+                              isCancelled
+                                ? `Anulowano ${formatTaskCancelledDate(task)}`
+                                : isWaiting
+                                  ? formatWaitingTaskDeadlineText(task.durationDays)
+                                  : undefined
+                            }
+                            className={`relative w-full h-full rounded-md ${
+                              canDrag
+                                ? isDraggedSelf && dragOverlay?.mode === 'move'
+                                  ? 'cursor-grabbing touch-none'
+                                  : 'cursor-grab active:cursor-grabbing touch-none'
+                                : 'cursor-pointer'
+                            } ${
+                              isDragging || previewChange ? 'transition-none' : 'transition-all'
+                            } hover:ring-2 hover:ring-sky-400 shadow-xs flex items-center overflow-hidden border text-[11px] font-medium group/bar ${
+                              isCancelled
+                                ? 'border-slate-400 dark:border-slate-600 text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800'
+                                : isBlocked
+                                  ? 'task-blocked-style border-slate-400 !text-slate-800'
+                                  : isOverdue
+                                    ? 'border-rose-500 ring-2 ring-rose-500/80 bg-slate-800 text-white'
+                                    : isWaiting
+                                      ? 'border-purple-400 bg-purple-800 text-white'
+                                      : 'border-slate-300/80 bg-slate-700 text-white'
+                            } ${previewRingClass} ${isOfficialWarning && !previewChange ? 'animate-official-deadline' : ''}`}
+                          >
+                            {isCancelled && (
+                              <svg
+                                aria-hidden="true"
+                                className="absolute inset-0 w-full h-full pointer-events-none"
+                              >
+                                <rect
+                                  width="100%"
+                                  height="100%"
+                                  fill={
+                                    isDark
+                                      ? 'url(#gantt-cancelled-hatch-dark)'
+                                      : 'url(#gantt-cancelled-hatch-light)'
+                                  }
+                                />
+                              </svg>
+                            )}
 
-                          {/* Completed Progress fill (if not blocked and not cancelled) */}
-                          {!isBlocked && !isCancelled && (
-                            <div
-                              style={{ width: `${task.progress}%` }}
-                              className={`h-full absolute left-0 top-0 transition-all ${
-                                isClosed
-                                  ? 'bg-emerald-700'
-                                  : isWaiting
-                                    ? 'bg-purple-700'
-                                    : isOverdue
-                                      ? 'bg-rose-700'
-                                      : task.priority === 'critical'
+                            {/* Completed Progress fill (if not blocked and not cancelled) */}
+                            {!isBlocked && !isCancelled && (
+                              <div
+                                style={{ width: `${task.progress}%` }}
+                                className={`h-full absolute left-0 top-0 ${
+                                  isDragging || previewChange ? 'transition-none' : 'transition-all'
+                                } ${
+                                  isClosed
+                                    ? 'bg-emerald-700'
+                                    : isWaiting
+                                      ? 'bg-purple-700'
+                                      : isOverdue
                                         ? 'bg-rose-700'
-                                        : 'bg-sky-700'
-                              }`}
-                            />
-                          )}
+                                        : task.priority === 'critical'
+                                          ? 'bg-rose-700'
+                                          : 'bg-sky-700'
+                                }`}
+                              />
+                            )}
 
-                          {/* Content inside bar with project name */}
-                          <div className="relative z-10 px-2 flex items-center justify-between w-full min-w-0">
-                            <div className="flex flex-col min-w-0 leading-tight">
-                              <div className="flex items-center gap-1 min-w-0">
-                                {isCancelled && (
-                                  <>
-                                    <Ban className="w-3 h-3 text-slate-800 dark:text-slate-100 shrink-0" aria-hidden="true" />
-                                    <span className="text-[9px] font-bold uppercase tracking-tight bg-slate-200/90 dark:bg-slate-700/90 text-slate-900 dark:text-slate-100 px-1 rounded shrink-0">
-                                      Anulowane
+                            {/* Content inside bar with project name */}
+                            <div
+                              className={`relative z-10 ${
+                                canDrag ? 'px-2.5' : 'px-2'
+                              } flex items-center justify-between w-full min-w-0 pointer-events-none`}
+                            >
+                              <div className="flex flex-col min-w-0 leading-tight">
+                                <div className="flex items-center gap-1 min-w-0">
+                                  {isCancelled && (
+                                    <>
+                                      <Ban className="w-3 h-3 text-slate-800 dark:text-slate-100 shrink-0" aria-hidden="true" />
+                                      <span className="text-[9px] font-bold uppercase tracking-tight bg-slate-200/90 dark:bg-slate-700/90 text-slate-900 dark:text-slate-100 px-1 rounded shrink-0">
+                                        Anulowane
+                                      </span>
+                                    </>
+                                  )}
+                                  {isBlocked && (
+                                    <Lock className="w-3 h-3 text-rose-700 shrink-0" aria-hidden="true" />
+                                  )}
+                                  {task.isOfficialDeadline && !isCancelled && (
+                                    <ShieldAlert
+                                      className="w-3 h-3 text-rose-200 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                  {isOverdue && (
+                                    <span
+                                      className="bg-rose-700 text-white text-[9px] font-bold px-1 rounded shrink-0 mr-1"
+                                      title="Zadanie przeterminowane!"
+                                    >
+                                      Po terminie
                                     </span>
-                                  </>
-                                )}
-                                {isBlocked && (
-                                  <Lock className="w-3 h-3 text-rose-700 shrink-0" aria-hidden="true" />
-                                )}
-                                {task.isOfficialDeadline && !isCancelled && (
-                                  <ShieldAlert
-                                    className="w-3 h-3 text-rose-200 shrink-0"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                                {isOverdue && (
+                                  )}
                                   <span
-                                    className="bg-rose-700 text-white text-[9px] font-bold px-1 rounded shrink-0 mr-1"
-                                    title="Zadanie przeterminowane!"
+                                    className={`truncate font-semibold text-[11px] ${
+                                      isCancelled
+                                        ? 'line-through text-slate-900 dark:text-slate-100'
+                                        : 'drop-shadow-xs'
+                                    }`}
                                   >
-                                    Po terminie
+                                    {task.title}
+                                  </span>
+                                </div>
+                                {taskProject && (
+                                  <span
+                                    className={`truncate text-[9px] font-mono ${
+                                      isCancelled
+                                        ? 'text-slate-700 dark:text-slate-300'
+                                        : isBlocked
+                                          ? 'text-slate-800'
+                                          : 'opacity-95 drop-shadow-xs text-white'
+                                    }`}
+                                  >
+                                    [{taskProject.key}] {getProjectDisplayName(taskProject)}
                                   </span>
                                 )}
-                                <span
-                                  className={`truncate font-semibold text-[11px] ${
-                                    isCancelled
-                                      ? 'line-through text-slate-900 dark:text-slate-100'
-                                      : 'drop-shadow-xs'
-                                  }`}
-                                >
-                                  {task.title}
-                                </span>
                               </div>
-                              {taskProject && (
-                                <span
-                                  className={`truncate text-[9px] font-mono ${
-                                    isCancelled
-                                      ? 'text-slate-700 dark:text-slate-300'
-                                      : isBlocked
-                                        ? 'text-slate-800'
-                                        : 'opacity-95 drop-shadow-xs text-white'
-                                  }`}
-                                >
-                                  [{taskProject.key}] {getProjectDisplayName(taskProject)}
-                                </span>
-                              )}
+                              <span
+                                className={`font-mono tabular-nums text-[10px] ml-1.5 shrink-0 self-center ${
+                                  isCancelled ? 'text-slate-800 dark:text-slate-200' : 'opacity-95'
+                                }`}
+                              >
+                                {durationDays}d
+                              </span>
                             </div>
-                            <span
-                              className={`font-mono tabular-nums text-[10px] ml-1.5 shrink-0 self-center ${
-                                isCancelled ? 'text-slate-800 dark:text-slate-200' : 'opacity-95'
-                              }`}
-                            >
-                              {durationDays}d
-                            </span>
                           </div>
+
+                          {canDrag && (
+                            <>
+                              <div
+                                data-testid={`gantt-handle-left-${task.id}`}
+                                aria-hidden="true"
+                                onPointerDown={(e) => handleBarPointerDown(e, task, 'resize-start')}
+                                onPointerMove={handleBarPointerMove}
+                                onPointerUp={handleBarPointerUp}
+                                onPointerCancel={handleBarPointerCancel}
+                                className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize touch-none z-20 rounded-l-md hover:bg-white/30"
+                              />
+                              <div
+                                data-testid={`gantt-handle-right-${task.id}`}
+                                aria-hidden="true"
+                                onPointerDown={(e) => handleBarPointerDown(e, task, 'resize-end')}
+                                onPointerMove={handleBarPointerMove}
+                                onPointerUp={handleBarPointerUp}
+                                onPointerCancel={handleBarPointerCancel}
+                                className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize touch-none z-20 rounded-r-md hover:bg-white/30"
+                              />
+                            </>
+                          )}
                         </div>
                       )}
 
                       {/* Project name information on hover */}
-                      {taskProject && (
+                      {taskProject && !isDragging && (
                         <div
                           style={{ left: `${leftPercent + widthPercent}%` }}
-                          className="absolute ml-2 hidden group-hover:flex items-center gap-1.5 z-20"
+                          className="absolute ml-2 hidden group-hover:flex items-center gap-1.5 z-20 pointer-events-none"
                         >
                           <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 px-2 py-0.5 rounded text-[11px] shadow-md transition-colors whitespace-nowrap font-medium">
                             <Briefcase
@@ -1060,6 +1451,35 @@ export const GanttChart: React.FC<GanttChartProps> = ({
           </div>
         </div>
       </ScrollRegion>
+
+      {dragOverlay && (
+        <div
+          data-testid="gantt-drag-tooltip"
+          style={{
+            left: dragOverlay.cursorX + 14,
+            top: Math.max(8, dragOverlay.cursorY - 38),
+          }}
+          className="fixed z-50 pointer-events-none rounded-md border border-slate-700 bg-slate-900 text-white px-2.5 py-1 text-[11px] font-mono tabular-nums shadow-lg whitespace-nowrap"
+        >
+          {formatPolishDateRange(dragOverlay.startDate, dragOverlay.dueDate)} ·{' '}
+          {formatPolishDaysCount(dragOverlay.durationDays)}
+        </div>
+      )}
+
+      <GanttRescheduleModal
+        task={pendingReschedule?.task ?? null}
+        allTasks={tasks}
+        taskStatuses={orderedStatuses}
+        startDate={pendingReschedule?.startDate ?? ''}
+        dueDate={pendingReschedule?.dueDate ?? ''}
+        onDatesChange={(nextStart, nextDue) =>
+          setPendingReschedule((prev) =>
+            prev ? { ...prev, startDate: nextStart, dueDate: nextDue } : prev
+          )
+        }
+        onCancel={() => setPendingReschedule(null)}
+        onAccept={handleAcceptReschedule}
+      />
     </ViewShell>
   );
 };

@@ -1,0 +1,159 @@
+import type { Task, TaskStatusOption } from '../types/index.js';
+import { addCalendarDaysIso, diffCalendarDays } from './deadlines.js';
+import { planReschedule, type TaskRescheduleChange, type TaskRescheduleReason } from './taskReschedule.js';
+
+export type GanttDragMode = 'move' | 'resize-start' | 'resize-end';
+
+export interface DraggedDateRange {
+  startDate: string;
+  dueDate: string;
+  durationDays: number;
+  deltaDays: number;
+}
+
+export interface ReschedulePreviewItem {
+  id: string;
+  code: string;
+  title: string;
+  reason: TaskRescheduleReason;
+  oldStartDate: string;
+  oldDueDate: string;
+  newStartDate: string;
+  newDueDate: string;
+}
+
+export interface GanttReschedulePreview {
+  changes: TaskRescheduleChange[];
+  changesById: Map<string, TaskRescheduleChange>;
+  affectedItems: ReschedulePreviewItem[];
+  durationDays: number | null;
+  error?: string;
+}
+
+function isValidIsoDate(value: string): boolean {
+  return diffCalendarDays(value, value) !== null;
+}
+
+/**
+ * Converts a horizontal drag delta in pixels into whole snapped calendar days
+ * according to the current rendered width of a single day column.
+ */
+export function pixelsToDeltaDays(deltaPx: number, dayWidthPx: number): number {
+  if (!Number.isFinite(deltaPx) || !Number.isFinite(dayWidthPx) || dayWidthPx <= 0) {
+    return 0;
+  }
+  const snapped = Math.round(deltaPx / dayWidthPx);
+  return snapped === 0 ? 0 : snapped;
+}
+
+/**
+ * Computes snapped start/due dates for a Gantt bar drag operation.
+ * - 'move': shifts both start and due by deltaDays, keeping duration.
+ * - 'resize-start': moves startDate, clamped to <= dueDate (min 1 day).
+ * - 'resize-end': moves dueDate, clamped to >= startDate (min 1 day).
+ */
+export function computeDraggedDateRange(
+  originStartDate: string,
+  originDueDate: string,
+  mode: GanttDragMode,
+  rawDeltaDays: number
+): DraggedDateRange {
+  const safeStart = originStartDate.trim();
+  const safeDue = originDueDate.trim();
+  if (!isValidIsoDate(safeStart) || !isValidIsoDate(safeDue)) {
+    return {
+      startDate: safeStart,
+      dueDate: safeDue,
+      durationDays: 1,
+      deltaDays: 0,
+    };
+  }
+
+  const delta = Number.isFinite(rawDeltaDays) ? Math.trunc(rawDeltaDays) : 0;
+
+  if (mode === 'move') {
+    const startDate = addCalendarDaysIso(safeStart, delta);
+    const dueDate = addCalendarDaysIso(safeDue, delta);
+    const durationDays = Math.max(1, (diffCalendarDays(dueDate, startDate) ?? 0) + 1);
+    return { startDate, dueDate, durationDays, deltaDays: delta };
+  }
+
+  if (mode === 'resize-start') {
+    const candidateStart = addCalendarDaysIso(safeStart, delta);
+    const startDate = candidateStart > safeDue ? safeDue : candidateStart;
+    const effectiveDelta = diffCalendarDays(startDate, safeStart) ?? 0;
+    const durationDays = Math.max(1, (diffCalendarDays(safeDue, startDate) ?? 0) + 1);
+    return { startDate, dueDate: safeDue, durationDays, deltaDays: effectiveDelta };
+  }
+
+  // resize-end
+  const candidateDue = addCalendarDaysIso(safeDue, delta);
+  const dueDate = candidateDue < safeStart ? safeStart : candidateDue;
+  const effectiveDelta = diffCalendarDays(dueDate, safeDue) ?? 0;
+  const durationDays = Math.max(1, (diffCalendarDays(dueDate, safeStart) ?? 0) + 1);
+  return { startDate: safeStart, dueDate, durationDays, deltaDays: effectiveDelta };
+}
+
+/**
+ * Computes client-side live preview of rescheduling a task, its subtasks,
+ * and blocked successors using the shared `planReschedule` helper.
+ */
+export function buildGanttReschedulePreview(
+  tasks: readonly Task[],
+  taskId: string,
+  newStartDate: string,
+  newDueDate: string,
+  statuses?: readonly TaskStatusOption[] | null
+): GanttReschedulePreview {
+  const plan = planReschedule(tasks, taskId, newStartDate, newDueDate, { statuses });
+  const changesById = new Map<string, TaskRescheduleChange>();
+  const taskById = new Map<string, Task>();
+  for (const t of tasks) {
+    if (t && t.id) taskById.set(t.id, t);
+  }
+
+  const affectedItems: ReschedulePreviewItem[] = [];
+  for (const change of plan.changes) {
+    changesById.set(change.id, change);
+    if (change.reason === 'self') continue;
+    const original = taskById.get(change.id);
+    if (!original) continue;
+    affectedItems.push({
+      id: change.id,
+      code: original.code || original.id,
+      title: original.title || 'Zadanie',
+      reason: change.reason,
+      oldStartDate: original.startDate,
+      oldDueDate: original.dueDate,
+      newStartDate: change.startDate,
+      newDueDate: change.dueDate,
+    });
+  }
+
+  const startTrimmed = newStartDate.trim();
+  const dueTrimmed = newDueDate.trim();
+  const diff =
+    isValidIsoDate(startTrimmed) && isValidIsoDate(dueTrimmed)
+      ? diffCalendarDays(dueTrimmed, startTrimmed)
+      : null;
+  const durationDays = diff !== null && diff >= 0 ? diff + 1 : null;
+
+  return {
+    changes: plan.changes,
+    changesById,
+    affectedItems,
+    durationDays,
+    error: plan.error,
+  };
+}
+
+export function formatPolishDaysCount(days: number): string {
+  const abs = Math.abs(Math.trunc(days));
+  if (abs === 1) return `${days} dzień`;
+  return `${days} dni`;
+}
+
+export function formatPolishDateRange(startDate: string, dueDate: string): string {
+  if (startDate === dueDate) return startDate;
+  return `${startDate} – ${dueDate}`;
+}

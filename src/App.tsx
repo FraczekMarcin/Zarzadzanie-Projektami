@@ -696,6 +696,7 @@ export default function App() {
     handleUpdateProgress,
     handleUpdateTaskFields,
     handleReparentTask,
+    rescheduleTaskOnServer,
     handleAddComment,
   } = useTaskActions({
     tasks,
@@ -2069,6 +2070,7 @@ export default function App() {
               onToggleShowCancelledTasks={handleToggleShowCancelledTasks}
               onSelectTask={handleSelectTask}
               onOpenNewTask={() => handleOpenNewTask()}
+              onRescheduleTask={rescheduleTaskOnServer}
             />
           )}
 

@@ -1979,9 +1979,129 @@ export function useTaskActions({
     return { ok: true, status: result.status, data: savedComment };
   };
 
+  const rescheduleTaskOnServer = async (
+    taskId: string,
+    startDate: string,
+    dueDate: string,
+    options?: {
+      baseRevision?: number;
+      expectedRevisions?: Record<string, number>;
+    },
+    retryCount = 0
+  ): Promise<FormSubmitResult<Task>> => {
+    const capturedSnapshot = tasksRef.current;
+    const currentTask = capturedSnapshot.find((t) => t.id === taskId);
+    const targetRev =
+      options?.baseRevision ??
+      (currentTask && typeof currentTask.revision === 'number' ? currentTask.revision : 1);
+
+    try {
+      const payload: Record<string, unknown> = {
+        startDate,
+        dueDate,
+        expectedRevision: targetRev,
+      };
+      if (options?.expectedRevisions && Object.keys(options.expectedRevisions).length > 0) {
+        payload.expectedRevisions = options.expectedRevisions;
+      }
+
+      const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/reschedule`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': String(targetRev),
+        },
+        body: JSON.stringify(payload),
+      });
+
+      if (res.status === 401) {
+        const deviceAuth = await attemptSilentDeviceLogin();
+        if (deviceAuth.ok && retryCount === 0) {
+          return rescheduleTaskOnServer(taskId, startDate, dueDate, options, retryCount + 1);
+        }
+        if (!deviceAuth.ok) {
+          setIsAuthenticated(false);
+        }
+        return {
+          ok: false,
+          status: 401,
+          error: 'Sesja wygasła. Zaloguj się ponownie.',
+        };
+      }
+
+      if (!res.ok) {
+        const parsed = await parseApiErrorResponse(
+          res,
+          'Nie udało się zapisać zmiany terminów zadania na serwerze.'
+        );
+        return {
+          ok: false,
+          status: res.status,
+          error: parsed.error,
+          field: parsed.field,
+        };
+      }
+
+      const data = await res.json();
+      if (typeof data.revision === 'number') {
+        applyRevision(data.revision);
+      }
+
+      const serverUpdates = new Map<string, Task>();
+      if (data.task && data.task.id) {
+        serverUpdates.set(data.task.id, data.task);
+      }
+      if (Array.isArray(data.affectedTasks)) {
+        for (const at of data.affectedTasks) {
+          if (at && at.id) {
+            serverUpdates.set(at.id, at);
+          }
+        }
+      }
+
+      if (serverUpdates.size > 0) {
+        setTasks((prev) =>
+          prev.map((t) => {
+            const srv = serverUpdates.get(t.id);
+            return srv ? mergeServerTaskUpdate(t, srv) : t;
+          })
+        );
+        setSelectedTaskDetail((prev) => {
+          if (!prev) return prev;
+          const srv = serverUpdates.get(prev.id);
+          return srv ? mergeServerTaskUpdate(prev, srv) : prev;
+        });
+      }
+
+      applyServerDependencyEffects(data, capturedSnapshot);
+
+      if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
+        await fetchFreshState(false);
+      }
+
+      return {
+        ok: true,
+        status: res.status,
+        data: data.task as Task | undefined,
+      };
+    } catch (err) {
+      const normalized = normalizeSubmitError(
+        err,
+        'Nie udało się zapisać zmiany terminów zadania na serwerze.'
+      );
+      return {
+        ok: false,
+        error: normalized.error,
+        field: normalized.field,
+      };
+    }
+  };
+
   return {
     createTaskOnServer,
     saveTaskPatchToServer,
+    rescheduleTaskOnServer,
     restoreFromTrashById,
     processDependencyRules,
     recentlyUnblockedTaskIds,
