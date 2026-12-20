@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Shield, Filter, RefreshCw, AlertCircle } from 'lucide-react';
 import type { User } from '../../types';
 import type { SecurityEvent, SecurityEventType } from '../../utils/securityLog';
+import { ScrollRegion } from '../ScrollRegion';
 
 const SECURITY_EVENT_LABELS: Record<SecurityEventType, string> = {
   login_success: 'Udane logowanie',
@@ -121,7 +122,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ isOpen, users, current
   }, [isOpen, securityFilterType]);
 
   return (
-    <div className="space-y-4 max-w-4xl">
+    <div className="space-y-4 w-full min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h4 className="font-bold text-slate-900 dark:text-white text-base flex items-center gap-2">
@@ -170,18 +171,32 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ isOpen, users, current
         </div>
       )}
 
-      <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-clip">
-        <table className="w-full text-left text-xs">
+      <ScrollRegion
+        label="Tabela dziennika bezpieczeństwa"
+        data-testid="security-log-table-container"
+        className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto w-full min-w-0"
+      >
+        <table
+          data-testid="security-log-table"
+          className="w-full min-w-[600px] table-fixed text-left text-xs"
+        >
+          <colgroup>
+            <col className="w-[18%]" />
+            <col className="w-[19%]" />
+            <col className="w-[21%]" />
+            <col className="w-[16%]" />
+            <col className="w-[26%]" />
+          </colgroup>
           <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
-              <tr>
-                <th scope="col" className="py-2.5 px-3 font-semibold whitespace-nowrap">Data</th>
-                <th scope="col" className="py-2.5 px-3 font-semibold">Typ zdarzenia</th>
-                <th scope="col" className="py-2.5 px-3 font-semibold">Użytkownik / E-mail</th>
-                <th scope="col" className="py-2.5 px-3 font-semibold">Adres IP</th>
-                <th scope="col" className="py-2.5 px-3 font-semibold">Szczegóły</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
+            <tr>
+              <th scope="col" className="py-2.5 px-2.5 font-semibold min-w-[104px]">Data</th>
+              <th scope="col" className="py-2.5 px-2.5 font-semibold">Typ zdarzenia</th>
+              <th scope="col" className="py-2.5 px-2.5 font-semibold">Użytkownik / E-mail</th>
+              <th scope="col" className="py-2.5 px-2.5 font-semibold min-w-[96px]">Adres IP</th>
+              <th scope="col" className="py-2.5 px-2.5 font-semibold">Szczegóły</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
               {securityEvents.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-8 text-center text-slate-600 dark:text-slate-400">
@@ -217,12 +232,12 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ isOpen, users, current
                           : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                       }
                     >
-                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                      <td className="py-2.5 px-2.5 font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-300 align-top min-w-[104px] break-words">
                         {new Date(ev.ts).toLocaleString('pl-PL')}
                       </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
+                      <td className="py-2.5 px-2.5 align-top min-w-0">
                         <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold border ${
+                          className={`inline-block max-w-full px-1.5 py-0.5 rounded text-[11px] font-semibold leading-tight border whitespace-normal break-words ${
                             isFailure
                               ? 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300 border-rose-300 dark:border-rose-800'
                               : ev.type === 'login_success' ||
@@ -240,25 +255,27 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ isOpen, users, current
                           {label}
                         </span>
                       </td>
-                      <td className="py-2.5 px-3 text-[11px]">
+                      <td className="py-2.5 px-2.5 text-[11px] align-top min-w-0 break-words">
                         {matchedUser ? (
-                          <div>
-                            <span className="font-semibold text-slate-900 dark:text-white">{matchedUser.name}</span>
-                            <span className="block text-[10px] text-slate-600 dark:text-slate-400 font-mono">
+                          <div className="min-w-0">
+                            <span className="font-semibold text-slate-900 dark:text-white break-words">
+                              {matchedUser.name}
+                            </span>
+                            <span className="block text-[10px] text-slate-600 dark:text-slate-400 font-mono break-all">
                               {ev.email || matchedUser.email || ev.userId}
                             </span>
                           </div>
                         ) : (
-                          <div className="font-mono text-slate-700 dark:text-slate-300">
+                          <div className="font-mono text-slate-700 dark:text-slate-300 break-all">
                             {ev.email || ev.userId || '—'}
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                      <td className="py-2.5 px-2.5 font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-300 align-top min-w-[96px] break-all">
                         {ev.ip || '—'}
                       </td>
-                      <td className="py-2.5 px-3 text-[11px] text-slate-600 dark:text-slate-400 max-w-xs break-words">
-                        {detailsText}
+                      <td className="py-2.5 px-2.5 text-[11px] text-slate-600 dark:text-slate-400 align-top min-w-0 break-words">
+                        <div className="break-words">{detailsText}</div>
                         {ev.userAgent && (
                           <span className="block text-[10px] text-slate-600 dark:text-slate-400 font-mono truncate mt-0.5" title={ev.userAgent}>
                             UA: {ev.userAgent}
@@ -269,9 +286,9 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ isOpen, users, current
                   );
                 })
               )}
-            </tbody>
-          </table>
-      </div>
+          </tbody>
+        </table>
+      </ScrollRegion>
     </div>
   );
 };
