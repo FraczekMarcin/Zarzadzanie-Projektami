@@ -286,8 +286,8 @@ test.describe.serial('P77: Rodzaje projektów, nazwa skrócona (podpowiedź na f
     await titleBtn.press('Escape');
     await expect(tooltip).toHaveCount(0);
 
-    // Wyszukiwarka znajduje po pełnej i skróconej nazwie
-    const searchInput = page.locator('#projects-search-input');
+    // Wyszukiwarka (w drugim wierszu aplikacji) znajduje po pełnej i skróconej nazwie
+    const searchInput = page.locator('#workspace-projects-search-input');
     await searchInput.fill('Wigury');
     await expect(page.getByRole('button', { name: SHORT_NAME_1, exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: FULL_NAME_2, exact: true })).toHaveCount(0);

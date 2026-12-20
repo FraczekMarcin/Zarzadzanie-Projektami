@@ -261,8 +261,9 @@ describe('P133 projectFilters — wspólna czysta logika filtrów projektów', (
       typeId: 'projekt_budowlany',
       subtypeId: 'konstrukcja',
       clientId: 'cli-2',
+      companyFilter: 'cmp-a',
     };
-    expect(countActiveProjectFilters(combined)).toBe(6);
+    expect(countActiveProjectFilters(combined)).toBe(7);
     expect(hasActiveSecondaryProjectFilters(combined)).toBe(true);
   });
 });

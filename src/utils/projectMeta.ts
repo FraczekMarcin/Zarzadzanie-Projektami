@@ -858,6 +858,20 @@ export function compareProjectDisplayNames(
   return fullA.localeCompare(fullB, 'pl', { sensitivity: 'base' });
 }
 
+/**
+ * Normalizuje tekst do wyszukiwania projektów bez rozróżniania wielkości liter
+ * ani polskich znaków diakrytycznych (np. „lodz” → „lodz”, „Łódź” → „lodz”).
+ */
+export function normalizeProjectSearchText(input: string): string {
+  return String(input || '')
+    .toLowerCase()
+    .replace(/ł/g, 'l')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function matchesProjectSearch(
   project:
     | { key?: string | null; name?: string | null; shortName?: string | null; clientName?: string | null }
@@ -867,15 +881,15 @@ export function matchesProjectSearch(
   options?: { includeClientName?: boolean }
 ): boolean {
   if (!project) return false;
-  const q = rawQuery.trim().toLowerCase();
+  const q = normalizeProjectSearchText(rawQuery);
   if (!q) return true;
-  if (typeof project.name === 'string' && project.name.toLowerCase().includes(q)) return true;
-  if (typeof project.shortName === 'string' && project.shortName.toLowerCase().includes(q)) return true;
-  if (typeof project.key === 'string' && project.key.toLowerCase().includes(q)) return true;
+  if (typeof project.name === 'string' && normalizeProjectSearchText(project.name).includes(q)) return true;
+  if (typeof project.shortName === 'string' && normalizeProjectSearchText(project.shortName).includes(q)) return true;
+  if (typeof project.key === 'string' && normalizeProjectSearchText(project.key).includes(q)) return true;
   if (
     options?.includeClientName &&
     typeof project.clientName === 'string' &&
-    project.clientName.toLowerCase().includes(q)
+    normalizeProjectSearchText(project.clientName).includes(q)
   ) {
     return true;
   }

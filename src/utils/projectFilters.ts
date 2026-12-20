@@ -16,6 +16,8 @@ export type ProjectStatusGroupFilter =
   | 'in_progress'
   | 'completed';
 
+export type ProjectCompanyFilter = 'all' | 'none' | (string & {});
+
 export interface ProjectFiltersState {
   statusGroup: ProjectStatusGroupFilter;
   exactStatus: string;
@@ -23,6 +25,7 @@ export interface ProjectFiltersState {
   typeId: string;
   subtypeId: string;
   clientId: string;
+  companyFilter: ProjectCompanyFilter;
 }
 
 export const DEFAULT_PROJECT_FILTERS: ProjectFiltersState = {
@@ -32,6 +35,7 @@ export const DEFAULT_PROJECT_FILTERS: ProjectFiltersState = {
   typeId: 'all',
   subtypeId: 'all',
   clientId: '',
+  companyFilter: 'all',
 };
 
 export interface ProjectStatusCounts {
@@ -49,7 +53,8 @@ export function hasActiveProjectFilters(filters: ProjectFiltersState): boolean {
     filters.searchQuery.trim() !== '' ||
     filters.typeId !== 'all' ||
     filters.subtypeId !== 'all' ||
-    filters.clientId !== ''
+    filters.clientId !== '' ||
+    filters.companyFilter !== 'all'
   );
 }
 
@@ -58,7 +63,8 @@ export function hasActiveSecondaryProjectFilters(filters: ProjectFiltersState): 
     filters.searchQuery.trim() !== '' ||
     filters.exactStatus !== 'all' ||
     filters.typeId !== 'all' ||
-    filters.clientId !== ''
+    filters.clientId !== '' ||
+    filters.companyFilter !== 'all'
   );
 }
 
@@ -69,7 +75,8 @@ export function countActiveProjectFilters(filters: ProjectFiltersState): number 
     (filters.searchQuery.trim() ? 1 : 0) +
     (filters.typeId !== 'all' ? 1 : 0) +
     (filters.subtypeId !== 'all' ? 1 : 0) +
-    (filters.clientId ? 1 : 0)
+    (filters.clientId ? 1 : 0) +
+    (filters.companyFilter !== 'all' ? 1 : 0)
   );
 }
 
@@ -203,6 +210,12 @@ export function filterProjects(
     }
   }
 
+  if (filters.companyFilter === 'none') {
+    list = list.filter((p) => !p.companyId);
+  } else if (filters.companyFilter !== 'all') {
+    list = list.filter((p) => p.companyId === filters.companyFilter);
+  }
+
   if (filters.clientId) {
     list = list.filter((p) => p.clientId === filters.clientId);
   }
@@ -216,4 +229,58 @@ export function filterProjects(
   }
 
   return list;
+}
+
+export function filterProjectSearchSuggestions(
+  projects: readonly Project[],
+  query: string,
+  options: {
+    companyFilter: ProjectCompanyFilter;
+    currentUser: User | null | undefined;
+  }
+): Project[] {
+  const { companyFilter, currentUser } = options;
+  const trimmed = query.trim();
+
+  const matching = projects.filter((p) => {
+    if (!p) return false;
+    if (companyFilter === 'none') {
+      if (p.companyId) return false;
+    } else if (companyFilter !== 'all') {
+      if (p.companyId !== companyFilter) return false;
+    }
+    if (trimmed) {
+      return matchesProjectSearch(p, trimmed, {
+        includeClientName: Boolean(currentUser && canViewFinance(currentUser, p)),
+      });
+    }
+    return true;
+  });
+
+  // Aktywne projekty przed archiwalnymi; w obrębie grupy po numerze (kluczu)
+  return matching.sort((a, b) => {
+    const archA = a.isArchived ? 1 : 0;
+    const archB = b.isArchived ? 1 : 0;
+    if (archA !== archB) return archA - archB;
+    return (a.key || '').localeCompare(b.key || '', 'pl', { numeric: true, sensitivity: 'base' });
+  });
+}
+
+export type ComboboxNavKey = 'ArrowDown' | 'ArrowUp' | 'Home' | 'End';
+
+export function computeComboboxNextIndex(
+  currentIndex: number,
+  total: number,
+  key: ComboboxNavKey
+): number {
+  if (total <= 0) return -1;
+  if (key === 'Home') return 0;
+  if (key === 'End') return total - 1;
+  if (currentIndex < 0 || currentIndex >= total) {
+    return key === 'ArrowDown' ? 0 : total - 1;
+  }
+  if (key === 'ArrowDown') {
+    return (currentIndex + 1) % total;
+  }
+  return (currentIndex - 1 + total) % total;
 }

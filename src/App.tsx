@@ -126,10 +126,10 @@ import {
 } from 'lucide-react';
 import { canAccessTenders } from './utils/tenderUi';
 import { canViewContractorsModule } from './utils/contractors';
-import { ProjectFiltersBar } from './components/projects/ProjectFiltersBar';
+import { ProjectSearchCombobox } from './components/projects/ProjectSearchCombobox';
+import { CompanyFilterButtons } from './components/projects/CompanyFilterButtons';
 import {
   DEFAULT_PROJECT_FILTERS,
-  computeProjectStatusCounts,
   filterProjects,
   hasActiveProjectFilters,
   type ProjectFiltersState,
@@ -1155,30 +1155,6 @@ export default function App() {
   };
 
   // Shared project filters across workspace toolbar & ProjectsOverview
-  const activeProjectsList = useMemo(
-    () => projectsWithProgress.filter((p) => !p.isArchived),
-    [projectsWithProgress]
-  );
-
-  const workspaceProjectStatusCounts = useMemo(
-    () =>
-      computeProjectStatusCounts(
-        activeProjectsList,
-        sortedTasks,
-        projectStatuses,
-        taskStatuses
-      ),
-    [activeProjectsList, sortedTasks, projectStatuses, taskStatuses]
-  );
-
-  const showClientFilterInToolbar = useMemo(
-    () =>
-      can(currentUser, 'finance.view') ||
-      canUserUseCompanyPermission(currentUser, 'finance.view') ||
-      projectsWithProgress.some((p) => canViewFinance(currentUser, p)),
-    [currentUser, projectsWithProgress]
-  );
-
   const hasFiltersActive = hasActiveProjectFilters(projectFilters);
 
   const filteredProjectsForViews = useMemo(() => {
@@ -1738,19 +1714,37 @@ export default function App() {
         data-testid="workspace-toolbar"
         className="shrink-0 relative z-[45] bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-2 flex flex-wrap items-start xl:items-center justify-between gap-2 sm:gap-3 text-xs transition-colors"
       >
-        {/* Left: Shared project filters & selected project summary */}
+        {/* Left: Project search combobox, company buttons & selected project summary */}
         <div className="flex flex-col gap-1.5 min-w-0 flex-1 max-w-full">
-          <ProjectFiltersBar
-            idPrefix="workspace-projects"
-            filters={projectFilters}
-            onChange={setProjectFilters}
-            statusCounts={workspaceProjectStatusCounts}
-            projectStatuses={projectStatuses}
-            projectTypes={projectTypes}
-            clients={clients}
-            showClientFilter={showClientFilterInToolbar}
-            compact
-          />
+          <div
+            data-testid="workspace-projects-filters-bar"
+            className="flex flex-wrap items-center gap-2 min-w-0 max-w-full"
+          >
+            <ProjectSearchCombobox
+              id="workspace-projects-search-input"
+              projects={projectsWithProgress}
+              companies={companies}
+              projectStatuses={projectStatuses}
+              companyFilter={projectFilters.companyFilter}
+              selectedProjectId={selectedProjectId}
+              value={projectFilters.searchQuery}
+              onChange={(nextQuery) =>
+                setProjectFilters((prev) => ({ ...prev, searchQuery: nextQuery }))
+              }
+              onSelectProject={(project) => setSelectedProjectId(project.id)}
+              currentUser={currentUser}
+              isDarkTheme={isDarkTheme}
+              compact
+            />
+
+            <CompanyFilterButtons
+              companies={companies}
+              value={projectFilters.companyFilter}
+              onChange={(nextCompanyFilter) =>
+                setProjectFilters((prev) => ({ ...prev, companyFilter: nextCompanyFilter }))
+              }
+            />
+          </div>
 
           {activeProject && (
             <div

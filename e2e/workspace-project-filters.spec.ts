@@ -69,7 +69,6 @@ test.describe.serial('P133: Drugi wiersz aplikacji — wspólne filtry projektó
   let serverProc: ChildProcess | null = null;
   let tempDataDir = '';
   let baseUrl = '';
-  let projAlphaKey = '';
   let projAlphaId = '';
   let projBetaId = '';
 
@@ -106,12 +105,19 @@ test.describe.serial('P133: Drugi wiersz aplikacji — wspólne filtry projektó
     const adminCookie = extractCookie(setupRes);
     const adminId = (await setupRes.json()).user.id as string;
 
+    const companiesRes = await fetch(`${baseUrl}/api/companies`, {
+      headers: { Cookie: adminCookie },
+    });
+    const companiesList = companiesRes.ok ? ((await companiesRes.json()).companies || []) : [];
+    const firstCompanyId = companiesList.find((c: { isActive?: boolean }) => c?.isActive)?.id as string | undefined;
+
     const projAlphaRes = await fetch(`${baseUrl}/api/projects`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
       body: JSON.stringify({
-        name: 'Szkoła Podstawowa Alfa',
+        name: 'Szkoła Podstawowa Łódź Alfa',
         ownerId: adminId,
+        ...(firstCompanyId ? { companyId: firstCompanyId } : {}),
         status: 'active',
         priority: 'critical',
         startDate: '2026-01-01',
@@ -122,7 +128,6 @@ test.describe.serial('P133: Drugi wiersz aplikacji — wspólne filtry projektó
     if (!projAlphaRes.ok) throw new Error(`create projAlpha failed: ${projAlphaRes.status}`);
     const alpha = (await projAlphaRes.json()).project;
     projAlphaId = alpha.id;
-    projAlphaKey = alpha.key;
 
     const projBetaRes = await fetch(`${baseUrl}/api/projects`, {
       method: 'POST',
@@ -150,32 +155,71 @@ test.describe.serial('P133: Drugi wiersz aplikacji — wspólne filtry projektó
     }
   });
 
-  test('wspólne filtry w podpasku i zakładce Projekty, przycisk CSV przy Kafelki/Lista oraz czyszczenie wybranego projektu', async ({ page }) => {
+  test('P135: wyszukiwarka z podpowiedziami, przyciski firm, brak dubla w Projektach oraz wspólny stan filtrów', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await loginThroughUi(page, baseUrl);
 
     const workspaceToolbar = page.getByTestId('workspace-toolbar');
     await expect(workspaceToolbar.locator('#workspace-project-select')).toHaveCount(0);
-    await expect(workspaceToolbar.getByRole('combobox', { name: 'Szukaj projektu' })).toHaveCount(0);
 
     const workspaceFilters = workspaceToolbar.getByTestId('workspace-projects-filters-bar');
     await expect(workspaceFilters).toBeVisible();
 
-    // Filtrowanie w drugim wierszu aplikacji współdzieli stan z zakładką Projekty
-    await workspaceFilters.locator('#workspace-projects-search-input').fill('Alfa');
+    const searchCombobox = workspaceFilters.getByTestId('workspace-project-search-input');
+    const companyGroup = workspaceFilters.getByTestId('workspace-company-filter');
+    await expect(searchCombobox).toHaveAttribute('role', 'combobox');
+    await expect(companyGroup).toHaveAttribute('role', 'group');
 
+    // Wpisanie fragmentu bez polskich znaków otwiera listę podpowiedzi
+    await searchCombobox.fill('lodz');
+    const listbox = workspaceFilters.getByTestId('workspace-project-search-listbox');
+    await expect(listbox).toBeVisible();
+    await expect(searchCombobox).toHaveAttribute('aria-expanded', 'true');
+    const options = listbox.getByTestId('workspace-project-search-option');
+    await expect(options).toHaveCount(1);
+    await expect(options.first()).toHaveAttribute('data-project-id', projAlphaId);
+
+    // Brak dopasowań pokazuje tekst „Brak wyników”
+    await searchCombobox.fill('nieistniejacy-xyz');
+    await expect(listbox.getByTestId('workspace-project-search-empty')).toHaveText('Brak wyników');
+
+    // Escape zamyka listę podpowiedzi, przycisk czyszczenia usuwa frazę
+    await searchCombobox.press('Escape');
+    await expect(listbox).toHaveCount(0);
+    await workspaceFilters.getByTestId('workspace-project-search-clear').click();
+    await expect(searchCombobox).toHaveValue('');
+
+    // Wyszukanie i wybór projektu z klawiatury ustawia aktywny projekt
+    await searchCombobox.fill('Alfa');
+    await expect(listbox).toBeVisible();
+    await searchCombobox.press('ArrowDown');
+    await searchCombobox.press('Home');
+    await searchCombobox.press('Enter');
+    await expect(page.getByTestId('workspace-active-project')).toBeVisible();
+
+    // Zakładka Projekty: brak zduplikowanego pola wyszukiwania, wspólny stan z drugim wierszem
     const nav = page.getByRole('navigation', { name: 'Główna nawigacja' });
     await nav.getByRole('button', { name: 'Projekty', exact: true }).click();
 
     const projectsFilters = page.getByTestId('projects-filters-bar');
-    await expect(projectsFilters.locator('#projects-search-input')).toHaveValue('Alfa');
+    await expect(projectsFilters).toBeVisible();
+    await expect(projectsFilters.locator('#projects-search-input')).toHaveCount(0);
     await expect(page.locator(`[data-testid="project-tile"][data-project-id="${projAlphaId}"]`)).toBeVisible();
     await expect(page.locator(`[data-testid="project-tile"][data-project-id="${projBetaId}"]`)).toHaveCount(0);
 
-    // Wyczyść w zakładce Projekty -> drugi wiersz również pusty
-    await projectsFilters.locator('#projects-search-input').fill('');
-    await expect(workspaceFilters.locator('#workspace-projects-search-input')).toHaveValue('');
+    // Wyczyść wyszukiwanie -> wracają oba projekty
+    await workspaceFilters.getByTestId('workspace-project-search-clear').click();
     await expect(page.locator(`[data-testid="project-tile"][data-project-id="${projBetaId}"]`)).toBeVisible();
+
+    // Przycisk „Bez firmy” zawęża listę w Projektach; „Wszystkie” przywraca
+    const noneBtn = companyGroup.getByTestId('workspace-company-filter-none');
+    const allBtn = companyGroup.getByTestId('workspace-company-filter-all');
+    await noneBtn.click();
+    await expect(noneBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(allBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator(`[data-testid="project-tile"][data-project-id="${projBetaId}"]`)).toBeVisible();
+    await allBtn.click();
+    await expect(allBtn).toHaveAttribute('aria-pressed', 'true');
 
     // Eksportuj CSV jest w tym samym wierszu co przełącznik Kafelki / Lista
     const switcher = page.getByRole('group', { name: 'Widok listy projektów' });
@@ -192,9 +236,7 @@ test.describe.serial('P133: Drugi wiersz aplikacji — wspólne filtry projektó
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toMatch(/^projekty-\d{4}-\d{2}-\d{2}\.csv$/);
 
-    // Otwórz projekt z zakładki Projekty -> widoczny w pasku roboczym z przyciskiem czyszczenia
-    await page.getByRole('button', { name: `Otwórz projekt ${projAlphaKey}` }).click();
-    await expect(page.getByTestId('workspace-active-project')).toBeVisible();
+    // Czyszczenie wybranego projektu
     await page.getByTestId('workspace-clear-project').click();
     await expect(page.getByTestId('workspace-active-project')).toHaveCount(0);
 

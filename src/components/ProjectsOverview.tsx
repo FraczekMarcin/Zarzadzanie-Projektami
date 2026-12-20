@@ -1589,6 +1589,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
               projectTypes={projectTypes}
               clients={clients}
               showClientFilter={showClientColumn}
+              showSearch={false}
               statusChipsSlot={
                 activeTab === 'archived' ? (
                   <div className="p-2.5 bg-purple-50/70 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900/50 rounded-lg flex items-center justify-between text-xs">

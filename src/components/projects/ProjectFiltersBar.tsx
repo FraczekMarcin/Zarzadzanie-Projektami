@@ -25,6 +25,7 @@ export interface ProjectFiltersBarProps {
   projectTypes: readonly ProjectTypeOption[];
   clients: Client[];
   showClientFilter: boolean;
+  showSearch?: boolean;
   showStatusChips?: boolean;
   statusChipsSlot?: React.ReactNode;
   sort?: ProjectFiltersSortConfig;
@@ -40,6 +41,7 @@ export const ProjectFiltersBar: React.FC<ProjectFiltersBarProps> = ({
   projectTypes,
   clients,
   showClientFilter,
+  showSearch = true,
   showStatusChips = true,
   statusChipsSlot,
   sort,
@@ -172,21 +174,23 @@ export const ProjectFiltersBar: React.FC<ProjectFiltersBarProps> = ({
           )}
 
       <div className="flex flex-wrap items-center gap-2 min-w-0">
-        <div className="relative flex-1 min-w-[180px] max-w-xs">
-          <Search
-            className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-            aria-hidden="true"
-          />
-          <input
-            id={searchInputId}
-            type="search"
-            value={filters.searchQuery}
-            onChange={(e) => update({ searchQuery: e.target.value })}
-            aria-label="Szukaj projektu po nazwie, nazwie skróconej lub kodzie"
-            placeholder="Szukaj projektu (nazwa, skrót, kod)..."
-            className={`w-full pl-8 pr-2.5 ${controlPy} rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-600`}
-          />
-        </div>
+        {showSearch && (
+          <div className="relative flex-1 min-w-[180px] max-w-xs">
+            <Search
+              className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              id={searchInputId}
+              type="search"
+              value={filters.searchQuery}
+              onChange={(e) => update({ searchQuery: e.target.value })}
+              aria-label="Szukaj projektu po nazwie, nazwie skróconej lub kodzie"
+              placeholder="Szukaj projektu (nazwa, skrót, kod)..."
+              className={`w-full pl-8 pr-2.5 ${controlPy} rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-600`}
+            />
+          </div>
+        )}
 
         <div className="flex items-center gap-1.5 min-w-0">
           <label

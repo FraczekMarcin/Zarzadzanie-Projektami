@@ -757,20 +757,23 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
         }
       }
 
-      // 1b. Filtry projektów w podpasku roboczym (P133: brak listy Projekt: i wyszukiwarki nagłówkowej)
+      // 1b. Wyszukiwarka projektów z listą podpowiedzi i przyciski firm w drugim wierszu (P135)
       const workspaceToolbar = page.getByTestId('workspace-toolbar');
       await expect(workspaceToolbar.locator('#workspace-project-select')).toHaveCount(0);
-      await expect(workspaceToolbar.getByRole('combobox', { name: 'Szukaj projektu' })).toHaveCount(0);
       await expect(page.locator('header').getByRole('combobox', { name: 'Szukaj projektu' })).toHaveCount(0);
       const workspaceFilters = workspaceToolbar.getByTestId('workspace-projects-filters-bar');
       await expect(workspaceFilters).toBeVisible();
-      await expect(workspaceFilters.locator('#workspace-projects-search-input')).toBeVisible();
+      const workspaceSearch = workspaceFilters.getByTestId('workspace-project-search-input');
+      await expect(workspaceSearch).toBeVisible();
+      await expect(workspaceSearch).toHaveAttribute('role', 'combobox');
+      await expect(workspaceFilters.getByTestId('workspace-company-filter')).toBeVisible();
       await scanView(page, scanResults, 'workspace-toolbar-filters', 'Filtry projektów w drugim wierszu aplikacji', theme);
 
-      // Sprawdź dostępność aktywnego filtra (wybrany rodzaj z zależnym podrodzajem lub wyszukiwanie)
-      await workspaceFilters.locator('#workspace-projects-search-input').fill('A11y');
-      await scanView(page, scanResults, 'workspace-toolbar-filters-active', 'Filtry projektów w podpasku (aktywne wyszukiwanie)', theme);
-      await workspaceFilters.locator('#workspace-projects-search-input').fill('');
+      // Sprawdź dostępność otwartej listy podpowiedzi comboboxa
+      await workspaceSearch.fill('A11y');
+      await expect(workspaceFilters.getByTestId('workspace-project-search-listbox')).toBeVisible();
+      await scanView(page, scanResults, 'workspace-toolbar-filters-active', 'Wyszukiwarka projektów z otwartą listą podpowiedzi', theme);
+      await workspaceFilters.getByTestId('workspace-project-search-clear').click();
 
       // 2. Lista zadań
       await nav.getByRole('button', { name: 'Zadania', exact: true }).click();
