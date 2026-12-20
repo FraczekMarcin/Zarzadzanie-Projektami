@@ -6,6 +6,12 @@ export interface HorizontalWheelInput {
   shiftKey?: boolean;
   ctrlKey?: boolean;
   metaKey?: boolean;
+  /** Legacy Blink/WebKit horizontal wheel delta (inverted sign vs deltaX, px units). */
+  wheelDeltaX?: number;
+  /** Legacy Firefox wheel axis (1 = HORIZONTAL_AXIS, 2 = VERTICAL_AXIS). */
+  axis?: number;
+  /** Legacy Firefox horizontal wheel ticks (lines when axis === 1). */
+  detail?: number;
   lineHeightPx?: number;
   pageSizePx?: number;
   scrollLeft: number;
@@ -21,6 +27,7 @@ export interface HorizontalWheelResult {
 }
 
 const DEFAULT_LINE_HEIGHT_PX = 16;
+const FIREFOX_HORIZONTAL_AXIS = 1;
 
 function getDeltaModeMultiplier(
   deltaMode: number | undefined,
@@ -34,10 +41,14 @@ function getDeltaModeMultiplier(
 
 /**
  * Computes horizontal timeline scroll delta for Gantt chart wheel events:
- * - Horizontal wheel / touchpad (`deltaX`) scrolls horizontally in both directions.
+ * - Horizontal wheel / touchpad (`deltaX`) scrolls horizontally in both directions
+ *   regardless of `Shift` or `|deltaX| <= |deltaY|`.
+ * - Falls back to legacy `wheelDeltaX` (inverted sign, px) and Firefox
+ *   `axis === 1` + `detail` (lines) when `deltaX` is 0.
  * - `Shift + wheel` maps vertical `deltaY` to horizontal scrolling without double-applying
  *   on platforms that already translate `Shift + wheel` into `deltaX`.
- * - Plain vertical wheel (`deltaX === 0 && !shiftKey`) is left completely untouched.
+ * - Plain vertical wheel (`deltaX === 0 && !shiftKey` and no legacy horizontal signal)
+ *   is left completely untouched.
  * - `shouldPreventDefault` is true only when `scrollLeft` actually changes.
  */
 export function computeHorizontalWheelDelta(
@@ -70,8 +81,21 @@ export function computeHorizontalWheelDelta(
         : 800;
 
   const multiplier = getDeltaModeMultiplier(input.deltaMode, lineHeightPx, pageSizePx);
-  const dx = Number.isFinite(input.deltaX) ? input.deltaX * multiplier : 0;
-  const dy = Number.isFinite(input.deltaY) ? input.deltaY * multiplier : 0;
+  let dx = Number.isFinite(input.deltaX) ? input.deltaX * multiplier : 0;
+  let dy = Number.isFinite(input.deltaY) ? input.deltaY * multiplier : 0;
+
+  if (dx === 0) {
+    if (Number.isFinite(input.wheelDeltaX) && (input.wheelDeltaX as number) !== 0) {
+      dx = -(input.wheelDeltaX as number);
+    } else if (
+      input.axis === FIREFOX_HORIZONTAL_AXIS &&
+      Number.isFinite(input.detail) &&
+      (input.detail as number) !== 0
+    ) {
+      dx = (input.detail as number) * lineHeightPx;
+      dy = 0;
+    }
+  }
 
   let rawHorizontal = 0;
   let verticalDeltaPx = 0;

@@ -400,12 +400,14 @@ export const GanttChart: React.FC<GanttChartProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [dragOverlay, cancelActiveDrag]);
 
-  // Nie-pasywny listener kółka wyłącznie na kontenerze osi czasu Gantta (P131)
+  // Nie-pasywny listener kółka wyłącznie na kontenerze osi czasu Gantta (P131, P134)
+  const wheelRemainderXRef = useRef<number>(0);
   useEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
 
     const handleWheel = (e: WheelEvent) => {
+      const legacyEvent = e as WheelEvent & { wheelDeltaX?: number; axis?: number };
       const result = computeHorizontalWheelDelta({
         deltaX: e.deltaX,
         deltaY: e.deltaY,
@@ -413,15 +415,45 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         shiftKey: e.shiftKey,
         ctrlKey: e.ctrlKey,
         metaKey: e.metaKey,
+        wheelDeltaX: legacyEvent.wheelDeltaX,
+        axis: legacyEvent.axis,
+        detail: e.detail,
         pageSizePx: container.clientWidth,
         scrollLeft: container.scrollLeft,
         scrollWidth: container.scrollWidth,
         clientWidth: container.clientWidth,
       });
 
-      if (!result.shouldPreventDefault) return;
-      e.preventDefault();
-      container.scrollLeft = result.nextScrollLeft;
+      if (!result.shouldPreventDefault) {
+        wheelRemainderXRef.current = 0;
+        return;
+      }
+
+      const combinedDeltaX =
+        Math.sign(result.deltaLeft) === Math.sign(wheelRemainderXRef.current)
+          ? result.deltaLeft + wheelRemainderXRef.current
+          : result.deltaLeft;
+      const stepLeft = Math.trunc(combinedDeltaX);
+      if (stepLeft === 0) {
+        wheelRemainderXRef.current = combinedDeltaX;
+        if (e.cancelable) e.preventDefault();
+        if (result.verticalDeltaPx !== 0) {
+          container.scrollTop += result.verticalDeltaPx;
+        }
+        return;
+      }
+
+      wheelRemainderXRef.current = combinedDeltaX - stepLeft;
+      const maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+      const beforeLeft = container.scrollLeft;
+      const targetLeft = Math.max(0, Math.min(maxScrollLeft, beforeLeft + stepLeft));
+      if (targetLeft === beforeLeft) {
+        wheelRemainderXRef.current = 0;
+        return;
+      }
+
+      if (e.cancelable) e.preventDefault();
+      container.scrollLeft = targetLeft;
       if (result.verticalDeltaPx !== 0) {
         container.scrollTop += result.verticalDeltaPx;
       }
@@ -429,6 +461,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
 
     container.addEventListener('wheel', handleWheel, { passive: false });
     return () => {
+      wheelRemainderXRef.current = 0;
       container.removeEventListener('wheel', handleWheel);
     };
   }, []);

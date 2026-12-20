@@ -515,4 +515,78 @@ test.describe.serial('P93: Harmonogram — jedno przewijanie, stały nagłówek 
     expect(afterVertical.scrollTop).toBeGreaterThan(100);
     expect(Math.abs(afterVertical.scrollLeft - leftBeforeVertical)).toBeLessThanOrEqual(2);
   });
+
+  test('P134: poziome kółko bez Shift przesuwa oś czasu nad nagłówkiem dat i nad paskami zadań (oraz wheelDeltaX fallback)', async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await loginThroughUi(page, baseUrl, 'light');
+
+    const nav = page.getByRole('navigation', { name: 'Główna nawigacja' });
+    await nav.getByRole('button', { name: 'Harmonogram Gantta', exact: true }).click();
+    const container = page.getByTestId('gantt-scroll-container');
+    await expect(container).toBeVisible();
+    await expect(page.getByTestId('gantt-row')).toHaveCount(45);
+    await page.waitForTimeout(150);
+
+    await container.evaluate((el) => {
+      el.scrollLeft = 200;
+      el.scrollTop = 0;
+    });
+
+    // 1. Nad nagłówkiem dat (gantt-timeline-header) bez Shift
+    const timelineHeader = page.getByTestId('gantt-timeline-header');
+    const containerBox = await container.boundingBox();
+    const headerBox = await timelineHeader.boundingBox();
+    expect(containerBox).not.toBeNull();
+    expect(headerBox).not.toBeNull();
+    const headerX = Math.max(containerBox!.x + 360, Math.min(containerBox!.x + containerBox!.width - 40, headerBox!.x + 200));
+    const headerY = headerBox!.y + headerBox!.height / 2;
+    await page.mouse.move(headerX, headerY);
+
+    const beforeHeaderRight = await container.evaluate((el) => el.scrollLeft);
+    await page.mouse.wheel(180, 0);
+    await page.waitForTimeout(80);
+    const afterHeaderRight = await container.evaluate((el) => el.scrollLeft);
+    expect(afterHeaderRight).toBeGreaterThan(beforeHeaderRight);
+
+    await page.mouse.wheel(-120, 0);
+    await page.waitForTimeout(80);
+    const afterHeaderLeft = await container.evaluate((el) => el.scrollLeft);
+    expect(afterHeaderLeft).toBeLessThan(afterHeaderRight);
+
+    // 2. Nad paskiem zadania (gantt-task-bar) bez Shift
+    const firstBar = page.getByTestId('gantt-task-bar').first();
+    await firstBar.scrollIntoViewIfNeeded();
+    const barBox = await firstBar.boundingBox();
+    expect(barBox).not.toBeNull();
+    await page.mouse.move(barBox!.x + Math.min(barBox!.width / 2, 24), barBox!.y + barBox!.height / 2);
+
+    const beforeBarRight = await container.evaluate((el) => el.scrollLeft);
+    await page.mouse.wheel(160, 0);
+    await page.waitForTimeout(80);
+    const afterBarRight = await container.evaluate((el) => el.scrollLeft);
+    expect(afterBarRight).toBeGreaterThan(beforeBarRight);
+
+    await page.mouse.wheel(-100, 0);
+    await page.waitForTimeout(80);
+    const afterBarLeft = await container.evaluate((el) => el.scrollLeft);
+    expect(afterBarLeft).toBeLessThan(afterBarRight);
+
+    // 3. Starszy sterownik: deltaX === 0 z niezerowym wheelDeltaX (znak odwrócony)
+    const beforeLegacy = await container.evaluate((el) => el.scrollLeft);
+    await timelineHeader.evaluate((el) => {
+      const ev = new WheelEvent('wheel', {
+        deltaX: 0,
+        deltaY: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+      Object.defineProperty(ev, 'wheelDeltaX', { value: -120 });
+      el.dispatchEvent(ev);
+    });
+    const afterLegacy = await container.evaluate((el) => el.scrollLeft);
+    expect(afterLegacy).toBeGreaterThan(beforeLegacy);
+  });
 });

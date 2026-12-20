@@ -134,6 +134,22 @@ describe('P131: computeHorizontalWheelDelta', () => {
   });
 
   it('obsługuje deltaMode w liniach i stronach oraz ignoruje zoom (ctrlKey / metaKey)', () => {
+    const px = computeHorizontalWheelDelta({
+      ...base,
+      deltaX: 90,
+      deltaY: 0,
+      deltaMode: 0,
+    });
+    expect(px.deltaLeft).toBe(90);
+
+    const linesDefault = computeHorizontalWheelDelta({
+      ...base,
+      deltaX: 3,
+      deltaY: 0,
+      deltaMode: 1,
+    });
+    expect(linesDefault.deltaLeft).toBe(48);
+
     const lines = computeHorizontalWheelDelta({
       ...base,
       deltaX: 0,
@@ -153,6 +169,15 @@ describe('P131: computeHorizontalWheelDelta', () => {
     });
     expect(pages.deltaLeft).toBe(400);
 
+    const pagesDefaultClientWidth = computeHorizontalWheelDelta({
+      ...base,
+      scrollLeft: 400,
+      deltaX: -0.25,
+      deltaY: 0,
+      deltaMode: 2,
+    });
+    expect(pagesDefaultClientWidth.deltaLeft).toBe(-250);
+
     expect(
       computeHorizontalWheelDelta({
         ...base,
@@ -171,5 +196,89 @@ describe('P131: computeHorizontalWheelDelta', () => {
         metaKey: true,
       }).shouldPreventDefault
     ).toBe(false);
+  });
+
+  it('P134: przesuwa poziomo dla niezerowego deltaX nawet gdy |deltaX| < |deltaY| bez Shift', () => {
+    const res = computeHorizontalWheelDelta({
+      ...base,
+      deltaX: -24,
+      deltaY: 160,
+      shiftKey: false,
+    });
+    expect(res).toEqual({
+      deltaLeft: -24,
+      nextScrollLeft: 176,
+      verticalDeltaPx: 160,
+      shouldPreventDefault: true,
+    });
+  });
+
+  it('P134: obsługuje starsze pola wheelDeltaX i Firefox axis/detail gdy deltaX === 0', () => {
+    // Blink/WebKit: znak wheelDeltaX jest odwrócony względem deltaX
+    const legacyRight = computeHorizontalWheelDelta({
+      ...base,
+      deltaX: 0,
+      deltaY: 0,
+      wheelDeltaX: -120,
+    });
+    expect(legacyRight).toEqual({
+      deltaLeft: 120,
+      nextScrollLeft: 320,
+      verticalDeltaPx: 0,
+      shouldPreventDefault: true,
+    });
+
+    const legacyLeft = computeHorizontalWheelDelta({
+      ...base,
+      deltaX: 0,
+      deltaY: 0,
+      wheelDeltaX: 120,
+    });
+    expect(legacyLeft).toEqual({
+      deltaLeft: -120,
+      nextScrollLeft: 80,
+      verticalDeltaPx: 0,
+      shouldPreventDefault: true,
+    });
+
+    // Nie nadpisuje niezerowego deltaX
+    const prefersDeltaX = computeHorizontalWheelDelta({
+      ...base,
+      deltaX: 60,
+      deltaY: 0,
+      wheelDeltaX: -120,
+    });
+    expect(prefersDeltaX.deltaLeft).toBe(60);
+
+    // Firefox HORIZONTAL_AXIS (1) + detail (linie)
+    const firefoxHorizontal = computeHorizontalWheelDelta({
+      ...base,
+      deltaX: 0,
+      deltaY: 0,
+      axis: 1,
+      detail: 3,
+      lineHeightPx: 16,
+    });
+    expect(firefoxHorizontal).toEqual({
+      deltaLeft: 48,
+      nextScrollLeft: 248,
+      verticalDeltaPx: 0,
+      shouldPreventDefault: true,
+    });
+
+    // Zwykła oś pionowa (axis === 2) pozostaje bez zmian
+    const firefoxVertical = computeHorizontalWheelDelta({
+      ...base,
+      deltaX: 0,
+      deltaY: 120,
+      axis: 2,
+      detail: 3,
+    });
+    expect(firefoxVertical).toEqual({
+      deltaLeft: 0,
+      nextScrollLeft: 200,
+      verticalDeltaPx: 0,
+      shouldPreventDefault: false,
+    });
   });
 });
