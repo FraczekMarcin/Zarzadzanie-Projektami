@@ -70,6 +70,7 @@ test.describe.serial('P65: Postęp zadań nadrzędnych i projektów z podzadań 
   let tempDataDir = '';
   let baseUrl = '';
   let projectId = '';
+  let projectKey = '';
 
   test.beforeAll(async () => {
     tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zp-e2e-progress-'));
@@ -120,7 +121,9 @@ test.describe.serial('P65: Postęp zadań nadrzędnych i projektów z podzadań 
     if (!projRes.ok) {
       throw new Error(`create project failed: ${projRes.status}`);
     }
-    projectId = (await projRes.json()).project.id;
+    const createdProject = (await projRes.json()).project;
+    projectId = createdProject.id;
+    projectKey = createdProject.key;
 
     // Zadanie nadrzędne
     const parentRes = await fetch(`${baseUrl}/api/tasks`, {
@@ -186,8 +189,9 @@ test.describe.serial('P65: Postęp zadań nadrzędnych i projektów z podzadań 
   test('postęp zadania nadrzędnego i projektu wynika z podzadań, suwak rodzica jest zablokowany, a zmiana ważenia w ustawieniach przelicza wynik', async ({ page }) => {
     await loginThroughUi(page, baseUrl, ADMIN_EMAIL, ADMIN_PASS);
 
-    // Wybierz projekt w pasku roboczym i sprawdź początkowy postęp: (0*30 + 20*10)/40 = 5%
-    await page.locator('#workspace-project-select').selectOption(projectId);
+    // Wybierz projekt przez zakładkę Projekty i sprawdź początkowy postęp: (0*30 + 20*10)/40 = 5%
+    await page.getByRole('button', { name: 'Projekty', exact: true }).click();
+    await page.getByRole('button', { name: `Otwórz projekt ${projectKey}` }).click();
     await expect(page.getByText(/Postęp:\s*5%/i)).toBeVisible();
 
     // Przejdź do widoku Zadania i oznacz Podzadanie Ciężkie (30h) jako ukończone
@@ -225,7 +229,8 @@ test.describe.serial('P65: Postęp zadań nadrzędnych i projektów z podzadań 
     // Przeładuj stronę i zweryfikuj trwałość wyliczonego postępu z serwera
     await page.reload();
     await expect(page.getByRole('button', { name: 'Wyloguj się z systemu' })).toBeVisible();
-    await page.locator('#workspace-project-select').selectOption(projectId);
+    await page.getByRole('button', { name: 'Projekty', exact: true }).click();
+    await page.getByRole('button', { name: `Otwórz projekt ${projectKey}` }).click();
     await expect(page.getByText(/Postęp:\s*80%/i)).toBeVisible();
 
     // Zmień sposób ważenia na 'Równe wagi podzadań' w Ustawieniach -> Dostęp i sesje

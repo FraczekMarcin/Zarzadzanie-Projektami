@@ -45,8 +45,6 @@ import {
   getOrderedProjectTypes,
   getProjectDisplayName,
   hasDistinctShortName,
-  isProjectStatusClosed,
-  matchesProjectSearch,
   resolveProjectPriority,
   resolveProjectStatus,
   resolveProjectSubtype,
@@ -56,7 +54,15 @@ import {
   validateProjectDeliverables,
   type NewProjectRequiredFieldsErrors,
 } from '../utils/projectMeta';
-import { isTaskCancelled, isTaskCompleted, isTaskStatusClosed } from '../utils/taskMeta';
+import {
+  DEFAULT_PROJECT_FILTERS,
+  computeProjectStatusCounts,
+  countActiveProjectFilters,
+  filterProjects,
+  hasActiveSecondaryProjectFilters,
+  type ProjectFiltersState,
+} from '../utils/projectFilters';
+import { isTaskCancelled, isTaskStatusClosed } from '../utils/taskMeta';
 import { useAppTimezone, useVariables } from '../hooks/useVariables';
 import type { FinancePatchSaveResult } from '../hooks/useServerSync';
 import { useFormSubmit, type FormSubmitResult } from '../hooks/useFormSubmit';
@@ -72,6 +78,7 @@ import { ProjectRow } from './projects/ProjectRow';
 import { normalizeDeliverablesList } from '../utils/deliverables';
 import { VatLimitNotice, type VatLimitNoticeEntry } from './VatLimitNotice';
 import { extractProjectFormYear } from '../utils/vatLimitUi';
+import { ProjectFiltersBar } from './projects/ProjectFiltersBar';
 import {
   loadProjectsViewPref,
   saveProjectsViewPref,
@@ -98,13 +105,11 @@ import {
   DollarSign,
   Folder,
   Archive,
-  Filter,
   LayoutGrid,
   List,
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
-  Search,
   Download,
 } from 'lucide-react';
 
@@ -160,6 +165,8 @@ interface ProjectsOverviewProps {
   tasks: Task[];
   users: User[];
   currentUser: User;
+  projectFilters?: ProjectFiltersState;
+  onProjectFiltersChange?: (next: ProjectFiltersState) => void;
   onSelectProject: (projectId: string) => void;
   onAddProject: (
     newProject: Omit<Project, 'id' | 'key'> & {
@@ -205,6 +212,8 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   tasks,
   users,
   currentUser,
+  projectFilters: controlledFilters,
+  onProjectFiltersChange,
   onSelectProject,
   onAddProject,
   onUpdateProject,
@@ -289,12 +298,12 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
 
   // Tab filter: Active vs Archived projects
   const [activeTab, setActiveTab] = useState<'active' | 'archived'>('active');
-  const [projectStatusFilter, setProjectStatusFilter] = useState<'all' | 'critical' | 'blocked' | 'in_progress' | 'completed'>('all');
-  const [exactStatusFilter, setExactStatusFilter] = useState<string>('all');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [typeFilter, setTypeFilter] = useState<string>('all');
-  const [subtypeFilter, setSubtypeFilter] = useState<string>('all');
-  const [clientFilter, setClientFilter] = useState<string>('');
+  const [localFilters, setLocalFilters] = useState<ProjectFiltersState>(DEFAULT_PROJECT_FILTERS);
+  const projectFilters = controlledFilters ?? localFilters;
+  const setProjectFilters = (next: ProjectFiltersState) => {
+    if (onProjectFiltersChange) onProjectFiltersChange(next);
+    else setLocalFilters(next);
+  };
 
   // View mode (Kafelki vs Lista) & sorting
   const [viewMode, setViewMode] = useState<ProjectsViewMode>(() => loadProjectsViewPref());
@@ -1256,134 +1265,36 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   const activeProjects = useMemo(() => projects.filter((p) => !p.isArchived), [projects]);
   const archivedProjects = useMemo(() => projects.filter((p) => p.isArchived), [projects]);
 
-  const criticalProjectsCount = useMemo(() => {
-    return activeProjects.filter((p) => {
-      const pTasks = tasks.filter((t) => t.projectId === p.id);
-      return (
-        p.priority === 'critical' ||
-        pTasks.some(
-          (t) =>
-            t.priority === 'critical' &&
-            !isTaskStatusClosed(t.status, taskStatuses) &&
-            !isTaskCancelled(t)
-        )
-      );
-    }).length;
-  }, [activeProjects, tasks, taskStatuses]);
-
-  const blockedProjectsCount = useMemo(() => {
-    return activeProjects.filter((p) => {
-      const pTasks = tasks.filter((t) => t.projectId === p.id);
-      return p.status === 'on_hold' || pTasks.some((t) => t.status === 'blocked');
-    }).length;
-  }, [activeProjects, tasks]);
-
-  const inProgressProjectsCount = useMemo(() => {
-    return activeProjects.filter((p) => {
-      const pTasks = tasks.filter((t) => t.projectId === p.id);
-      return p.status === 'active' || pTasks.some((t) => t.status === 'in_progress');
-    }).length;
-  }, [activeProjects, tasks]);
-
-  const completedProjectsCount = useMemo(() => {
-    return activeProjects.filter((p) => {
-      const pTasks = tasks.filter((t) => t.projectId === p.id);
-      const nonCancelledTasks = pTasks.filter((t) => !isTaskCancelled(t));
-      return (
-        isProjectStatusClosed(p.status, projectStatuses) ||
-        (nonCancelledTasks.length > 0 &&
-          nonCancelledTasks.every((t) => isTaskCompleted(t, taskStatuses)))
-      );
-    }).length;
-  }, [activeProjects, tasks, projectStatuses, taskStatuses]);
-
-  const filterSelectedTypeObj = useMemo(
-    () => (typeFilter !== 'all' && typeFilter !== 'none' ? orderedProjectTypes.find((t) => t.id === typeFilter) : undefined),
-    [typeFilter, orderedProjectTypes]
+  const statusCounts = useMemo(
+    () =>
+      computeProjectStatusCounts(
+        activeProjects,
+        tasks,
+        projectStatuses,
+        taskStatuses
+      ),
+    [activeProjects, tasks, projectStatuses, taskStatuses]
   );
 
-  const filterSubtypeOptions = useMemo(
-    () => (filterSelectedTypeObj ? getOrderedProjectSubtypes(filterSelectedTypeObj) : []),
-    [filterSelectedTypeObj]
+  const displayedProjects = useMemo(
+    () =>
+      filterProjects(projects, projectFilters, {
+        scope: activeTab,
+        tasks,
+        projectStatuses,
+        taskStatuses,
+        currentUser,
+      }),
+    [
+      projects,
+      projectFilters,
+      activeTab,
+      tasks,
+      projectStatuses,
+      taskStatuses,
+      currentUser,
+    ]
   );
-
-  const displayedProjects = useMemo(() => {
-    let list = activeTab === 'active' ? activeProjects : archivedProjects;
-    if (activeTab === 'active') {
-      if (projectStatusFilter === 'critical') {
-        list = list.filter((p) => {
-          const pTasks = tasks.filter((t) => t.projectId === p.id);
-          return (
-            p.priority === 'critical' ||
-            pTasks.some(
-              (t) =>
-                t.priority === 'critical' &&
-                !isTaskStatusClosed(t.status, taskStatuses) &&
-                !isTaskCancelled(t)
-            )
-          );
-        });
-      } else if (projectStatusFilter === 'blocked') {
-        list = list.filter((p) => {
-          const pTasks = tasks.filter((t) => t.projectId === p.id);
-          return p.status === 'on_hold' || pTasks.some((t) => t.status === 'blocked');
-        });
-      } else if (projectStatusFilter === 'in_progress') {
-        list = list.filter((p) => {
-          const pTasks = tasks.filter((t) => t.projectId === p.id);
-          return p.status === 'active' || pTasks.some((t) => t.status === 'in_progress');
-        });
-      } else if (projectStatusFilter === 'completed') {
-        list = list.filter((p) => {
-          const pTasks = tasks.filter((t) => t.projectId === p.id);
-          const nonCancelledTasks = pTasks.filter((t) => !isTaskCancelled(t));
-          return (
-            isProjectStatusClosed(p.status, projectStatuses) ||
-            (nonCancelledTasks.length > 0 &&
-              nonCancelledTasks.every((t) => isTaskCompleted(t, taskStatuses)))
-          );
-        });
-      }
-    }
-    if (exactStatusFilter !== 'all') {
-      list = list.filter((p) => p.status === exactStatusFilter);
-    }
-    if (typeFilter === 'none') {
-      list = list.filter((p) => !p.typeId);
-    } else if (typeFilter !== 'all') {
-      list = list.filter((p) => p.typeId === typeFilter);
-      if (subtypeFilter === 'none') {
-        list = list.filter((p) => !p.subtypeId);
-      } else if (subtypeFilter !== 'all') {
-        list = list.filter((p) => p.subtypeId === subtypeFilter);
-      }
-    }
-    if (clientFilter) {
-      list = list.filter((p) => p.clientId === clientFilter);
-    }
-    if (searchQuery.trim()) {
-      list = list.filter((p) =>
-        matchesProjectSearch(p, searchQuery, {
-          includeClientName: canViewFinance(currentUser, p),
-        })
-      );
-    }
-    return list;
-  }, [
-    activeTab,
-    activeProjects,
-    archivedProjects,
-    projectStatusFilter,
-    exactStatusFilter,
-    typeFilter,
-    subtypeFilter,
-    clientFilter,
-    searchQuery,
-    tasks,
-    projectStatuses,
-    taskStatuses,
-    currentUser,
-  ]);
 
   const todayIso = getTodayIsoInTimezone(appTimezone);
 
@@ -1520,13 +1431,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   };
 
   const activeProjectsFiltersCount =
-    (projectStatusFilter !== 'all' ? 1 : 0) +
-    (exactStatusFilter !== 'all' ? 1 : 0) +
-    (searchQuery.trim() ? 1 : 0) +
-    (typeFilter !== 'all' ? 1 : 0) +
-    (subtypeFilter !== 'all' ? 1 : 0) +
-    (clientFilter ? 1 : 0) +
-    (sortKey ? 1 : 0);
+    countActiveProjectFilters(projectFilters) + (sortKey ? 1 : 0);
 
   return (
     <>
@@ -1598,7 +1503,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                   aria-selected={activeTab === 'active'}
                   onClick={() => {
                     setActiveTab('active');
-                    setProjectStatusFilter('all');
+                    setProjectFilters({ ...projectFilters, statusGroup: 'all' });
                   }}
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                     activeTab === 'active'
@@ -1626,269 +1531,85 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                 </button>
               </div>
 
-              {/* Switcher Kafelki / Lista */}
-              <div
-                role="group"
-                aria-label="Widok listy projektów"
-                className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 p-0.5 shrink-0 ml-auto"
-              >
+              {/* Switcher Kafelki / Lista + Eksport CSV */}
+              <div className="flex flex-wrap items-center gap-2 ml-auto">
+                <div
+                  role="group"
+                  aria-label="Widok listy projektów"
+                  className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 p-0.5 shrink-0"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={viewMode === 'tiles'}
+                    onClick={() => handleViewModeChange('tiles')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      viewMode === 'tiles'
+                        ? 'bg-sky-700 text-white shadow-2xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Kafelki</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={viewMode === 'list'}
+                    onClick={() => handleViewModeChange('list')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      viewMode === 'list'
+                        ? 'bg-sky-700 text-white shadow-2xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <List className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Lista</span>
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  aria-pressed={viewMode === 'tiles'}
-                  onClick={() => handleViewModeChange('tiles')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                    viewMode === 'tiles'
-                      ? 'bg-sky-700 text-white shadow-2xs'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                  }`}
+                  onClick={handleExportCsv}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0"
                 >
-                  <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Kafelki</span>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={viewMode === 'list'}
-                  onClick={() => handleViewModeChange('list')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                    viewMode === 'list'
-                      ? 'bg-sky-700 text-white shadow-2xs'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                  }`}
-                >
-                  <List className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Lista</span>
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Eksportuj CSV</span>
                 </button>
               </div>
             </div>
           </div>
         }
         filters={
-          <div className="space-y-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-xs">
-            {activeTab === 'active' ? (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 mr-1 flex items-center gap-1">
-                  <Filter className="w-3 h-3" aria-hidden="true" />
-                  <span>Filtruj stan projektów:</span>
-                </span>
-
-                <button
-                  type="button"
-                  aria-pressed={projectStatusFilter === 'all'}
-                  onClick={() => setProjectStatusFilter('all')}
-                  className={`px-3 py-1 rounded-full text-xs font-semibold transition-all ${
-                    projectStatusFilter === 'all'
-                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-xs'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                  }`}
-                >
-                  Wszystkie ({activeProjects.length})
-                </button>
-
-                <button
-                  type="button"
-                  aria-pressed={projectStatusFilter === 'critical'}
-                  onClick={() => setProjectStatusFilter('critical')}
-                  className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1 transition-all ${
-                    projectStatusFilter === 'critical'
-                      ? 'bg-rose-700 text-white shadow-xs'
-                      : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-900/40 hover:bg-rose-100'
-                  }`}
-                >
-                  <span><span aria-hidden="true">🔴 </span>Krytyczne ({criticalProjectsCount})</span>
-                </button>
-
-                <button
-                  type="button"
-                  aria-pressed={projectStatusFilter === 'blocked'}
-                  onClick={() => setProjectStatusFilter('blocked')}
-                  className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1 transition-all ${
-                    projectStatusFilter === 'blocked'
-                      ? 'bg-amber-700 text-white shadow-xs'
-                      : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/40 hover:bg-amber-100'
-                  }`}
-                >
-                  <span><span aria-hidden="true">🔒 </span>Zablokowane ({blockedProjectsCount})</span>
-                </button>
-
-                <button
-                  type="button"
-                  aria-pressed={projectStatusFilter === 'in_progress'}
-                  onClick={() => setProjectStatusFilter('in_progress')}
-                  className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1 transition-all ${
-                    projectStatusFilter === 'in_progress'
-                      ? 'bg-sky-700 text-white shadow-xs'
-                      : 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-900/40 hover:bg-sky-100'
-                  }`}
-                >
-                  <span><span aria-hidden="true">⚡ </span>W toku ({inProgressProjectsCount})</span>
-                </button>
-
-                <button
-                  type="button"
-                  aria-pressed={projectStatusFilter === 'completed'}
-                  onClick={() => setProjectStatusFilter('completed')}
-                  className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1 transition-all ${
-                    projectStatusFilter === 'completed'
-                      ? 'bg-emerald-700 text-white shadow-xs'
-                      : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/40 hover:bg-emerald-100'
-                  }`}
-                >
-                  <span><span aria-hidden="true">✅ </span>Ukończone ({completedProjectsCount})</span>
-                </button>
-              </div>
-            ) : (
-              <div className="p-2.5 bg-purple-50/70 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900/50 rounded-lg flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2 text-purple-900 dark:text-purple-200">
-                  <Archive className="w-4 h-4 text-purple-700 dark:text-purple-400 shrink-0" aria-hidden="true" />
-                  <span>
-                    <strong>Zakładka: Projekty archiwalne.</strong> Z poziomu tej zakładki możesz przywrócić projekt do aktywnych lub <strong>całkowicie i bezpowrotnie usunąć projekt z bazy</strong>.
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {/* Search, Type/Subtype Filter, Sort & CSV Export toolbar */}
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative flex-1 min-w-[200px] max-w-xs">
-                <Search
-                  className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                  aria-hidden="true"
-                />
-                <input
-                  id="projects-search-input"
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  aria-label="Szukaj projektu po nazwie, nazwie skróconej lub kodzie"
-                  placeholder="Szukaj projektu (nazwa, skrót, kod)..."
-                  className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-600"
-                />
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <label htmlFor="projects-status-filter" className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                  Stan:
-                </label>
-                <select
-                  id="projects-status-filter"
-                  value={exactStatusFilter}
-                  onChange={(e) => setExactStatusFilter(e.target.value)}
-                  className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
-                >
-                  <option value="all">Wszystkie stany</option>
-                  {orderedStatuses.map((st) => (
-                    <option key={st.id} value={st.id}>
-                      {st.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <label htmlFor="projects-type-filter" className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                  Rodzaj:
-                </label>
-                <select
-                  id="projects-type-filter"
-                  value={typeFilter}
-                  onChange={(e) => {
-                    setTypeFilter(e.target.value);
-                    setSubtypeFilter('all');
-                  }}
-                  className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
-                >
-                  <option value="all">Wszystkie rodzaje</option>
-                  <option value="none">Brak rodzaju</option>
-                  {orderedProjectTypes.map((pt) => (
-                    <option key={pt.id} value={pt.id}>
-                      {pt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {filterSubtypeOptions.length > 0 && (
-                <div className="flex items-center gap-1.5">
-                  <label htmlFor="projects-subtype-filter" className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                    Podrodzaj:
-                  </label>
-                  <select
-                    id="projects-subtype-filter"
-                    value={subtypeFilter}
-                    onChange={(e) => setSubtypeFilter(e.target.value)}
-                    className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
-                  >
-                    <option value="all">Wszystkie podrodzaje</option>
-                    <option value="none">Brak podrodzaju</option>
-                    {filterSubtypeOptions.map((st) => (
-                      <option key={st.id} value={st.id}>
-                        {st.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {showClientColumn && clients.length > 0 && (
-                <div className="min-w-[210px] max-w-[260px]">
-                  <ClientCombobox
-                    id="projects-client-filter"
-                    ariaLabel="Filtruj po zamawiającym"
-                    clients={clients}
-                    value={clientFilter}
-                    kindFilter="all"
-                    activeOnly={false}
-                    allowClear
-                    allLabel="Wszyscy zamawiający"
-                    placeholder="Wszyscy zamawiający..."
-                    compact
-                    onChange={(cid) => setClientFilter(cid)}
-                  />
-                </div>
-              )}
-
-              <div className="flex items-center gap-1.5">
-                <label htmlFor="projects-sort-select" className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                  Sortuj:
-                </label>
-                <select
-                  id="projects-sort-select"
-                  value={sortKey ? `${sortKey}:${sortDir}` : ''}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (!val) {
-                      setSortKey(null);
-                      setSortDir('asc');
-                    } else {
-                      const [k, d] = val.split(':') as [ProjectListSortKey, ProjectListSortDirection];
-                      setSortKey(k);
-                      setSortDir(d === 'desc' ? 'desc' : 'asc');
-                    }
-                  }}
-                  className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
-                >
-                  <option value="">Domyślna kolejność</option>
-                  <option value="name:asc">Nazwa (A–Z)</option>
-                  <option value="name:desc">Nazwa (Z–A)</option>
-                  <option value="key:asc">Numer (rosnąco)</option>
-                  <option value="key:desc">Numer (malejąco)</option>
-                  <option value="type:asc">Rodzaj (A–Z)</option>
-                  <option value="dueDate:asc">Termin (najbliższe)</option>
-                  <option value="progress:desc">Postęp (malejąco)</option>
-                  <option value="priority:asc">Priorytet</option>
-                  <option value="status:asc">Status</option>
-                </select>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleExportCsv}
-                className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors"
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Eksportuj CSV</span>
-              </button>
-            </div>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-xs">
+            <ProjectFiltersBar
+              idPrefix="projects"
+              filters={projectFilters}
+              onChange={setProjectFilters}
+              statusCounts={statusCounts}
+              projectStatuses={projectStatuses}
+              projectTypes={projectTypes}
+              clients={clients}
+              showClientFilter={showClientColumn}
+              statusChipsSlot={
+                activeTab === 'archived' ? (
+                  <div className="p-2.5 bg-purple-50/70 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900/50 rounded-lg flex items-center justify-between text-xs">
+                    <div className="flex items-center gap-2 text-purple-900 dark:text-purple-200">
+                      <Archive className="w-4 h-4 text-purple-700 dark:text-purple-400 shrink-0" aria-hidden="true" />
+                      <span>
+                        <strong>Zakładka: Projekty archiwalne.</strong> Z poziomu tej zakładki możesz przywrócić projekt do aktywnych lub <strong>całkowicie i bezpowrotnie usunąć projekt z bazy</strong>.
+                      </span>
+                    </div>
+                  </div>
+                ) : undefined
+              }
+              sort={{
+                sortKey,
+                sortDir,
+                onChange: (nextKey, nextDir) => {
+                  setSortKey(nextKey);
+                  setSortDir(nextDir);
+                },
+              }}
+            />
           </div>
         }
       >
@@ -1897,14 +1618,14 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
           <div className="p-12 bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-800 rounded-xl text-center space-y-3">
             <Archive className="w-8 h-8 text-slate-500 dark:text-slate-400 mx-auto" aria-hidden="true" />
             <h3 className="font-bold text-slate-700 dark:text-slate-200 text-sm">
-              {searchQuery.trim() || exactStatusFilter !== 'all' || typeFilter !== 'all' || clientFilter !== ''
+              {hasActiveSecondaryProjectFilters(projectFilters)
                 ? 'Brak projektów spełniających kryteria filtrowania'
                 : activeTab === 'active'
                   ? 'Brak aktywnych projektów'
                   : 'Brak zarchiwizowanych projektów'}
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-              {searchQuery.trim() || exactStatusFilter !== 'all' || typeFilter !== 'all' || clientFilter !== ''
+              {hasActiveSecondaryProjectFilters(projectFilters)
                 ? 'Zmień wyszukiwaną frazę lub wyczyść aktywne filtry.'
                 : activeTab === 'active'
                   ? 'Zarejestruj nowy projekt za pomocą przycisku powyżej.'

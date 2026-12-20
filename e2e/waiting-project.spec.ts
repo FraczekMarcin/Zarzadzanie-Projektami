@@ -84,6 +84,7 @@ test.describe.serial('P106: Stan projektu Oczekujący i automatyczna aktywacja >
   let tempDataDir = '';
   let baseUrl = '';
   let waitingProjectId = '';
+  let waitingProjectKey = '';
 
   const PROJ_WAIT_NAME = 'Projekt Oczekujący E2E P106';
   const TASK_NAME = 'Zadanie startowe P106';
@@ -135,7 +136,9 @@ test.describe.serial('P106: Stan projektu Oczekujący i automatyczna aktywacja >
       }),
     });
     if (!projRes.ok) throw new Error(`create project failed: ${projRes.status}`);
-    waitingProjectId = (await projRes.json()).project.id;
+    const createdWaitingProject = (await projRes.json()).project;
+    waitingProjectId = createdWaitingProject.id;
+    waitingProjectKey = createdWaitingProject.key;
 
     const taskRes = await fetch(`${baseUrl}/api/tasks`, {
       method: 'POST',
@@ -166,7 +169,8 @@ test.describe.serial('P106: Stan projektu Oczekujący i automatyczna aktywacja >
     const expectedDueWarsaw = addDaysInWarsaw(19);
 
     await loginThroughUi(page, baseUrl);
-    await page.locator('#workspace-project-select').selectOption(waitingProjectId);
+    await page.getByRole('button', { name: 'Projekty', exact: true }).click();
+    await page.getByRole('button', { name: `Otwórz projekt ${waitingProjectKey}` }).click();
 
     // 1. W pasku roboczym projekt Oczekujący pokazuje "Termin po rozpoczęciu (20 dni)" i nie pokazuje licznika dni
     await expect(page.getByTestId('project-waiting-deadline')).toContainText('Termin po rozpoczęciu (20 dni)');
@@ -218,7 +222,8 @@ test.describe.serial('P106: Stan projektu Oczekujący i automatyczna aktywacja >
     // 5. Po przeładowaniu strony stan Aktywny i daty pozostają utrwalone
     await page.reload();
     await expect(page.getByRole('button', { name: 'Wyloguj się z systemu' })).toBeVisible();
-    await page.locator('#workspace-project-select').selectOption(waitingProjectId);
+    await page.getByRole('button', { name: 'Projekty', exact: true }).click();
+    await page.getByRole('button', { name: `Otwórz projekt ${waitingProjectKey}` }).click();
     await expect(page.getByTestId('project-deadline-counter')).toContainText('za 19 dni');
   });
 });

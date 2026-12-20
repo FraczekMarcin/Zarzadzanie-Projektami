@@ -126,7 +126,14 @@ import {
 } from 'lucide-react';
 import { canAccessTenders } from './utils/tenderUi';
 import { canViewContractorsModule } from './utils/contractors';
-import { HeaderProjectSearch } from './components/HeaderProjectSearch';
+import { ProjectFiltersBar } from './components/projects/ProjectFiltersBar';
+import {
+  DEFAULT_PROJECT_FILTERS,
+  computeProjectStatusCounts,
+  filterProjects,
+  hasActiveProjectFilters,
+  type ProjectFiltersState,
+} from './utils/projectFilters';
 import { resolveHeaderStatusVariants } from './utils/headerStatusIndicators';
 
 type ActiveView = 'gantt' | 'calendar' | 'tasks' | 'tree' | 'kanban' | 'projects' | 'economy' | 'tenders' | 'contractors' | 'trash';
@@ -238,6 +245,7 @@ export default function App() {
   // UI state
   const [activeView, setActiveView] = useState<ActiveView>('gantt');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [projectFilters, setProjectFilters] = useState<ProjectFiltersState>(DEFAULT_PROJECT_FILTERS);
   const [notificationToast, setNotificationToast] = useState<NotificationToast | null>(null);
 
   // Modals & Drawers
@@ -277,7 +285,7 @@ export default function App() {
     setShowCancelledTasksPreference(next);
   }, []);
   const isDarkTheme = useIsDarkTheme();
-  const { projectStatuses, projectDeadline, taskStatuses } = useVariables();
+  const { projectStatuses, projectTypes, projectDeadline, taskStatuses } = useVariables();
   const appTimezone = useAppTimezone();
   const [serverBackupStatus, setServerBackupStatus] = useState<{
     active: boolean;
@@ -1146,9 +1154,53 @@ export default function App() {
     setIsTaskModalOpen(true);
   };
 
+  // Shared project filters across workspace toolbar & ProjectsOverview
+  const activeProjectsList = useMemo(
+    () => projectsWithProgress.filter((p) => !p.isArchived),
+    [projectsWithProgress]
+  );
+
+  const workspaceProjectStatusCounts = useMemo(
+    () =>
+      computeProjectStatusCounts(
+        activeProjectsList,
+        sortedTasks,
+        projectStatuses,
+        taskStatuses
+      ),
+    [activeProjectsList, sortedTasks, projectStatuses, taskStatuses]
+  );
+
+  const showClientFilterInToolbar = useMemo(
+    () =>
+      can(currentUser, 'finance.view') ||
+      canUserUseCompanyPermission(currentUser, 'finance.view') ||
+      projectsWithProgress.some((p) => canViewFinance(currentUser, p)),
+    [currentUser, projectsWithProgress]
+  );
+
+  const hasFiltersActive = hasActiveProjectFilters(projectFilters);
+
+  const filteredProjectsForViews = useMemo(() => {
+    if (!hasFiltersActive) return projectsWithProgress;
+    return filterProjects(projectsWithProgress, projectFilters, {
+      scope: 'all',
+      tasks: sortedTasks,
+      projectStatuses,
+      taskStatuses,
+      currentUser,
+    });
+  }, [hasFiltersActive, projectsWithProgress, projectFilters, sortedTasks, projectStatuses, taskStatuses, currentUser]);
+
+  const filteredTasksForViews = useMemo(() => {
+    if (!hasFiltersActive) return sortedTasks;
+    const allowedIds = new Set(filteredProjectsForViews.map((p) => p.id));
+    return sortedTasks.filter((t) => allowedIds.has(t.projectId));
+  }, [hasFiltersActive, sortedTasks, filteredProjectsForViews]);
+
   // Selected project info & Pending users
   const activeProject = projectsWithProgress.find((p) => p.id === selectedProjectId);
-  const activeTasks = tasksWithProgress.filter((t) =>
+  const activeTasks = filteredTasksForViews.filter((t) =>
     !selectedProjectId ? true : t.projectId === selectedProjectId
   );
   const activeTaskDetail = useMemo(() => {
@@ -1684,110 +1736,110 @@ export default function App() {
       {/* 2. SUB-HEADER WORKSPACE TOOLBAR */}
       <div
         data-testid="workspace-toolbar"
-        className="shrink-0 relative z-[45] bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 sm:gap-3 text-xs transition-colors"
+        className="shrink-0 relative z-[45] bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-2 flex flex-wrap items-start xl:items-center justify-between gap-2 sm:gap-3 text-xs transition-colors"
       >
-        {/* Left: Project selector, Project search & Duration in days */}
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0 flex-1">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 max-w-full">
-            <label htmlFor="workspace-project-select" className="font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider text-[11px] shrink-0">Projekt:</label>
-            <select
-              id="workspace-project-select"
-              value={selectedProjectId || ''}
-              onChange={(e) => setSelectedProjectId(e.target.value ? e.target.value : null)}
-              className="min-w-0 max-w-[13rem] sm:max-w-[18rem] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-1 text-xs text-slate-900 dark:text-slate-100 font-semibold focus:outline-none focus:ring-1 focus:ring-sky-500 transition-colors"
-            >
-              <option value="">Wszystkie projekty ({projectsWithProgress.length})</option>
-              {projectsWithProgress.map((p) => {
-                const comp = p.companyId ? companies.find((c) => c.id === p.companyId) : undefined;
-                return (
-                  <option key={p.id} value={p.id}>
-                    [{p.key}]{comp ? ` (${comp.letter})` : ''} {getProjectDisplayName(p)}
-                  </option>
-                );
-              })}
-            </select>
-          </div>
-
-          <HeaderProjectSearch
-            projects={projectsWithProgress}
-            companies={companies}
-            currentUser={currentUser}
-            onPreloadProjectsView={() => preloadView('projects')}
-            onSelectProject={(project) => {
-              setSelectedProjectId(project.id);
-              setActiveView('projects');
-              setPendingDetailProjectId(project.id);
-            }}
+        {/* Left: Shared project filters & selected project summary */}
+        <div className="flex flex-col gap-1.5 min-w-0 flex-1 max-w-full">
+          <ProjectFiltersBar
+            idPrefix="workspace-projects"
+            filters={projectFilters}
+            onChange={setProjectFilters}
+            statusCounts={workspaceProjectStatusCounts}
+            projectStatuses={projectStatuses}
+            projectTypes={projectTypes}
+            clients={clients}
+            showClientFilter={showClientFilterInToolbar}
+            compact
           />
 
           {activeProject && (
-            <div className="hidden md:flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-600 dark:text-slate-400 min-w-0">
-              {(() => {
-                const activeComp = activeProject.companyId
-                  ? companies.find((c) => c.id === activeProject.companyId)
-                  : undefined;
-                return activeComp ? (
-                  <span
-                    style={getCompanyBadgeColors(activeComp, isDarkTheme ? 'dark' : 'light')}
-                    title={activeComp.name}
-                    className="font-mono text-[11px] font-bold px-1.5 py-0.5 rounded border"
-                  >
-                    {activeComp.letter}
-                  </span>
-                ) : null;
-              })()}
-              <span aria-hidden="true">·</span>
-              <span>Czas trwania: <strong className="text-slate-800 dark:text-slate-200 font-mono">{activeProject.durationDays || 30} dni</strong></span>
-              <span aria-hidden="true">·</span>
-              {(() => {
-                if (activeProject.status === 'waiting') {
-                  return (
+            <div
+              data-testid="workspace-active-project"
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-600 dark:text-slate-400 min-w-0"
+            >
+              <span className="inline-flex items-center gap-1.5 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-sky-900 dark:text-sky-200 px-2 py-0.5 rounded text-[11px] font-semibold max-w-full">
+                {(() => {
+                  const activeComp = activeProject.companyId
+                    ? companies.find((c) => c.id === activeProject.companyId)
+                    : undefined;
+                  return activeComp ? (
                     <span
-                      data-testid="project-waiting-deadline"
-                      className="font-medium text-purple-800 dark:text-purple-300"
+                      style={getCompanyBadgeColors(activeComp, isDarkTheme ? 'dark' : 'light')}
+                      title={activeComp.name}
+                      className="font-mono text-[10px] font-bold px-1 rounded border shrink-0"
                     >
-                      {formatWaitingProjectDeadlineText(activeProject.durationDays)}
+                      {activeComp.letter}
+                    </span>
+                  ) : null;
+                })()}
+                <span className="truncate">
+                  [{activeProject.key}] {getProjectDisplayName(activeProject)}
+                </span>
+                <button
+                  type="button"
+                  data-testid="workspace-clear-project"
+                  onClick={() => setSelectedProjectId(null)}
+                  aria-label="Wyczyść wybór projektu i pokaż wszystkie projekty"
+                  title="Pokaż wszystkie projekty"
+                  className="ml-0.5 p-0.5 rounded hover:bg-sky-200/70 dark:hover:bg-sky-900/70 text-sky-800 dark:text-sky-200 transition-colors shrink-0"
+                >
+                  <X className="w-3 h-3" aria-hidden="true" />
+                </button>
+              </span>
+
+              <div className="hidden md:inline-flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                <span>Czas trwania: <strong className="text-slate-800 dark:text-slate-200 font-mono">{activeProject.durationDays || 30} dni</strong></span>
+                <span aria-hidden="true">·</span>
+                {(() => {
+                  if (activeProject.status === 'waiting') {
+                    return (
+                      <span
+                        data-testid="project-waiting-deadline"
+                        className="font-medium text-purple-800 dark:text-purple-300"
+                      >
+                        {formatWaitingProjectDeadlineText(activeProject.durationDays)}
+                      </span>
+                    );
+                  }
+                  const headerDeadline = evaluateProjectDeadline(activeProject.dueDate, projectDeadline, {
+                    isClosed: isProjectStatusClosed(activeProject.status, projectStatuses),
+                    isWaiting: false,
+                    isArchived: activeProject.isArchived,
+                    timezone: appTimezone,
+                  });
+                  return (
+                    <span className="inline-flex items-center gap-1">
+                      <span>Termin:</span>
+                      <strong
+                        className={`font-mono inline-flex items-center gap-1 ${
+                          headerDeadline.isRed
+                            ? 'text-rose-700 dark:text-rose-400'
+                            : 'text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {headerDeadline.isRed && (
+                          <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>{activeProject.dueDate}</span>
+                      </strong>
+                      {headerDeadline.showCounter && headerDeadline.text && (
+                        <span
+                          data-testid="project-deadline-counter"
+                          className={
+                            headerDeadline.isRed
+                              ? 'text-rose-700 dark:text-rose-400 font-semibold'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }
+                        >
+                          ({headerDeadline.text})
+                        </span>
+                      )}
                     </span>
                   );
-                }
-                const headerDeadline = evaluateProjectDeadline(activeProject.dueDate, projectDeadline, {
-                  isClosed: isProjectStatusClosed(activeProject.status, projectStatuses),
-                  isWaiting: false,
-                  isArchived: activeProject.isArchived,
-                  timezone: appTimezone,
-                });
-                return (
-                  <span className="inline-flex items-center gap-1">
-                    <span>Termin:</span>
-                    <strong
-                      className={`font-mono inline-flex items-center gap-1 ${
-                        headerDeadline.isRed
-                          ? 'text-rose-700 dark:text-rose-400'
-                          : 'text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      {headerDeadline.isRed && (
-                        <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      )}
-                      <span>{activeProject.dueDate}</span>
-                    </strong>
-                    {headerDeadline.showCounter && headerDeadline.text && (
-                      <span
-                        data-testid="project-deadline-counter"
-                        className={
-                          headerDeadline.isRed
-                            ? 'text-rose-700 dark:text-rose-400 font-semibold'
-                            : 'text-slate-600 dark:text-slate-400'
-                        }
-                      >
-                        ({headerDeadline.text})
-                      </span>
-                    )}
-                  </span>
-                );
-              })()}
-              <span aria-hidden="true">·</span>
-              <span>Postęp: <strong className="text-slate-700 dark:text-slate-300 font-mono">{activeProject.progress}%</strong></span>
+                })()}
+                <span aria-hidden="true">·</span>
+                <span>Postęp: <strong className="text-slate-700 dark:text-slate-300 font-mono">{activeProject.progress}%</strong></span>
+              </div>
             </div>
           )}
         </div>
@@ -2060,8 +2112,8 @@ export default function App() {
         <Suspense fallback={<ViewLoadingFallback />}>
           {activeView === 'gantt' && (
             <GanttChart
-              tasks={sortedTasks}
-              projects={projectsWithProgress}
+              tasks={filteredTasksForViews}
+              projects={filteredProjectsForViews}
               companies={companies}
               users={users}
               currentUser={currentUser}
@@ -2076,8 +2128,8 @@ export default function App() {
 
           {activeView === 'calendar' && (
             <CalendarView
-              tasks={sortedTasks}
-              projects={projectsWithProgress}
+              tasks={filteredTasksForViews}
+              projects={filteredProjectsForViews}
               companies={companies}
               users={users}
               currentUser={currentUser}
@@ -2091,8 +2143,8 @@ export default function App() {
 
           {activeView === 'tasks' && (
             <TaskListView
-              tasks={sortedTasks}
-              projects={projectsWithProgress}
+              tasks={filteredTasksForViews}
+              projects={filteredProjectsForViews}
               companies={companies}
               users={users}
               currentUser={currentUser}
@@ -2110,8 +2162,8 @@ export default function App() {
 
           {activeView === 'tree' && (
             <TaskTreeView
-              tasks={sortedTasks}
-              projects={projectsWithProgress}
+              tasks={filteredTasksForViews}
+              projects={filteredProjectsForViews}
               companies={companies}
               users={users}
               currentUser={currentUser}
@@ -2128,8 +2180,8 @@ export default function App() {
 
           {activeView === 'kanban' && (
             <KanbanView
-              tasks={sortedTasks}
-              projects={projectsWithProgress}
+              tasks={filteredTasksForViews}
+              projects={filteredProjectsForViews}
               companies={companies}
               users={users}
               currentUser={currentUser}
@@ -2155,6 +2207,8 @@ export default function App() {
               tasks={sortedTasks}
               users={users}
               currentUser={currentUser}
+              projectFilters={projectFilters}
+              onProjectFiltersChange={setProjectFilters}
               onSelectProject={(projId) => {
                 setSelectedProjectId(projId);
                 setActiveView('gantt');

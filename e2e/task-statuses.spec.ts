@@ -84,6 +84,7 @@ test.describe.serial('P111: Konfigurowalne stany zadań oraz zadania w stanie Oc
   let tempDataDir = '';
   let baseUrl = '';
   let projectId = '';
+  let projectKey = '';
   let customTargetTaskId = '';
   let waitingTaskId = '';
 
@@ -138,7 +139,9 @@ test.describe.serial('P111: Konfigurowalne stany zadań oraz zadania w stanie Oc
       }),
     });
     if (!projRes.ok) throw new Error(`create project failed: ${projRes.status}`);
-    projectId = (await projRes.json()).project.id;
+    const createdProject = (await projRes.json()).project;
+    projectId = createdProject.id;
+    projectKey = createdProject.key;
 
     const task1Res = await fetch(`${baseUrl}/api/tasks`, {
       method: 'POST',
@@ -186,7 +189,8 @@ test.describe.serial('P111: Konfigurowalne stany zadań oraz zadania w stanie Oc
 
   test('1) dodanie niestandardowego stanu, kolumna na Kanbanie, przypisanie w szufladzie oraz blokada usunięcia (409)', async ({ page }) => {
     await loginThroughUi(page, baseUrl);
-    await page.locator('#workspace-project-select').selectOption(projectId);
+    await page.getByRole('button', { name: 'Projekty', exact: true }).click();
+    await page.getByRole('button', { name: `Otwórz projekt ${projectKey}` }).click();
 
     // 1. Otwórz Ustawienia -> Zmienne & Terminy
     await page.getByRole('button', { name: 'Ustawienia systemu' }).click();
@@ -277,7 +281,8 @@ test.describe.serial('P111: Konfigurowalne stany zadań oraz zadania w stanie Oc
     const todayWarsaw = addDaysInWarsaw(0);
 
     await loginThroughUi(page, baseUrl);
-    await page.locator('#workspace-project-select').selectOption(projectId);
+    await page.getByRole('button', { name: 'Projekty', exact: true }).click();
+    await page.getByRole('button', { name: `Otwórz projekt ${projectKey}` }).click();
 
     const nav = page.getByRole('navigation', { name: 'Główna nawigacja' });
     await nav.getByRole('button', { name: 'Tablica Kanban', exact: true }).click();

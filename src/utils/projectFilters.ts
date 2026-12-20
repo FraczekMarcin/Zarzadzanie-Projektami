@@ -1,0 +1,219 @@
+import type {
+  Project,
+  ProjectStatusOption,
+  Task,
+  TaskStatusOption,
+  User,
+} from '../types';
+import { canViewFinance } from './access';
+import { isProjectStatusClosed, matchesProjectSearch } from './projectMeta';
+import { isTaskCancelled, isTaskCompleted, isTaskStatusClosed } from './taskMeta';
+
+export type ProjectStatusGroupFilter =
+  | 'all'
+  | 'critical'
+  | 'blocked'
+  | 'in_progress'
+  | 'completed';
+
+export interface ProjectFiltersState {
+  statusGroup: ProjectStatusGroupFilter;
+  exactStatus: string;
+  searchQuery: string;
+  typeId: string;
+  subtypeId: string;
+  clientId: string;
+}
+
+export const DEFAULT_PROJECT_FILTERS: ProjectFiltersState = {
+  statusGroup: 'all',
+  exactStatus: 'all',
+  searchQuery: '',
+  typeId: 'all',
+  subtypeId: 'all',
+  clientId: '',
+};
+
+export interface ProjectStatusCounts {
+  all: number;
+  critical: number;
+  blocked: number;
+  inProgress: number;
+  completed: number;
+}
+
+export function hasActiveProjectFilters(filters: ProjectFiltersState): boolean {
+  return (
+    filters.statusGroup !== 'all' ||
+    filters.exactStatus !== 'all' ||
+    filters.searchQuery.trim() !== '' ||
+    filters.typeId !== 'all' ||
+    filters.subtypeId !== 'all' ||
+    filters.clientId !== ''
+  );
+}
+
+export function hasActiveSecondaryProjectFilters(filters: ProjectFiltersState): boolean {
+  return (
+    filters.searchQuery.trim() !== '' ||
+    filters.exactStatus !== 'all' ||
+    filters.typeId !== 'all' ||
+    filters.clientId !== ''
+  );
+}
+
+export function countActiveProjectFilters(filters: ProjectFiltersState): number {
+  return (
+    (filters.statusGroup !== 'all' ? 1 : 0) +
+    (filters.exactStatus !== 'all' ? 1 : 0) +
+    (filters.searchQuery.trim() ? 1 : 0) +
+    (filters.typeId !== 'all' ? 1 : 0) +
+    (filters.subtypeId !== 'all' ? 1 : 0) +
+    (filters.clientId ? 1 : 0)
+  );
+}
+
+function buildTasksByProjectMap(tasks: readonly Task[]): Map<string, Task[]> {
+  const byProject = new Map<string, Task[]>();
+  for (const t of tasks) {
+    const list = byProject.get(t.projectId);
+    if (list) list.push(t);
+    else byProject.set(t.projectId, [t]);
+  }
+  return byProject;
+}
+
+function matchesProjectStatusGroup(
+  project: Project,
+  group: ProjectStatusGroupFilter,
+  projectTasks: readonly Task[],
+  projectStatuses: readonly ProjectStatusOption[],
+  taskStatuses: readonly TaskStatusOption[]
+): boolean {
+  if (group === 'all') return true;
+  if (group === 'critical') {
+    return (
+      project.priority === 'critical' ||
+      projectTasks.some(
+        (t) =>
+          t.priority === 'critical' &&
+          !isTaskStatusClosed(t.status, taskStatuses as TaskStatusOption[]) &&
+          !isTaskCancelled(t)
+      )
+    );
+  }
+  if (group === 'blocked') {
+    return project.status === 'on_hold' || projectTasks.some((t) => t.status === 'blocked');
+  }
+  if (group === 'in_progress') {
+    return project.status === 'active' || projectTasks.some((t) => t.status === 'in_progress');
+  }
+  // completed
+  const nonCancelledTasks = projectTasks.filter((t) => !isTaskCancelled(t));
+  return (
+    isProjectStatusClosed(project.status, projectStatuses as ProjectStatusOption[]) ||
+    (nonCancelledTasks.length > 0 &&
+      nonCancelledTasks.every((t) => isTaskCompleted(t, taskStatuses as TaskStatusOption[])))
+  );
+}
+
+export function computeProjectStatusCounts(
+  activeProjects: readonly Project[],
+  tasks: readonly Task[],
+  projectStatuses: readonly ProjectStatusOption[],
+  taskStatuses: readonly TaskStatusOption[]
+): ProjectStatusCounts {
+  const byProject = buildTasksByProjectMap(tasks);
+  let critical = 0;
+  let blocked = 0;
+  let inProgress = 0;
+  let completed = 0;
+
+  for (const p of activeProjects) {
+    const pTasks = byProject.get(p.id) || [];
+    if (matchesProjectStatusGroup(p, 'critical', pTasks, projectStatuses, taskStatuses)) {
+      critical += 1;
+    }
+    if (matchesProjectStatusGroup(p, 'blocked', pTasks, projectStatuses, taskStatuses)) {
+      blocked += 1;
+    }
+    if (matchesProjectStatusGroup(p, 'in_progress', pTasks, projectStatuses, taskStatuses)) {
+      inProgress += 1;
+    }
+    if (matchesProjectStatusGroup(p, 'completed', pTasks, projectStatuses, taskStatuses)) {
+      completed += 1;
+    }
+  }
+
+  return {
+    all: activeProjects.length,
+    critical,
+    blocked,
+    inProgress,
+    completed,
+  };
+}
+
+export interface FilterProjectsOptions {
+  scope: 'active' | 'archived' | 'all';
+  tasks: readonly Task[];
+  projectStatuses: readonly ProjectStatusOption[];
+  taskStatuses: readonly TaskStatusOption[];
+  currentUser: User | null | undefined;
+}
+
+export function filterProjects(
+  projects: readonly Project[],
+  filters: ProjectFiltersState,
+  options: FilterProjectsOptions
+): Project[] {
+  const { scope, tasks, projectStatuses, taskStatuses, currentUser } = options;
+  let list =
+    scope === 'active'
+      ? projects.filter((p) => !p.isArchived)
+      : scope === 'archived'
+        ? projects.filter((p) => p.isArchived)
+        : [...projects];
+
+  if (scope !== 'archived' && filters.statusGroup !== 'all') {
+    const byProject = buildTasksByProjectMap(tasks);
+    list = list.filter((p) =>
+      matchesProjectStatusGroup(
+        p,
+        filters.statusGroup,
+        byProject.get(p.id) || [],
+        projectStatuses,
+        taskStatuses
+      )
+    );
+  }
+
+  if (filters.exactStatus !== 'all') {
+    list = list.filter((p) => p.status === filters.exactStatus);
+  }
+
+  if (filters.typeId === 'none') {
+    list = list.filter((p) => !p.typeId);
+  } else if (filters.typeId !== 'all') {
+    list = list.filter((p) => p.typeId === filters.typeId);
+    if (filters.subtypeId === 'none') {
+      list = list.filter((p) => !p.subtypeId);
+    } else if (filters.subtypeId !== 'all') {
+      list = list.filter((p) => p.subtypeId === filters.subtypeId);
+    }
+  }
+
+  if (filters.clientId) {
+    list = list.filter((p) => p.clientId === filters.clientId);
+  }
+
+  if (filters.searchQuery.trim()) {
+    list = list.filter((p) =>
+      matchesProjectSearch(p, filters.searchQuery, {
+        includeClientName: Boolean(currentUser && canViewFinance(currentUser, p)),
+      })
+    );
+  }
+
+  return list;
+}

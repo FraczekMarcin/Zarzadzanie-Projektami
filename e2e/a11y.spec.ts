@@ -757,25 +757,20 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
         }
       }
 
-      // 1b. Wyszukiwarka projektu w podpasku roboczym (otwarta lista wyników i stan pusty)
+      // 1b. Filtry projektów w podpasku roboczym (P133: brak listy Projekt: i wyszukiwarki nagłówkowej)
       const workspaceToolbar = page.getByTestId('workspace-toolbar');
+      await expect(workspaceToolbar.locator('#workspace-project-select')).toHaveCount(0);
+      await expect(workspaceToolbar.getByRole('combobox', { name: 'Szukaj projektu' })).toHaveCount(0);
       await expect(page.locator('header').getByRole('combobox', { name: 'Szukaj projektu' })).toHaveCount(0);
-      const headerSearchInput = workspaceToolbar.getByRole('combobox', { name: 'Szukaj projektu' });
-      const headerSearchList = workspaceToolbar.getByRole('listbox', { name: 'Wyniki wyszukiwania projektów' });
-      await headerSearchInput.click();
-      await headerSearchInput.fill('A11y');
-      await expect(headerSearchList).toBeVisible();
-      await expect(headerSearchList.getByRole('option').first()).toBeVisible();
-      await scanView(page, scanResults, 'header-search-open', 'Wyszukiwarka projektu w podpasku (otwarta lista)', theme);
+      const workspaceFilters = workspaceToolbar.getByTestId('workspace-projects-filters-bar');
+      await expect(workspaceFilters).toBeVisible();
+      await expect(workspaceFilters.locator('#workspace-projects-search-input')).toBeVisible();
+      await scanView(page, scanResults, 'workspace-toolbar-filters', 'Filtry projektów w drugim wierszu aplikacji', theme);
 
-      await headerSearchInput.fill('BrakTakiegoProjektuA11y');
-      await expect(
-        workspaceToolbar.locator('[role="status"]').filter({ hasText: 'Brak projektów pasujących do wyszukiwania' })
-      ).toBeVisible();
-      await scanView(page, scanResults, 'header-search-empty', 'Wyszukiwarka projektu w podpasku (brak wyników)', theme);
-      await headerSearchInput.press('Escape');
-      await expect(headerSearchInput).toHaveValue('');
-      await expect(headerSearchList).toBeHidden();
+      // Sprawdź dostępność aktywnego filtra (wybrany rodzaj z zależnym podrodzajem lub wyszukiwanie)
+      await workspaceFilters.locator('#workspace-projects-search-input').fill('A11y');
+      await scanView(page, scanResults, 'workspace-toolbar-filters-active', 'Filtry projektów w podpasku (aktywne wyszukiwanie)', theme);
+      await workspaceFilters.locator('#workspace-projects-search-input').fill('');
 
       // 2. Lista zadań
       await nav.getByRole('button', { name: 'Zadania', exact: true }).click();
