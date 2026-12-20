@@ -128,6 +128,18 @@ test.describe.serial('P76: Formularz projektu, VAT ZW, stany/priorytety w Ustawi
     });
     if (!compZwRes.ok) throw new Error(`compZw failed: ${compZwRes.status}`);
     zwCompanyId = (await compZwRes.json()).company.id;
+
+    // Utwórz zamawiającego testowego (P128: pole zamawiającego wymagane w formularzu nowego projektu)
+    const clientRes = await fetch(`${baseUrl}/api/clients`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Gmina Testowa Formularz',
+        shortName: 'GTF',
+        kind: 'public',
+      }),
+    });
+    if (!clientRes.ok) throw new Error(`client failed: ${clientRes.status}`);
   });
 
   test.afterAll(async () => {
@@ -159,8 +171,13 @@ test.describe.serial('P76: Formularz projektu, VAT ZW, stany/priorytety w Ustawi
     const statusSelect = createDialog.locator('#project-status-select');
     const prioritySelect = createDialog.locator('#project-priority-select');
     const companySelect = createDialog.locator('#project-company-select');
+    const clientCombobox = createDialog.locator('#project-client-combobox');
+    const dueDateInput = createDialog.locator('#project-due-date');
 
     await expect(valueInput).toHaveValue('');
+    await expect(clientCombobox).toHaveValue('');
+    await expect(clientCombobox).toHaveAttribute('placeholder', '— wybierz zamawiającego —');
+    await expect(dueDateInput).toHaveValue('');
     await expect(statusSelect).toBeVisible();
     await expect(prioritySelect).toBeVisible();
 
@@ -176,6 +193,41 @@ test.describe.serial('P76: Formularz projektu, VAT ZW, stany/priorytety w Ustawi
     await statusSelect.selectOption('active');
     await prioritySelect.selectOption('high');
     await valueInput.fill('10000');
+
+    // Próba zapisu bez zamawiającego i daty zakończenia: komunikaty role="alert", fokus, aria-invalid, aria-describedby
+    await createDialog.getByRole('button', { name: 'Zarejestruj projekt' }).click();
+    await expect(createDialog).toBeVisible();
+
+    const clientError = createDialog.getByTestId('project-client-combobox-error');
+    const dueDateError = createDialog.getByTestId('project-due-date-error');
+    await expect(clientError).toBeVisible();
+    await expect(clientError).toHaveAttribute('role', 'alert');
+    await expect(clientError).toHaveText('Wybierz zamawiającego.');
+    await expect(dueDateError).toBeVisible();
+    await expect(dueDateError).toHaveAttribute('role', 'alert');
+    await expect(dueDateError).toHaveText('Podaj datę zakończenia projektu.');
+    await expect(clientCombobox).toBeFocused();
+    await expect(clientCombobox).toHaveAttribute('aria-invalid', 'true');
+    await expect(clientCombobox).toHaveAttribute('aria-describedby', /project-client-combobox-error/);
+    await expect(dueDateInput).toHaveAttribute('aria-invalid', 'true');
+    await expect(dueDateInput).toHaveAttribute('aria-describedby', /project-due-date-error/);
+
+    // Wybór zamawiającego usuwa błąd tego pola; kolejna próba przenosi fokus na datę zakończenia
+    await clientCombobox.fill('Gmina Testowa Formularz');
+    await createDialog.getByRole('option', { name: /Gmina Testowa Formularz/i }).click();
+    await expect(clientCombobox).toHaveValue('Gmina Testowa Formularz');
+    await expect(clientError).toHaveCount(0);
+    await expect(clientCombobox).not.toHaveAttribute('aria-invalid', 'true');
+
+    await createDialog.getByRole('button', { name: 'Zarejestruj projekt' }).click();
+    await expect(createDialog).toBeVisible();
+    await expect(dueDateInput).toBeFocused();
+    await expect(dueDateError).toBeVisible();
+
+    // Uzupełnienie daty zakończenia usuwa błąd
+    await dueDateInput.fill('2026-12-15');
+    await expect(dueDateError).toHaveCount(0);
+    await expect(dueDateInput).not.toHaveAttribute('aria-invalid', 'true');
 
     // Symuluj błąd serwera (np. 409) przy pierwszym zapisie: okno pozostaje otwarte, pola zachowane, fokus na #project-form-error
     let intercepted = false;
@@ -276,6 +328,9 @@ test.describe.serial('P76: Formularz projektu, VAT ZW, stany/priorytety w Ustawi
     await dialog.locator('#project-name-input').fill('Projekt Anulowany Przeterminowany');
     await dialog.locator('#project-status-select').selectOption('anulowany');
     await dialog.locator('#project-priority-select').selectOption('strategiczny');
+    await dialog.locator('#project-client-combobox').click();
+    await dialog.locator('#project-client-combobox').fill('Gmina Testowa Formularz');
+    await dialog.getByRole('option', { name: /Gmina Testowa Formularz/i }).click();
     await dialog.locator('#project-start-date').fill('2020-01-01');
     await dialog.locator('#project-due-date').fill('2020-01-10');
     await dialog.getByRole('button', { name: 'Zarejestruj projekt' }).click();
@@ -286,6 +341,9 @@ test.describe.serial('P76: Formularz projektu, VAT ZW, stany/priorytety w Ustawi
     await dialog.locator('#project-company-select').selectOption(vatCompanyId);
     await dialog.locator('#project-name-input').fill('Projekt Aktywny Przeterminowany');
     await dialog.locator('#project-status-select').selectOption('active');
+    await dialog.locator('#project-client-combobox').click();
+    await dialog.locator('#project-client-combobox').fill('Gmina Testowa Formularz');
+    await dialog.getByRole('option', { name: /Gmina Testowa Formularz/i }).click();
     await dialog.locator('#project-start-date').fill('2020-01-01');
     await dialog.locator('#project-due-date').fill('2020-01-10');
     await dialog.getByRole('button', { name: 'Zarejestruj projekt' }).click();

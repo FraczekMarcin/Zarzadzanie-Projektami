@@ -52,7 +52,9 @@ import {
   resolveProjectSubtype,
   resolveProjectType,
   SHORT_NAME_MAX,
+  validateNewProjectRequiredFields,
   validateProjectDeliverables,
+  type NewProjectRequiredFieldsErrors,
 } from '../utils/projectMeta';
 import { isTaskCancelled, isTaskCompleted, isTaskStatusClosed } from '../utils/taskMeta';
 import { useAppTimezone, useVariables } from '../hooks/useVariables';
@@ -164,6 +166,7 @@ interface ProjectsOverviewProps {
       key?: string;
       templateId?: string;
       templateTaskKeys?: string[];
+      creationSource?: 'form';
     },
     selectedTemplate?: ProjectTemplate
   ) => Promise<FormSubmitResult<{ project: Project; tasks?: Task[] }> | void> | void;
@@ -333,7 +336,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   const [status, setStatus] = useState<Project['status']>(() => getDefaultProjectStatusId());
   const [startDate, setStartDate] = useState(getTodayIsoDate);
   const [durationDays, setDurationDays] = useState<number>(60);
-  const [dueDate, setDueDate] = useState(() => calculateDueDate(getTodayIsoDate(), 60));
+  const [dueDate, setDueDate] = useState('');
   const [budget, setBudget] = useState('');
   const [projectValueStr, setProjectValueStr] = useState<string>('');
   const [projectVatRate, setProjectVatRate] = useState<number>(23);
@@ -351,6 +354,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   const [clientNip, setClientNip] = useState('');
   const [diskPath, setDiskPath] = useState('');
   const [copiedProjectId, setCopiedProjectId] = useState<string | null>(null);
+  const [requiredFieldErrors, setRequiredFieldErrors] = useState<NewProjectRequiredFieldsErrors>({});
 
   const archiveModalRef = useRef<HTMLDivElement>(null);
   const deleteModalRef = useRef<HTMLDivElement>(null);
@@ -549,18 +553,29 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
 
   const handleStartDateChange = (newStart: string) => {
     setStartDate(newStart);
-    setDueDate(calculateDueDate(newStart, durationDays));
+    if (editingProject) {
+      setDueDate(calculateDueDate(newStart, durationDays));
+    } else if (dueDate) {
+      setDurationDays(calculateDays(newStart, dueDate));
+    }
   };
 
   const handleDurationDaysChange = (days: number) => {
     const val = Math.max(1, days);
     setDurationDays(val);
-    setDueDate(calculateDueDate(startDate, val));
+    if (editingProject || dueDate) {
+      setDueDate(calculateDueDate(startDate, val));
+    }
   };
 
   const handleDueDateChange = (newEnd: string) => {
     setDueDate(newEnd);
-    setDurationDays(calculateDays(startDate, newEnd));
+    if (newEnd) {
+      setRequiredFieldErrors((prev) => (prev.dueDate ? { ...prev, dueDate: undefined } : prev));
+      if (startDate) {
+        setDurationDays(calculateDays(startDate, newEnd));
+      }
+    }
   };
 
   const getInitialVatForCompany = (cid: string): number => {
@@ -571,6 +586,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
 
   const openCreateModal = (preselectedTemplate?: ProjectTemplate) => {
     clearSubmitError();
+    setRequiredFieldErrors({});
     setEditingProject(null);
     const defaultCompany =
       projectNumbering.defaultCompanyId &&
@@ -612,7 +628,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     let initPriority: Project['priority'] = defaultPriorityId;
     const initStatus = defaultStatusId;
     let initDur = 60;
-    let initDue = calculateDueDate(today, 60);
+    const initDue = '';
     let initBudget = '';
     let initDeliverables: ProjectDeliverable[] = [];
     const initValStr = '';
@@ -626,7 +642,6 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
       initDesc = preselectedTemplate.description;
       initPriority = preselectedTemplate.defaultPriority || defaultPriorityId;
       initDur = preselectedTemplate.defaultDurationDays;
-      initDue = calculateDueDate(today, preselectedTemplate.defaultDurationDays);
       initBudget = preselectedTemplate.defaultBudget || '';
       initDeliverables = copyTemplateDeliverablesToProject(preselectedTemplate.deliverables);
     }
@@ -751,7 +766,6 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
       setDescription(tpl.description);
       setPriority(tpl.defaultPriority);
       setDurationDays(tpl.defaultDurationDays);
-      setDueDate(calculateDueDate(startDate, tpl.defaultDurationDays));
       if (tpl.defaultBudget) setBudget(tpl.defaultBudget);
     }
     const cached = templateDetailsRef.current[templateId];
@@ -826,6 +840,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
 
   const openEditModal = (project: Project) => {
     clearSubmitError();
+    setRequiredFieldErrors({});
     setEditingProject(project);
     const initCompany = project.companyId || '';
     const initCompObj = initCompany ? companies.find((c) => c.id === initCompany) : undefined;
@@ -1008,6 +1023,21 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
       setFormValidationError('Kwota netto projektu musi być liczbą nieujemną.', 'projectValue');
       return;
     }
+    if (!editingProject) {
+      const reqErrors = validateNewProjectRequiredFields({ clientId, dueDate });
+      if (reqErrors.clientId || reqErrors.dueDate) {
+        setRequiredFieldErrors(reqErrors);
+        clearSubmitError();
+        const firstInvalidId = reqErrors.clientId
+          ? 'project-client-combobox'
+          : 'project-due-date';
+        window.requestAnimationFrame(() => {
+          document.getElementById(firstInvalidId)?.focus();
+        });
+        return;
+      }
+      setRequiredFieldErrors({});
+    }
     const delCheck = validateProjectDeliverables(deliverables, {
       existingDeliverables: editingProject?.deliverables,
       actorName: currentUser.name,
@@ -1109,7 +1139,9 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
             key?: string;
             templateId?: string;
             templateTaskKeys?: string[];
+            creationSource?: 'form';
           } = {
+            creationSource: 'form',
             ...(customKeyPayload ? { key: customKeyPayload } : {}),
             ...(companyId ? { companyId } : {}),
             ...(selectedTemplateId !== 'none' ? { templateId: selectedTemplateId } : {}),
@@ -1159,7 +1191,13 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     );
 
     if (result.ok) {
+      setRequiredFieldErrors({});
       setIsModalOpen(false);
+    } else if (!editingProject && (result.field === 'clientId' || result.field === 'dueDate')) {
+      setRequiredFieldErrors((prev) => ({
+        ...prev,
+        [result.field as 'clientId' | 'dueDate']: result.error,
+      }));
     }
   };
 
@@ -2360,7 +2398,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="p-6 overflow-y-auto space-y-4 flex-1 text-xs">
+            <form onSubmit={handleSubmit} noValidate className="p-6 overflow-y-auto space-y-4 flex-1 text-xs">
               <FormError
                 id="project-form-error"
                 error={submitError}
@@ -2916,12 +2954,24 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                   kindFilter="all"
                   activeOnly={true}
                   allowClear
+                  required={!editingProject}
+                  error={!editingProject ? requiredFieldErrors.clientId : undefined}
+                  errorId="project-client-combobox-error"
                   currentUser={currentUser}
                   onClientCreated={onClientCreated}
-                  allLabel="Brak zamawiającego"
-                  placeholder="Wyszukaj zamawiającego (nazwa, skrót, NIP)..."
+                  allLabel={editingProject ? 'Brak zamawiającego' : '— wybierz zamawiającego —'}
+                  placeholder={
+                    editingProject
+                      ? 'Wyszukaj zamawiającego (nazwa, skrót, NIP)...'
+                      : '— wybierz zamawiającego —'
+                  }
                   onChange={(cid, selected) => {
                     setClientId(cid);
+                    if (cid) {
+                      setRequiredFieldErrors((prev) =>
+                        prev.clientId ? { ...prev, clientId: undefined } : prev
+                      );
+                    }
                     if (selected) {
                       setClientName(selected.name);
                       setClientContactPerson(selected.contactPerson || '');
@@ -3015,15 +3065,37 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                   </div>
 
                   <div>
-                    <label htmlFor="project-due-date" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Termin końcowy</label>
+                    <label htmlFor="project-due-date" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Termin końcowy{!editingProject && <span className="text-rose-600 dark:text-rose-400"> *</span>}
+                    </label>
                     <input
                       id="project-due-date"
                       type="date"
                       required
                       value={dueDate}
+                      aria-invalid={Boolean(!editingProject && requiredFieldErrors.dueDate) || undefined}
+                      aria-describedby={
+                        !editingProject && requiredFieldErrors.dueDate
+                          ? 'project-due-date-error'
+                          : undefined
+                      }
                       onChange={(e) => handleDueDateChange(e.target.value)}
-                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono"
+                      className={`w-full bg-white dark:bg-slate-900 border rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono ${
+                        !editingProject && requiredFieldErrors.dueDate
+                          ? 'border-rose-600 dark:border-rose-400'
+                          : 'border-slate-300 dark:border-slate-700'
+                      }`}
                     />
+                    {!editingProject && requiredFieldErrors.dueDate && (
+                      <p
+                        id="project-due-date-error"
+                        role="alert"
+                        data-testid="project-due-date-error"
+                        className="mt-1 text-[11px] font-medium text-rose-700 dark:text-rose-300"
+                      >
+                        {requiredFieldErrors.dueDate}
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
@@ -3211,7 +3283,6 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
               setDescription(tpl.description);
               setPriority(tpl.defaultPriority);
               setDurationDays(tpl.defaultDurationDays);
-              setDueDate(calculateDueDate(startDate, tpl.defaultDurationDays));
               if (tpl.defaultBudget) setBudget(tpl.defaultBudget);
             }}
           />

@@ -243,6 +243,9 @@ test.describe.serial('P124: Globalny limit przychodu VAT, Ekonomia, projekty i p
     // Firma ZW -> zielony pozostały limit
     await projectDialog.locator('#project-company-select').selectOption(exemptCompanyId);
     await projectDialog.locator('#project-name-input').fill('Projekt Limit 50k');
+    await projectDialog.locator('#project-client-combobox').click();
+    await projectDialog.locator('#project-client-combobox').fill('Gmina Testowa P124');
+    await projectDialog.getByRole('option', { name: /Gmina Testowa P124/i }).click();
     await projectDialog.locator('#project-due-date').fill(`${currentYear}-12-15`);
     await projectDialog.locator('#project-value-net').fill('50000');
 

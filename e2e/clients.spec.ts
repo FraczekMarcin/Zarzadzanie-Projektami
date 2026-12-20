@@ -237,6 +237,7 @@ test.describe.serial('P81: Wspólna baza zamawiających — combobox, rodzaje, i
     await expect(clientCombobox).toHaveValue('Gmina Świebodzin');
 
     // Zapisz projekt powiązany z Gminą Świebodzin
+    await projDialog.locator('#project-due-date').fill('2026-12-15');
     const createProjPromise = page.waitForResponse(
       (res) => res.url().includes('/api/projects') && res.request().method() === 'POST'
     );

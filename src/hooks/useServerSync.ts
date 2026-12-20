@@ -374,6 +374,7 @@ export function useServerSync({
       key?: string;
       templateId?: string;
       templateTaskKeys?: string[];
+      creationSource?: 'form';
     }
   ): Promise<ProjectMutationResult> => {
     try {

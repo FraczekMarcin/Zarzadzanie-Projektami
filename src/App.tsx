@@ -842,6 +842,7 @@ export default function App() {
       key?: string;
       templateId?: string;
       templateTaskKeys?: string[];
+      creationSource?: 'form';
     },
     selectedTemplate?: ProjectTemplate
   ): Promise<FormSubmitResult<{ project: Project; tasks?: Task[] }>> => {
@@ -863,6 +864,7 @@ export default function App() {
       key?: string;
       templateId?: string;
       templateTaskKeys?: string[];
+      creationSource?: 'form';
     } = {
       ...newProjData,
       id: tempId,

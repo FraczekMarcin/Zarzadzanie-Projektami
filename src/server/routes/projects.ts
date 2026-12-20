@@ -35,6 +35,7 @@ import {
   normalizeProjectPriorities,
   normalizeProjectStatuses,
   normalizeProjectTypes,
+  validateNewProjectRequiredFields,
   validateProjectDeliverables,
 } from '../../utils/projectMeta.js';
 import type { Client, Contractor, ProjectDeliverable, ProjectTemplate, Task } from '../../types/index.js';
@@ -379,6 +380,26 @@ export function registerProjectRoutes(
         return res.status(400).json({ error: 'Wymagana nazwa projektu.' });
       }
 
+      const isFormCreation = body.creationSource === 'form';
+      if (isFormCreation) {
+        const requiredErrors = validateNewProjectRequiredFields({
+          clientId: body.clientId,
+          dueDate: body.dueDate,
+        });
+        if (requiredErrors.clientId) {
+          return res.status(400).json({
+            error: requiredErrors.clientId,
+            field: 'clientId',
+          });
+        }
+        if (requiredErrors.dueDate) {
+          return res.status(400).json({
+            error: requiredErrors.dueDate,
+            field: 'dueDate',
+          });
+        }
+      }
+
       const rawCompanyId =
         typeof body.companyId === 'string' ? body.companyId.trim() : '';
 
@@ -711,7 +732,15 @@ export function registerProjectRoutes(
         delete newProject.deliverables;
       }
       const clientsList: Client[] = Array.isArray(appState.clients) ? appState.clients : [];
-      if (allowed.clientId !== undefined) {
+      if (isFormCreation) {
+        const rawFormClientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
+        const matchedClient = clientsList.find((c) => c && c.id === rawFormClientId);
+        if (!matchedClient) {
+          return res.status(400).json({ error: 'Wybrany zamawiający nie istnieje w bazie.', field: 'clientId' });
+        }
+        newProject.clientId = matchedClient.id;
+        applyClientCopyToProject(newProject, matchedClient);
+      } else if (allowed.clientId !== undefined) {
         if (allowed.clientId === null || allowed.clientId === '') {
           delete newProject.clientId;
           delete newProject.clientName;

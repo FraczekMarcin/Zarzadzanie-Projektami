@@ -36,6 +36,7 @@ import {
   buildTaskRemovalPlan,
   validateRemovalSelection,
 } from '../../utils/taskRemovalPlan.js';
+import { planReschedule } from '../../utils/taskReschedule.js';
 import { getClientIp } from '../security.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
 import { SessionStore } from '../sessions.js';
@@ -1921,6 +1922,298 @@ export function registerTaskRoutes(
         return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
       }
       logger.error('[Server API] Błąd przywracania zadania:', err);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // POST /api/tasks/:id/reschedule (P129 — atomowe przesuwanie terminów z podzadaniami i kaskadą)
+  app.post('/api/tasks/:id/reschedule', requireAuth, async (req, res) => {
+    try {
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+      const { id } = req.params;
+      const caller = (req as any).user;
+
+      if (!canWrite(caller, permConfig)) {
+        return res.status(403).json({ error: 'Brak uprawnień do edycji terminów zadań.' });
+      }
+      if (hasForbiddenKeys(req.body)) {
+        return res.status(400).json({
+          error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).',
+        });
+      }
+
+      const body = req.body || {};
+      const task = (appState.tasks || []).find((t: any) => t && t.id === id);
+      if (!task) {
+        return res.status(404).json({ error: `Zadanie o ID "${id}" nie zostało znalezione.` });
+      }
+
+      const targetProject = (appState.projects || []).find(
+        (p: any) => p && p.id === task.projectId
+      );
+      if (
+        !can(
+          caller,
+          'tasks.edit',
+          { type: 'task', task, project: targetProject || null },
+          permConfig
+        )
+      ) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do edycji terminów zadania w tym projekcie.',
+        });
+      }
+
+      const rawIfMatch =
+        req.headers['if-match'] ||
+        (body.expectedRevision !== undefined ? String(body.expectedRevision) : null);
+      if (rawIfMatch) {
+        const cleanMatch = String(rawIfMatch).replace(/["W\/]/g, '').trim();
+        const currentRev = String(task.revision !== undefined ? task.revision : 1);
+        if (cleanMatch !== '*' && cleanMatch !== currentRev) {
+          return res.status(409).json({
+            error: 'Konflikt wersji zadania (zostało zmodyfikowane przez innego użytkownika).',
+            currentTask: task,
+            revision: appState.revision,
+          });
+        }
+      }
+
+      const taskStatuses = appState.variables?.taskStatuses;
+      // Serwer samodzielnie wylicza zmiany przez planReschedule (ignoruje listę zmian od klienta)
+      const plan = planReschedule(
+        appState.tasks || [],
+        task.id,
+        body.startDate,
+        body.dueDate,
+        { statuses: taskStatuses }
+      );
+      if (plan.error) {
+        return res.status(400).json({ error: plan.error });
+      }
+
+      if (plan.changes.length === 0) {
+        return res.json({
+          success: true,
+          task,
+          affectedTasks: [],
+          events: [],
+          revision: appState.revision,
+        });
+      }
+
+      const taskById = new Map<string, any>();
+      for (const t of appState.tasks || []) {
+        if (t && t.id) taskById.set(t.id, t);
+      }
+
+      const plannedTasksForRevCheck = plan.changes
+        .map((ch) => taskById.get(ch.id))
+        .filter(Boolean);
+      const revConflict = checkExpectedRevisionsMap(
+        body.expectedRevisions,
+        plannedTasksForRevCheck,
+        appState
+      );
+      if (revConflict) {
+        return res.status(revConflict.status).json(revConflict.body);
+      }
+
+      const projectId = task.projectId;
+      const preProgressById = new Map<string, number>();
+      if (projectId) {
+        for (const t of appState.tasks || []) {
+          if (t && t.id && t.projectId === projectId) {
+            preProgressById.set(t.id, Number(t.progress ?? 0));
+          }
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const timezone = settingsService.getEffectiveReminderSettings().timezone;
+      const todayIso = getTodayIsoInTimezone(timezone);
+      const progressWeighting = settingsService.getEffectiveProgressWeighting();
+
+      const oldStart = task.startDate;
+      const oldDue = task.dueDate;
+      const affectedTaskIds = new Set<string>();
+      const alreadyBumpedIds = new Set<string>();
+      const rescheduledIds = new Set<string>();
+      const rescheduleEvents: string[] = [];
+
+      for (const change of plan.changes) {
+        const target = taskById.get(change.id);
+        if (!target) continue;
+        target.startDate = change.startDate;
+        target.dueDate = change.dueDate;
+        target.durationDays = calculateDaysBetween(change.startDate, change.dueDate);
+        target.revision = (target.revision || 1) + 1;
+        target.updatedAt = nowIso;
+        alreadyBumpedIds.add(target.id);
+        rescheduledIds.add(target.id);
+
+        if (change.id !== task.id) {
+          affectedTaskIds.add(target.id);
+          if (rescheduleEvents.length < MAX_DEPENDENCY_EVENTS) {
+            const label = target.code ? `[${target.code}]` : `[${target.id}]`;
+            const reasonLabel =
+              change.reason === 'subtask' ? 'podzadanie' : 'zadanie zablokowane';
+            rescheduleEvents.push(
+              `Przesunięto ${reasonLabel} ${label} "${target.title}" na ${change.startDate}–${change.dueDate} (${target.durationDays} dni).`
+            );
+          }
+        }
+      }
+
+      if (!Array.isArray(appState.activityLogs)) {
+        appState.activityLogs = [];
+      }
+      const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+      appState.activityLogs.unshift({
+        id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+        projectId: projectId || undefined,
+        taskId: task.id,
+        userId: caller.id,
+        action: `${actorName} przesunął termin [${task.code || task.id}]: ${oldStart}–${oldDue} → ${task.startDate}–${task.dueDate} (zmieniono zadań: ${plan.changes.length})`,
+        timestamp: nowIso,
+      });
+      if (appState.activityLogs.length > 500) {
+        appState.activityLogs = appState.activityLogs.slice(0, 500);
+      }
+
+      let activatedProject: any = null;
+      if (projectId) {
+        recomputeProjectProgress(appState, projectId, {
+          weighting: progressWeighting,
+          taskStatuses,
+        });
+        markProgressChangedTasks(
+          appState,
+          projectId,
+          preProgressById,
+          nowIso,
+          affectedTaskIds,
+          alreadyBumpedIds
+        );
+        maybeActivateWaitingParentTasks(
+          appState,
+          projectId,
+          todayIso,
+          nowIso,
+          caller,
+          affectedTaskIds
+        );
+        for (const idItem of affectedTaskIds) {
+          alreadyBumpedIds.add(idItem);
+        }
+
+        // Uruchom applyDependencyRules dla spójności statusów i nieobjętych zadań,
+        // bez nadpisywania dat już przeliczonych przez planReschedule (zachowanie odstępów).
+        const postRescheduleSnapshot = (appState.tasks || [])
+          .filter((t: any) => t && t.projectId === projectId)
+          .map((t: any) => ({ ...t }));
+        const depResult = applyDependencyRules(appState.tasks || [], {
+          projectId,
+          today: todayIso,
+          timezone,
+          nowIso,
+          statuses: taskStatuses,
+          previousTasks: postRescheduleSnapshot,
+        });
+        const filteredPatches = new Map<string, Partial<any>>();
+        let anyNonRescheduledDateShift = false;
+        for (const [tid, depPatch] of depResult.patches.entries()) {
+          if (rescheduledIds.has(tid)) {
+            const { startDate: _s, dueDate: _d, durationDays: _dur, ...nonDatePatch } = depPatch;
+            if (Object.keys(nonDatePatch).some((k) => k !== 'updatedAt')) {
+              filteredPatches.set(tid, nonDatePatch);
+            }
+          } else {
+            filteredPatches.set(tid, depPatch);
+            if (
+              depPatch.startDate !== undefined ||
+              depPatch.dueDate !== undefined ||
+              depPatch.durationDays !== undefined
+            ) {
+              anyNonRescheduledDateShift = true;
+            }
+          }
+        }
+        if (filteredPatches.size > 0) {
+          for (const evt of depResult.events) {
+            if (
+              !anyNonRescheduledDateShift &&
+              evt.startsWith('Przesunięto termin zadania ')
+            ) {
+              continue;
+            }
+            if (rescheduleEvents.length < MAX_DEPENDENCY_EVENTS) {
+              rescheduleEvents.push(evt);
+            }
+          }
+        }
+        if (
+          applyTaskDependencyPatches(
+            appState,
+            filteredPatches,
+            nowIso,
+            task.id,
+            affectedTaskIds,
+            alreadyBumpedIds
+          )
+        ) {
+          recomputeProjectProgress(appState, projectId, {
+            weighting: progressWeighting,
+            taskStatuses,
+          });
+          markProgressChangedTasks(
+            appState,
+            projectId,
+            preProgressById,
+            nowIso,
+            affectedTaskIds,
+            alreadyBumpedIds
+          );
+          maybeActivateWaitingParentTasks(
+            appState,
+            projectId,
+            todayIso,
+            nowIso,
+            caller,
+            affectedTaskIds
+          );
+        }
+        activatedProject = maybeAutoActivateWaitingProject(
+          appState,
+          projectId,
+          caller,
+          nowIso
+        );
+      }
+
+      const affectedTasks =
+        affectedTaskIds.size > 0
+          ? (appState.tasks || []).filter((t: any) => affectedTaskIds.has(t.id) && t.id !== task.id)
+          : [];
+      const newRev = stateStore.bumpStateRevision();
+      await stateStore.saveStateAtomicAsync();
+
+      res.json({
+        success: true,
+        task,
+        affectedTasks,
+        events: rescheduleEvents,
+        revision: newRev,
+        ...(activatedProject
+          ? { activatedProjects: [filterProjectForUser(activatedProject, caller, permConfig)] }
+          : {}),
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Server API] Błąd przesuwania terminów zadania:', err);
       res.status(500).json({ error: err.message });
     }
   });

@@ -40,6 +40,49 @@ export const PROJECT_TYPE_MAX_ITEMS = 30;
 export const PROJECT_SUBTYPE_MAX_ITEMS = 30;
 export const SHORT_NAME_MAX = 60;
 
+export const NEW_PROJECT_CLIENT_REQUIRED_ERROR = 'Wybierz zamawiającego.';
+export const NEW_PROJECT_DUE_DATE_REQUIRED_ERROR = 'Podaj datę zakończenia projektu.';
+
+export interface NewProjectRequiredFieldsInput {
+  clientId?: unknown;
+  dueDate?: unknown;
+}
+
+export interface NewProjectRequiredFieldsErrors {
+  clientId?: string;
+  dueDate?: string;
+}
+
+function isValidIsoCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+/**
+ * Waliduje wymagane pola nowego projektu tworzonego przez formularz
+ * (zamawiający oraz data zakończenia projektu).
+ */
+export function validateNewProjectRequiredFields(
+  input: NewProjectRequiredFieldsInput
+): NewProjectRequiredFieldsErrors {
+  const errors: NewProjectRequiredFieldsErrors = {};
+  const rawClientId = typeof input.clientId === 'string' ? input.clientId.trim() : '';
+  if (!rawClientId) {
+    errors.clientId = NEW_PROJECT_CLIENT_REQUIRED_ERROR;
+  }
+  const rawDueDate = typeof input.dueDate === 'string' ? input.dueDate.trim() : '';
+  if (!rawDueDate || !isValidIsoCalendarDate(rawDueDate)) {
+    errors.dueDate = NEW_PROJECT_DUE_DATE_REQUIRED_ERROR;
+  }
+  return errors;
+}
+
 export interface ProjectMetaColorDef {
   key: ProjectMetaColorKey;
   label: string;

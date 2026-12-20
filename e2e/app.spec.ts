@@ -130,18 +130,29 @@ test.describe.serial('Testy end-to-end aplikacji Zarządzanie Projektami', () =>
     const monitor = await attachErrorMonitor(page);
     await loginThroughUi(page);
 
+    // Utworzenie zamawiającego wymaganego w formularzu nowego projektu (P128)
+    const createClientRes = await page.request.post('/api/clients', {
+      data: { name: 'Gmina Testowa App E2E', kind: 'public' },
+    });
+    expect(createClientRes.status()).toBe(201);
+
     // Utworzenie projektu
     await page.getByRole('button', { name: 'Projekty', exact: true }).click();
     await page.getByRole('button', { name: 'Zarejestruj nowy projekt' }).click();
-    await expect(page.getByRole('dialog')).toBeVisible();
+    const projectDialog = page.getByRole('dialog', { name: /Rejestracja Nowego Projektu/i });
+    await expect(projectDialog).toBeVisible();
 
-    await page.getByLabel(/Nazwa pełna/i).fill('Osiedle Parkowe E2E');
-    await page.getByLabel(/Opis projektu/i).fill('Projekt weryfikacyjny Playwright');
+    await projectDialog.locator('#project-name-input').fill('Osiedle Parkowe E2E');
+    await projectDialog.getByLabel(/Opis projektu/i).fill('Projekt weryfikacyjny Playwright');
+    await projectDialog.locator('#project-client-combobox').click();
+    await projectDialog.locator('#project-client-combobox').fill('Gmina Testowa App E2E');
+    await projectDialog.getByRole('option', { name: /Gmina Testowa App E2E/i }).click();
+    await projectDialog.locator('#project-due-date').fill('2026-12-15');
 
     const createProjectPromise = page.waitForResponse(
       (res) => res.url().includes('/api/projects') && res.request().method() === 'POST'
     );
-    await page.getByRole('button', { name: 'Zarejestruj projekt' }).click();
+    await projectDialog.getByRole('button', { name: 'Zarejestruj projekt' }).click();
     const createProjectRes = await createProjectPromise;
     expect(createProjectRes.status()).toBe(201);
 

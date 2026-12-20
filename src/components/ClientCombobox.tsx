@@ -33,6 +33,7 @@ export interface ClientComboboxProps {
   ariaInvalid?: boolean;
   ariaDescribedBy?: string;
   error?: string;
+  errorId?: string;
   required?: boolean;
 }
 
@@ -87,6 +88,7 @@ export const ClientCombobox: React.FC<ClientComboboxProps> = ({
   ariaInvalid,
   ariaDescribedBy,
   error,
+  errorId,
   required = false,
 }) => {
   const generatedId = useId();
@@ -325,6 +327,9 @@ export const ClientCombobox: React.FC<ClientComboboxProps> = ({
   };
 
   const displayValue = hasTyped ? query : selectedClient ? selectedClient.name : '';
+  const resolvedErrorId = error ? errorId || `${generatedId}-error` : undefined;
+  const mergedDescribedBy =
+    [ariaDescribedBy, resolvedErrorId].filter(Boolean).join(' ') || undefined;
 
   return (
     <div ref={containerRef} className="relative">
@@ -356,7 +361,8 @@ export const ClientCombobox: React.FC<ClientComboboxProps> = ({
           aria-controls={listboxId}
           aria-activedescendant={getOptionElementId(highlightedIndex)}
           aria-invalid={ariaInvalid || Boolean(error) || undefined}
-          aria-describedby={ariaDescribedBy}
+          aria-describedby={mergedDescribedBy}
+          aria-required={required || undefined}
           placeholder={placeholder}
           value={displayValue}
           onFocus={(e) => {
@@ -454,7 +460,14 @@ export const ClientCombobox: React.FC<ClientComboboxProps> = ({
       )}
 
       {error && (
-        <p className="mt-1 text-[11px] text-rose-700 dark:text-rose-300">{error}</p>
+        <p
+          id={resolvedErrorId}
+          role="alert"
+          data-testid={`${inputId}-error`}
+          className="mt-1 text-[11px] font-medium text-rose-700 dark:text-rose-300"
+        >
+          {error}
+        </p>
       )}
 
       {isOpen && (

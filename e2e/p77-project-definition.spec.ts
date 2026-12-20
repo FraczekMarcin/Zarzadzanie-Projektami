@@ -133,6 +133,18 @@ test.describe.serial('P77: Rodzaje projektów, nazwa skrócona (podpowiedź na f
       throw new Error(`create developer failed: ${devRes.status}`);
     }
     devUserId = (await devRes.json()).user.id;
+
+    const clientRes = await fetch(`${baseUrl}/api/clients`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Gmina P77 Test',
+        kind: 'public',
+      }),
+    });
+    if (!clientRes.ok) {
+      throw new Error(`create client failed: ${clientRes.status}`);
+    }
   });
 
   test.afterAll(async () => {
@@ -191,6 +203,10 @@ test.describe.serial('P77: Rodzaje projektów, nazwa skrócona (podpowiedź na f
     await createDialog.locator('#project-short-name-input').fill(SHORT_NAME_1);
     await createDialog.locator('#project-type-select').selectOption('projekt_budowlany');
     await createDialog.locator('#project-subtype-select').selectOption('architektura');
+    await createDialog.locator('#project-client-combobox').click();
+    await createDialog.locator('#project-client-combobox').fill('Gmina P77 Test');
+    await createDialog.getByRole('option', { name: /Gmina P77 Test/i }).click();
+    await createDialog.locator('#project-due-date').fill('2026-12-15');
 
     // Dodaj elementy do odbioru i zmień kolejność
     const delSection = createDialog.locator('#project-deliverables-section');
@@ -231,6 +247,10 @@ test.describe.serial('P77: Rodzaje projektów, nazwa skrócona (podpowiedź na f
     await expect(createDialog).toBeVisible();
     await createDialog.locator('#project-name-input').fill(FULL_NAME_2);
     await createDialog.locator('#project-type-select').selectOption('zrid');
+    await createDialog.locator('#project-client-combobox').click();
+    await createDialog.locator('#project-client-combobox').fill('Gmina P77 Test');
+    await createDialog.getByRole('option', { name: /Gmina P77 Test/i }).click();
+    await createDialog.locator('#project-due-date').fill('2026-12-15');
 
     const createResPromise2 = page.waitForResponse(
       (res) => res.url().endsWith('/api/projects') && res.request().method() === 'POST'
@@ -449,6 +469,10 @@ test.describe.serial('P77: Rodzaje projektów, nazwa skrócona (podpowiedź na f
     await expect(newProjDialog.locator('#project-deliverables-section')).toContainText(
       '0/9 egz. (0/3 poz.)'
     );
+    await newProjDialog.locator('#project-client-combobox').click();
+    await newProjDialog.locator('#project-client-combobox').fill('Gmina P77 Test');
+    await newProjDialog.getByRole('option', { name: /Gmina P77 Test/i }).click();
+    await newProjDialog.locator('#project-due-date').fill('2026-12-15');
 
     const createFromTplPromise = page.waitForResponse(
       (res) => res.url().endsWith('/api/projects') && res.request().method() === 'POST'

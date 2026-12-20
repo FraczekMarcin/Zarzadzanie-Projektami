@@ -125,6 +125,16 @@ test.describe.serial('P108: Elementy do odbioru — podkategorie, częściowe wy
     });
     if (!viewerRes.ok) throw new Error(`create viewer failed: ${viewerRes.status}`);
     viewerUserId = (await viewerRes.json()).user.id;
+
+    const clientRes = await fetch(`${baseUrl}/api/clients`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Gmina P108 Test',
+        kind: 'public',
+      }),
+    });
+    if (!clientRes.ok) throw new Error(`create client failed: ${clientRes.status}`);
   });
 
   test.afterAll(async () => {
@@ -146,6 +156,10 @@ test.describe.serial('P108: Elementy do odbioru — podkategorie, częściowe wy
     const createDialog = page.getByRole('dialog', { name: /Rejestracja Nowego Projektu/i });
     await expect(createDialog).toBeVisible();
     await createDialog.locator('#project-name-input').fill('Osiedle Parkowe — Odbiory P108');
+    await createDialog.locator('#project-client-combobox').click();
+    await createDialog.locator('#project-client-combobox').fill('Gmina P108 Test');
+    await createDialog.getByRole('option', { name: /Gmina P108 Test/i }).click();
+    await createDialog.locator('#project-due-date').fill('2026-12-15');
 
     const delSection = createDialog.locator('#project-deliverables-section');
     await delSection.locator('#new-deliverable-name').fill('Projekt budowlany');
@@ -450,6 +464,10 @@ test.describe.serial('P108: Elementy do odbioru — podkategorie, częściowe wy
     await expect(
       inheritedSection.locator('[data-testid="deliverable-subitem-row"]')
     ).toHaveCount(3);
+    await newProjDialog.locator('#project-client-combobox').click();
+    await newProjDialog.locator('#project-client-combobox').fill('Gmina P108 Test');
+    await newProjDialog.getByRole('option', { name: /Gmina P108 Test/i }).click();
+    await newProjDialog.locator('#project-due-date').fill('2026-12-15');
 
     const createFromTplRes = page.waitForResponse(
       (res) => res.url().endsWith('/api/projects') && res.request().method() === 'POST'

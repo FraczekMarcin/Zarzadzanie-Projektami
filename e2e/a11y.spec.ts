@@ -314,15 +314,33 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
     expect((await setupResPromise).status()).toBe(200);
     await expect(page.getByRole('button', { name: 'Wyloguj się z systemu' })).toBeVisible();
 
+    // Utworzenie zamawiającego wymaganego w formularzu nowego projektu (P128)
+    const clientSeedStatus = await page.evaluate(async () => {
+      const res = await fetch('/api/clients', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Gmina Referencyjna A11y', kind: 'public' }),
+      });
+      return res.status;
+    });
+    expect(clientSeedStatus).toBe(201);
+
     // Utworzenie projektu oraz 2 zadań (jedno aktywne o priorytecie krytycznym, drugie przeniesione do kosza)
     const nav = page.getByRole('navigation', { name: 'Główna nawigacja' });
     await nav.getByRole('button', { name: 'Projekty', exact: true }).click();
     await page.getByRole('button', { name: 'Zarejestruj nowy projekt' }).click();
-    await page.getByLabel(/Nazwa pełna/i).fill('Projekt Referencyjny A11y');
+    const refProjectDialog = page.getByRole('dialog', { name: /Rejestracja Nowego Projektu/i });
+    await expect(refProjectDialog).toBeVisible();
+    await refProjectDialog.locator('#project-name-input').fill('Projekt Referencyjny A11y');
+    await refProjectDialog.locator('#project-client-combobox').click();
+    await refProjectDialog.locator('#project-client-combobox').fill('Gmina Referencyjna A11y');
+    await refProjectDialog.getByRole('option', { name: /Gmina Referencyjna A11y/i }).click();
+    await refProjectDialog.locator('#project-due-date').fill('2026-12-15');
     const projResPromise = page.waitForResponse(
       (res) => res.url().includes('/api/projects') && res.request().method() === 'POST'
     );
-    await page.getByRole('button', { name: 'Zarejestruj projekt' }).click();
+    await refProjectDialog.getByRole('button', { name: 'Zarejestruj projekt' }).click();
     expect((await projResPromise).status()).toBe(201);
 
     await page.getByRole('button', { name: 'Nowe zadanie' }).first().click();
@@ -831,6 +849,17 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
         scanResults,
         'project-create-vat-limit',
         'Projekty: Formularz z limitem VAT',
+        theme
+      );
+      await projectCreateDialog.locator('#project-name-input').fill('Test walidacji A11y');
+      await projectCreateDialog.getByRole('button', { name: 'Zarejestruj projekt' }).click();
+      await expect(projectCreateDialog.getByTestId('project-client-combobox-error')).toBeVisible();
+      await expect(projectCreateDialog.getByTestId('project-due-date-error')).toBeVisible();
+      await scanView(
+        page,
+        scanResults,
+        'project-create-required-errors',
+        'Projekty: Komunikaty wymaganych pól',
         theme
       );
       await projectCreateDialog.getByRole('button', { name: 'Zamknij okno projektu' }).click();

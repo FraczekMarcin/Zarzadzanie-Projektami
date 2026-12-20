@@ -116,6 +116,16 @@ test.describe.serial('Szablony projektów — Ustawienia i współdzielenie mię
     });
     if (!pmRes.ok) throw new Error(`create pm failed: ${pmRes.status}`);
 
+    const clientRes = await fetch(`${baseUrl}/api/clients`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Gmina Szablony Test',
+        kind: 'public',
+      }),
+    });
+    if (!clientRes.ok) throw new Error(`create client failed: ${clientRes.status}`);
+
     // Projekt źródłowy z zadaniem nadrzędnym i podzadaniem
     const prjRes = await fetch(`${baseUrl}/api/projects`, {
       method: 'POST',
@@ -242,6 +252,11 @@ test.describe.serial('Szablony projektów — Ustawienia i współdzielenie mię
       const subCheckbox = templateChecklist.getByLabel(/Obliczenia statyczne fundamentów/i);
       await subCheckbox.uncheck();
       await expect(newProjDialog.getByTestId('template-selection-summary')).toContainText('1 zadań');
+
+      await newProjDialog.locator('#project-client-combobox').click();
+      await newProjDialog.locator('#project-client-combobox').fill('Gmina Szablony Test');
+      await newProjDialog.getByRole('option', { name: /Gmina Szablony Test/i }).click();
+      await newProjDialog.locator('#project-due-date').fill('2026-12-15');
 
       await newProjDialog.getByRole('button', { name: 'Zarejestruj projekt' }).click();
       await expect(newProjDialog).toBeHidden();
