@@ -431,4 +431,88 @@ test.describe.serial('P93: Harmonogram — jedno przewijanie, stały nagłówek 
       expect(seriousOrCritical).toEqual([]);
     });
   }
+
+  test('P131: poziome kółko (deltaX) i Shift+kółko przewijają oś czasu poziomo w obie strony bez psuć pionowego przewijania', async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await loginThroughUi(page, baseUrl, 'light');
+
+    const nav = page.getByRole('navigation', { name: 'Główna nawigacja' });
+    await nav.getByRole('button', { name: 'Harmonogram Gantta', exact: true }).click();
+    const container = page.getByTestId('gantt-scroll-container');
+    await expect(container).toBeVisible();
+    await expect(page.getByTestId('gantt-row')).toHaveCount(45);
+    await page.waitForTimeout(150);
+
+    await container.evaluate((el) => {
+      el.scrollLeft = 200;
+      el.scrollTop = 0;
+    });
+
+    const box = await container.boundingBox();
+    expect(box).not.toBeNull();
+    const cx = box!.x + Math.min(box!.width - 60, 560);
+    const cy = box!.y + Math.min(box!.height - 60, 260);
+    await page.mouse.move(cx, cy);
+
+    // 1. Poziome kółko (deltaX > 0) przewija w przód
+    const beforeDx = await container.evaluate((el) => el.scrollLeft);
+    await page.mouse.wheel(180, 0);
+    await page.waitForTimeout(80);
+    const afterDxForward = await container.evaluate((el) => el.scrollLeft);
+    expect(afterDxForward).toBeGreaterThan(beforeDx);
+
+    // 2. Poziome kółko (deltaX < 0) przewija w tył
+    await page.mouse.wheel(-120, 0);
+    await page.waitForTimeout(80);
+    const afterDxBackward = await container.evaluate((el) => el.scrollLeft);
+    expect(afterDxBackward).toBeLessThan(afterDxForward);
+
+    // 3. Shift + kółko (deltaY) przewija poziomo w obie strony
+    await container.evaluate((el) => {
+      el.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: 220,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    });
+    const afterShiftForward = await container.evaluate((el) => el.scrollLeft);
+    expect(afterShiftForward).toBeGreaterThan(afterDxBackward);
+
+    await container.evaluate((el) => {
+      el.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: -140,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    });
+    const afterShiftBackward = await container.evaluate((el) => el.scrollLeft);
+    expect(afterShiftBackward).toBeLessThan(afterShiftForward);
+
+    // 4. Synchronizacja nagłówka dat z paskami po przewijaniu poziomym
+    const headerBox = await page.getByTestId('gantt-timeline-header').boundingBox();
+    const listHeaderBox = await page.getByTestId('gantt-list-header').boundingBox();
+    expect(headerBox).not.toBeNull();
+    expect(listHeaderBox).not.toBeNull();
+    expect(headerBox!.x).toBeLessThan(listHeaderBox!.x + listHeaderBox!.width - afterShiftBackward + 4);
+
+    // 5. Zwykłe pionowe kółko nadal przewija listę pionowo bez zmiany scrollLeft
+    const leftBeforeVertical = await container.evaluate((el) => el.scrollLeft);
+    await page.mouse.wheel(0, 240);
+    await page.waitForTimeout(100);
+    const afterVertical = await container.evaluate((el) => ({
+      scrollTop: el.scrollTop,
+      scrollLeft: el.scrollLeft,
+    }));
+    expect(afterVertical.scrollTop).toBeGreaterThan(100);
+    expect(Math.abs(afterVertical.scrollLeft - leftBeforeVertical)).toBeLessThanOrEqual(2);
+  });
 });

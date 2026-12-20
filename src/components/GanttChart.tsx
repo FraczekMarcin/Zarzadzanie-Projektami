@@ -47,6 +47,7 @@ import {
   type GanttDragMode,
 } from '../utils/ganttDrag';
 import { diffCalendarDays } from '../utils/deadlines';
+import { computeHorizontalWheelDelta } from '../utils/ganttWheel';
 import { GanttRescheduleModal } from './GanttRescheduleModal';
 import type { FormSubmitResult } from '../hooks/useFormSubmit';
 
@@ -82,6 +83,7 @@ interface ActiveDragSession {
   mode: GanttDragMode;
   originClientX: number;
   originClientY: number;
+  originScrollLeft: number;
   originStartDate: string;
   originDueDate: string;
   dayWidthPx: number;
@@ -398,6 +400,39 @@ export const GanttChart: React.FC<GanttChartProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [dragOverlay, cancelActiveDrag]);
 
+  // Nie-pasywny listener kółka wyłącznie na kontenerze osi czasu Gantta (P131)
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      const result = computeHorizontalWheelDelta({
+        deltaX: e.deltaX,
+        deltaY: e.deltaY,
+        deltaMode: e.deltaMode,
+        shiftKey: e.shiftKey,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        pageSizePx: container.clientWidth,
+        scrollLeft: container.scrollLeft,
+        scrollWidth: container.scrollWidth,
+        clientWidth: container.clientWidth,
+      });
+
+      if (!result.shouldPreventDefault) return;
+      e.preventDefault();
+      container.scrollLeft = result.nextScrollLeft;
+      if (result.verticalDeltaPx !== 0) {
+        container.scrollTop += result.verticalDeltaPx;
+      }
+    };
+
+    container.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      container.removeEventListener('wheel', handleWheel);
+    };
+  }, []);
+
   const handleBarPointerDown = useCallback(
     (e: React.PointerEvent<HTMLElement>, task: Task, mode: GanttDragMode) => {
       if (e.button !== 0 || pendingReschedule) return;
@@ -429,6 +464,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         mode,
         originClientX: e.clientX,
         originClientY: e.clientY,
+        originScrollLeft: scrollContainerRef.current?.scrollLeft ?? 0,
         originStartDate: originStart,
         originDueDate: originDue,
         dayWidthPx: effectiveDayWidthPx,
@@ -454,7 +490,8 @@ export const GanttChart: React.FC<GanttChartProps> = ({
     if (!session || session.pointerId !== e.pointerId) return;
     e.stopPropagation();
 
-    const deltaPx = e.clientX - session.originClientX;
+    const currentScrollLeft = scrollContainerRef.current?.scrollLeft ?? session.originScrollLeft;
+    const deltaPx = e.clientX - session.originClientX + (currentScrollLeft - session.originScrollLeft);
     if (Math.abs(deltaPx) >= 4) {
       session.hasMovedBeyondThreshold = true;
     }
@@ -469,7 +506,10 @@ export const GanttChart: React.FC<GanttChartProps> = ({
       pendingPointerRef.current = null;
       if (!active || !latest) return;
 
-      const deltaDays = pixelsToDeltaDays(latest.clientX - active.originClientX, active.dayWidthPx);
+      const latestScrollLeft = scrollContainerRef.current?.scrollLeft ?? active.originScrollLeft;
+      const totalDeltaPx =
+        latest.clientX - active.originClientX + (latestScrollLeft - active.originScrollLeft);
+      const deltaDays = pixelsToDeltaDays(totalDeltaPx, active.dayWidthPx);
       const range = computeDraggedDateRange(
         active.originStartDate,
         active.originDueDate,
@@ -498,7 +538,9 @@ export const GanttChart: React.FC<GanttChartProps> = ({
       dragSessionRef.current = null;
       releaseCapture(session);
 
-      const deltaPx = e.clientX - session.originClientX;
+      const currentScrollLeft = scrollContainerRef.current?.scrollLeft ?? session.originScrollLeft;
+      const deltaPx =
+        e.clientX - session.originClientX + (currentScrollLeft - session.originScrollLeft);
       if (Math.abs(deltaPx) >= 4) {
         session.hasMovedBeyondThreshold = true;
       }
