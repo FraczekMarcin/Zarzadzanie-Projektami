@@ -82,6 +82,7 @@ import {
   getVatLimitStatusBadgeKind,
   getVatLimitStatusLabel,
 } from '../utils/vatLimitUi';
+import { VatLimitBreakdownModal } from './VatLimitBreakdownModal';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -249,6 +250,10 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
     initialTab: FinancialsModalTab;
   } | null>(null);
 
+  // Modal szczegółów wykorzystania limitu przychodu VAT (P139)
+  const [selectedVatLimitDetailRow, setSelectedVatLimitDetailRow] =
+    useState<VatLimitUsageWithTendersRow | null>(null);
+
   // Stan operacji asynchronicznych, blokady duplikatów i kolejka zapisów per projectId
   const inFlightKeysRef = useRef<Set<string>>(new Set());
   const projectWriteQueueRef = useRef(createKeyedWriteQueue());
@@ -339,6 +344,14 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
     () => buildEconomyRows(projects, companies, currentUser, todayIso, projectStatuses, projectTypes),
     [projects, companies, currentUser, todayIso, projectStatuses, projectTypes]
   );
+
+  const visibleProjectIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const r of baseRows) {
+      ids.add(r.project.id);
+    }
+    return ids;
+  }, [baseRows]);
 
   const availableYears = useMemo(() => getAvailableEconomyYears(baseRows), [baseRows]);
 
@@ -2293,6 +2306,22 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
             />
           </Suspense>
         )}
+
+        {/* Modal pozycji składających się na wiersz limitu przychodu VAT (P139) */}
+        <VatLimitBreakdownModal
+          row={selectedVatLimitDetailRow}
+          company={
+            selectedVatLimitDetailRow
+              ? companiesById.get(selectedVatLimitDetailRow.companyId)
+              : undefined
+          }
+          visibleProjectIds={visibleProjectIds}
+          onClose={() => setSelectedVatLimitDetailRow(null)}
+          onSelectProject={(projectId) => {
+            setSelectedVatLimitDetailRow(null);
+            setSelectedDetailProjectId(projectId);
+          }}
+        />
       </>
     );
   }
@@ -3546,10 +3575,20 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                     <tr
                       key={`${vRow.companyId}-${vRow.year}`}
                       data-testid={`economy-vat-limit-row-${vRow.companyId}-${vRow.year}`}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                      onClick={() => setSelectedVatLimitDetailRow(vRow)}
+                      className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
                     >
                       <td className="px-3 py-2.5 min-w-[160px]">
-                        <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid={`economy-vat-limit-row-btn-${vRow.companyId}-${vRow.year}`}
+                          aria-label={`Pokaż pozycje limitu: ${vRow.companyName} (${vRow.year})`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedVatLimitDetailRow(vRow);
+                          }}
+                          className="group flex items-center gap-1.5 text-left rounded-xs focus-visible:outline-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400"
+                        >
                           <span
                             style={
                               companyObj
@@ -3560,10 +3599,10 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                           >
                             {vRow.companyLetter}
                           </span>
-                          <span className="font-semibold text-slate-900 dark:text-white">
+                          <span className="font-semibold text-slate-900 dark:text-white group-hover:underline">
                             {vRow.companyName}
                           </span>
-                        </div>
+                        </button>
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
                         {vRow.year}

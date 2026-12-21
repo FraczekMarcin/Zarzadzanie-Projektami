@@ -20,10 +20,26 @@ export interface VatExemptionLimitsValidationResult {
   field?: string;
 }
 
+export type VatLimitItemKind = 'projekt' | 'przetarg';
+
+export interface VatLimitBreakdownItem {
+  type: VatLimitItemKind;
+  id: string;
+  number: string;
+  name: string;
+  invoicedPln: number;
+  plannedPln: number;
+  totalPln: number;
+}
+
 export interface VatRevenueBreakdown {
   invoicedPln: number;
   plannedPln: number;
   totalPln: number;
+}
+
+export interface VatRevenueYearWithItems extends VatRevenueBreakdown {
+  items: VatLimitBreakdownItem[];
 }
 
 export interface VatLimitUsage {
@@ -354,29 +370,67 @@ export function getRevenueYearForTranche(
  *         (dla projektu bez transz: `project.dueDate <= todayIso`).
  *       - `plannedPln`: pozostałe pozycje.
  */
-export function computeCompanyRevenueBreakdownByYear(
+export function computeCompanyRevenueDetailsByYear(
   projects: readonly Project[] | null | undefined,
   company: Pick<Company, 'id' | 'vatPayer' | 'vatExemptionBasis'> | null | undefined,
   todayIso?: string | null
-): Record<number, VatRevenueBreakdown> {
-  const byYear: Record<number, VatRevenueBreakdown> = {};
+): Record<number, VatRevenueYearWithItems> {
+  const byYear: Record<number, VatRevenueYearWithItems> = {};
+  const projectItemsByYear = new Map<number, Map<string, VatLimitBreakdownItem>>();
+
   if (!company || !company.id || !Array.isArray(projects)) {
     return byYear;
   }
 
   const resolvedToday = resolveTodayIso(todayIso);
 
-  const addEntry = (year: number, amountNet: number, isInvoiced: boolean): void => {
+  const addEntry = (
+    year: number,
+    project: Project,
+    amountNet: number,
+    isInvoiced: boolean
+  ): void => {
     const safeAmount = roundMoney(amountNet);
     if (toGrosze(safeAmount) <= 0) return;
-    const prev = byYear[year] || { invoicedPln: 0, plannedPln: 0, totalPln: 0 };
+
+    const prev = byYear[year] || { invoicedPln: 0, plannedPln: 0, totalPln: 0, items: [] };
     const invoicedPln = isInvoiced ? addMoney(prev.invoicedPln, safeAmount) : prev.invoicedPln;
     const plannedPln = !isInvoiced ? addMoney(prev.plannedPln, safeAmount) : prev.plannedPln;
     byYear[year] = {
       invoicedPln,
       plannedPln,
       totalPln: addMoney(invoicedPln, plannedPln),
+      items: prev.items,
     };
+
+    let yearMap = projectItemsByYear.get(year);
+    if (!yearMap) {
+      yearMap = new Map<string, VatLimitBreakdownItem>();
+      projectItemsByYear.set(year, yearMap);
+    }
+
+    const existing = yearMap.get(project.id);
+    if (existing) {
+      const nextInvoiced = isInvoiced
+        ? addMoney(existing.invoicedPln, safeAmount)
+        : existing.invoicedPln;
+      const nextPlanned = !isInvoiced
+        ? addMoney(existing.plannedPln, safeAmount)
+        : existing.plannedPln;
+      existing.invoicedPln = nextInvoiced;
+      existing.plannedPln = nextPlanned;
+      existing.totalPln = addMoney(nextInvoiced, nextPlanned);
+    } else {
+      yearMap.set(project.id, {
+        type: 'projekt',
+        id: project.id,
+        number: typeof project.key === 'string' ? project.key : '',
+        name: typeof project.name === 'string' ? project.name : '',
+        invoicedPln: isInvoiced ? safeAmount : 0,
+        plannedPln: !isInvoiced ? safeAmount : 0,
+        totalPln: safeAmount,
+      });
+    }
   };
 
   for (const project of projects) {
@@ -407,7 +461,7 @@ export function computeCompanyRevenueBreakdownByYear(
         const isInvoiced =
           Boolean(tranche.isPaid) || (effectiveDueDate !== null && effectiveDueDate <= resolvedToday);
 
-        addEntry(year, amountNet, isInvoiced);
+        addEntry(year, project, amountNet, isInvoiced);
       }
       continue;
     }
@@ -421,9 +475,32 @@ export function computeCompanyRevenueBreakdownByYear(
     if (!Number.isFinite(revenueNet) || toGrosze(revenueNet) <= 0) continue;
 
     const isInvoiced = projectDueDate !== null && projectDueDate <= resolvedToday;
-    addEntry(projectYear, revenueNet, isInvoiced);
+    addEntry(projectYear, project, revenueNet, isInvoiced);
   }
 
+  for (const [year, yearMap] of projectItemsByYear.entries()) {
+    if (byYear[year]) {
+      byYear[year].items = Array.from(yearMap.values());
+    }
+  }
+
+  return byYear;
+}
+
+export function computeCompanyRevenueBreakdownByYear(
+  projects: readonly Project[] | null | undefined,
+  company: Pick<Company, 'id' | 'vatPayer' | 'vatExemptionBasis'> | null | undefined,
+  todayIso?: string | null
+): Record<number, VatRevenueBreakdown> {
+  const details = computeCompanyRevenueDetailsByYear(projects, company, todayIso);
+  const byYear: Record<number, VatRevenueBreakdown> = {};
+  for (const [rawYear, val] of Object.entries(details)) {
+    byYear[Number(rawYear)] = {
+      invoicedPln: val.invoicedPln,
+      plannedPln: val.plannedPln,
+      totalPln: val.totalPln,
+    };
+  }
   return byYear;
 }
 

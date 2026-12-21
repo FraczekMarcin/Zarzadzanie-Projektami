@@ -9,7 +9,9 @@ import {
 } from './tenders.js';
 import type { VatRateOption } from './variablesSchema.js';
 import {
+  type VatLimitBreakdownItem,
   computeCompanyRevenueBreakdownByYear,
+  computeCompanyRevenueDetailsByYear,
   getEffectiveGlobalLimitForYear,
   sanitizeVatExemptionLimits,
 } from './vatLimit.js';
@@ -54,6 +56,12 @@ export interface SimulateVatLimitYearRow {
   warnings: string[];
 }
 
+export interface VatLimitBreakdownTotal {
+  invoicedPln: number;
+  plannedPln: number;
+  totalPln: number;
+}
+
 export interface VatLimitUsageWithTendersRow {
   companyId: string;
   companyName: string;
@@ -67,6 +75,8 @@ export interface VatLimitUsageWithTendersRow {
   remainingPln: number;
   percent: number | null;
   exceeded: boolean;
+  items: VatLimitBreakdownItem[];
+  itemsTotal: VatLimitBreakdownTotal;
 }
 
 function findOurOfferForTender(tender: Tender): Bidder | null {
@@ -216,12 +226,17 @@ function aggregateActiveTendersByYearForCompany(
   vatRates?: VatRateOption[] | null,
   excludeTenderId?: string,
   todayIso?: string | null
-): { totalsByYear: Record<number, number>; warningsByYear: Record<number, string[]> } {
+): {
+  totalsByYear: Record<number, number>;
+  warningsByYear: Record<number, string[]>;
+  itemsByYear: Record<number, VatLimitBreakdownItem[]>;
+} {
   const totalsByYear: Record<number, number> = {};
   const warningsByYear: Record<number, string[]> = {};
+  const itemsByYear: Record<number, VatLimitBreakdownItem[]> = {};
 
   if (!Array.isArray(tenders) || company.vatPayer !== false) {
-    return { totalsByYear, warningsByYear };
+    return { totalsByYear, warningsByYear, itemsByYear };
   }
 
   for (const tender of tenders) {
@@ -234,18 +249,33 @@ function aggregateActiveTendersByYearForCompany(
     const rev = getTenderRevenueEntries(tender, companies, vatRates, todayIso);
     if (rev.entries.length === 0) continue;
 
-    const touchedYears = new Set<number>();
+    const tenderYearTotals = new Map<number, number>();
     for (const entry of rev.entries) {
       if (!isValidIsoDate(entry.date)) continue;
       const year = Number(entry.date.slice(0, 4));
       const amt = roundMoney(entry.amountNet);
       if (toGrosze(amt) <= 0) continue;
       totalsByYear[year] = addMoney(totalsByYear[year] || 0, amt);
-      touchedYears.add(year);
+      tenderYearTotals.set(year, addMoney(tenderYearTotals.get(year) || 0, amt));
+    }
+
+    for (const [year, amt] of tenderYearTotals.entries()) {
+      if (toGrosze(amt) <= 0) continue;
+      const list = itemsByYear[year] || [];
+      list.push({
+        type: 'przetarg',
+        id: tender.id,
+        number: typeof tender.referenceNumber === 'string' ? tender.referenceNumber : '',
+        name: typeof tender.name === 'string' ? tender.name : '',
+        invoicedPln: 0,
+        plannedPln: amt,
+        totalPln: amt,
+      });
+      itemsByYear[year] = list;
     }
 
     if (rev.warnings.length > 0) {
-      for (const year of touchedYears) {
+      for (const year of tenderYearTotals.keys()) {
         const list = warningsByYear[year] || [];
         for (const w of rev.warnings) {
           if (!list.includes(w)) {
@@ -257,7 +287,7 @@ function aggregateActiveTendersByYearForCompany(
     }
   }
 
-  return { totalsByYear, warningsByYear };
+  return { totalsByYear, warningsByYear, itemsByYear };
 }
 
 export interface SimulateVatLimitParams {
@@ -401,19 +431,25 @@ export function computeVatLimitUsageWithTenders(
     if (!company || company.vatPayer !== false) continue;
     if (companyId && company.id !== companyId) continue;
 
-    const projectBreakdown = computeCompanyRevenueBreakdownByYear(projects, company, resolvedToday);
-    const { totalsByYear: tendersByYear } = aggregateActiveTendersByYearForCompany(
-      tenders,
-      company,
-      companies,
-      vatRates,
-      undefined,
-      resolvedToday
-    );
+    const projectDetails = computeCompanyRevenueDetailsByYear(projects, company, resolvedToday);
+    const { totalsByYear: tendersByYear, itemsByYear: tenderItemsByYear } =
+      aggregateActiveTendersByYearForCompany(
+        tenders,
+        company,
+        companies,
+        vatRates,
+        undefined,
+        resolvedToday
+      );
 
     for (const lim of normalizedLimits) {
       const year = lim.year;
-      const projYear = projectBreakdown[year] || { invoicedPln: 0, plannedPln: 0, totalPln: 0 };
+      const projYear = projectDetails[year] || {
+        invoicedPln: 0,
+        plannedPln: 0,
+        totalPln: 0,
+        items: [],
+      };
       const invoicedPln = projYear.invoicedPln;
       const plannedPln = projYear.plannedPln;
       const tendersPln = tendersByYear[year] || 0;
@@ -424,6 +460,32 @@ export function computeVatLimitUsageWithTenders(
       const percent =
         limitGrosze > 0 ? Math.round(((usedGrosze / limitGrosze) * 100) * 10) / 10 : null;
       const exceeded = usedGrosze > limitGrosze;
+
+      const items: VatLimitBreakdownItem[] = [
+        ...projYear.items,
+        ...(tenderItemsByYear[year] || []),
+      ].sort((a, b) => {
+        if (a.type !== b.type) {
+          return a.type === 'projekt' ? -1 : 1;
+        }
+        const diff = toGrosze(b.totalPln) - toGrosze(a.totalPln);
+        if (diff !== 0) return diff;
+        const nameCmp = a.name.localeCompare(b.name, 'pl');
+        if (nameCmp !== 0) return nameCmp;
+        return a.id.localeCompare(b.id);
+      });
+
+      let totalInvoiced = 0;
+      let totalPlanned = 0;
+      for (const item of items) {
+        totalInvoiced = addMoney(totalInvoiced, item.invoicedPln);
+        totalPlanned = addMoney(totalPlanned, item.plannedPln);
+      }
+      const itemsTotal: VatLimitBreakdownTotal = {
+        invoicedPln: totalInvoiced,
+        plannedPln: totalPlanned,
+        totalPln: addMoney(totalInvoiced, totalPlanned),
+      };
 
       rows.push({
         companyId: company.id,
@@ -438,6 +500,8 @@ export function computeVatLimitUsageWithTenders(
         remainingPln,
         percent,
         exceeded,
+        items,
+        itemsTotal,
       });
     }
   }
