@@ -16,7 +16,7 @@ import {
   PAYMENTS_EMPTY_TEXT,
   splitUpcomingPayments,
 } from '../utils/paymentsUi.js';
-import { EconomyPaymentsSection } from '../components/EconomyPaymentsSection.js';
+import { EconomyPaymentsSection, PaymentsTable } from '../components/EconomyPaymentsSection.js';
 
 const compVat: Company = {
   id: 'c-vat',
@@ -55,6 +55,8 @@ const samplePayments: PaymentEntry[] = [
     status: 'potwierdzona',
     zrodlo: 'transza',
     itemId: 'tr-1',
+    paymentId: 'tr-1',
+    sourceType: 'tranza',
   },
   {
     projectId: 'p-1',
@@ -67,6 +69,8 @@ const samplePayments: PaymentEntry[] = [
     status: 'zalegla',
     zrodlo: 'koszt',
     itemId: 'co-1',
+    paymentId: 'co-1',
+    sourceType: 'koszt',
   },
   {
     projectId: 'p-1',
@@ -79,6 +83,8 @@ const samplePayments: PaymentEntry[] = [
     status: 'zaplanowana',
     zrodlo: 'transza',
     itemId: 'tr-2',
+    paymentId: 'tr-2',
+    sourceType: 'tranza',
   },
 ];
 
@@ -221,5 +227,28 @@ describe('P141: interfejs sekcji Płatności w Ekonomii', () => {
       })
     );
     expect(htmlScoped).not.toContain('data-testid="economy-payments-company-btn-none"');
+  });
+
+  it('SSR PaymentsTable (P143): każda pozycja to pojedynczy przycisk bez zagnieżdżonych elementów interaktywnych', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(PaymentsTable, {
+        items: samplePayments,
+        companiesById: new Map<string, Company>([[compVat.id, compVat]]),
+        projectsById: new Map<string, Project>([[projA.id, projA]]),
+        isDark: false,
+        scrollLabel: 'Lista płatności',
+        testId: 'economy-payments-planned-table',
+      })
+    );
+
+    const buttonMatches = html.match(/<button\b/g) || [];
+    expect(buttonMatches).toHaveLength(samplePayments.length);
+    expect(html).not.toContain('<a ');
+    expect(html).not.toContain('<input');
+    expect(html).not.toContain('<select');
+    expect(html).toContain('data-payment-id="tr-1"');
+    expect(html).toContain('data-source-type="tranza"');
+    expect(html).toContain('data-payment-id="co-1"');
+    expect(html).toContain('data-source-type="koszt"');
   });
 });

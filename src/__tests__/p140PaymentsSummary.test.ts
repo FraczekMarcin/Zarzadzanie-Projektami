@@ -354,17 +354,43 @@ describe('P140: płatności planowane, potwierdzone i zaległe oraz GET /api/eco
 
     // Statusy wokół dziś (2026-06-15)
     const byId = new Map(payments.map((p) => [p.itemId, p]));
-    expect(byId.get('tr-paid')).toMatchObject({ status: 'potwierdzona', data: '2026-04-28', kwota: 10_000.5 });
-    expect(byId.get('tr-today')).toMatchObject({ status: 'zaplanowana', data: '2026-06-15', kwota: 5_000.1 });
-    expect(byId.get('tr-overdue')).toMatchObject({ status: 'zalegla', data: '2026-06-14', kwota: 2_000.2 });
+    expect(byId.get('tr-paid')).toMatchObject({
+      status: 'potwierdzona',
+      data: '2026-04-28',
+      kwota: 10_000.5,
+      paymentId: 'tr-paid',
+      sourceType: 'tranza',
+    });
+    expect(byId.get('tr-today')).toMatchObject({
+      status: 'zaplanowana',
+      data: '2026-06-15',
+      kwota: 5_000.1,
+      paymentId: 'tr-today',
+      sourceType: 'tranza',
+    });
+    expect(byId.get('tr-overdue')).toMatchObject({
+      status: 'zalegla',
+      data: '2026-06-14',
+      kwota: 2_000.2,
+      paymentId: 'tr-overdue',
+      sourceType: 'tranza',
+    });
     expect(byId.get('c-vat-order-paid')).toMatchObject({
       status: 'potwierdzona',
       data: '2026-03-18',
       kwota: 1_000,
       zrodlo: 'zamowienie_kontrahenta',
+      paymentId: 'c-vat-order-paid',
+      sourceType: 'zamowienie',
       opis: 'Mapa geodezyjna (GeoMap)',
     });
-    expect(byId.get('c-vat-overdue')).toMatchObject({ status: 'zalegla', kwota: 500.25, zrodlo: 'koszt' });
+    expect(byId.get('c-vat-overdue')).toMatchObject({
+      status: 'zalegla',
+      kwota: 500.25,
+      zrodlo: 'koszt',
+      paymentId: 'c-vat-overdue',
+      sourceType: 'koszt',
+    });
 
     // Zwolniona z VAT + brak || 23
     expect(byId.get('tr-zw-ms')).toMatchObject({ status: 'zaplanowana', data: '2026-07-10', kwota: 8_000 });
@@ -552,6 +578,10 @@ describe('P140: płatności planowane, potwierdzone i zaległe oraz GET /api/eco
     expect(adminJson.payments).toHaveLength(3);
     expect(adminJson.payments.some((p: any) => String(p.opis).includes('Przetarg'))).toBe(false);
     expect(adminJson.payments.some((p: any) => String(p.opis).includes('Pominięta'))).toBe(false);
+    expect(adminJson.payments.every((p: any) => typeof p.paymentId === 'string' && p.paymentId.length > 0)).toBe(true);
+    expect(
+      new Set(adminJson.payments.map((p: any) => p.sourceType))
+    ).toEqual(new Set(['tranza', 'koszt', 'zamowienie']));
     expect(adminJson.summary.potwierdzone).toEqual({
       wplywy: 10_000,
       wydatki: 4_920,
@@ -571,6 +601,8 @@ describe('P140: płatności planowane, potwierdzone i zaległe oraz GET /api/eco
       kierunek: 'wydatek',
       status: 'zalegla',
       kwota: 2_000,
+      paymentId: filteredJson.payments[0].itemId,
+      sourceType: 'koszt',
     });
 
     // Nieprawidłowe parametry -> 400

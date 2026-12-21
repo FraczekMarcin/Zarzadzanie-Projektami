@@ -1,6 +1,14 @@
 import type { Task, TaskStatusOption } from '../types/index.js';
 import { addCalendarDaysIso, diffCalendarDays } from './deadlines.js';
-import { planReschedule, type TaskRescheduleChange, type TaskRescheduleReason } from './taskReschedule.js';
+import {
+  getTaskSkipReasonLabel,
+  planReschedule,
+  type TaskRescheduleChange,
+  type TaskRescheduleReason,
+  type TaskRescheduleSkipped,
+  type TaskRescheduleSkipReason,
+  type TaskRescheduleWarning,
+} from './taskReschedule.js';
 
 export type GanttDragMode = 'move' | 'resize-start' | 'resize-end';
 
@@ -22,10 +30,22 @@ export interface ReschedulePreviewItem {
   newDueDate: string;
 }
 
+export interface RescheduleSkippedItem {
+  id: string;
+  code: string;
+  title: string;
+  reason: TaskRescheduleSkipReason;
+  reasonLabel: string;
+}
+
 export interface GanttReschedulePreview {
   changes: TaskRescheduleChange[];
   changesById: Map<string, TaskRescheduleChange>;
   affectedItems: ReschedulePreviewItem[];
+  skipped: TaskRescheduleSkipped[];
+  skippedById: Map<string, TaskRescheduleSkipped>;
+  skippedItems: RescheduleSkippedItem[];
+  warnings: TaskRescheduleWarning[];
   durationDays: number | null;
   error?: string;
 }
@@ -130,6 +150,21 @@ export function buildGanttReschedulePreview(
     });
   }
 
+  const skippedById = new Map<string, TaskRescheduleSkipped>();
+  const skippedItems: RescheduleSkippedItem[] = [];
+  for (const item of plan.skipped) {
+    skippedById.set(item.id, item);
+    const original = taskById.get(item.id);
+    if (!original) continue;
+    skippedItems.push({
+      id: item.id,
+      code: original.code || original.id,
+      title: original.title || 'Zadanie',
+      reason: item.reason,
+      reasonLabel: getTaskSkipReasonLabel(item.reason),
+    });
+  }
+
   const startTrimmed = newStartDate.trim();
   const dueTrimmed = newDueDate.trim();
   const diff =
@@ -142,6 +177,10 @@ export function buildGanttReschedulePreview(
     changes: plan.changes,
     changesById,
     affectedItems,
+    skipped: plan.skipped,
+    skippedById,
+    skippedItems,
+    warnings: plan.warnings,
     durationDays,
     error: plan.error,
   };

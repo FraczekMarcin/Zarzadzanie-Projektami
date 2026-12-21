@@ -332,7 +332,11 @@ describe('P129: planReschedule (logika czysta)', () => {
     expect(planReschedule(tasks, 'pct100', '2026-04-02', '2026-04-06').error).toBeTruthy();
     expect(planReschedule(tasks, 'badOrig', '2026-04-02', '2026-04-06').error).toBeTruthy();
 
-    expect(planReschedule(tasks, 'open', '2026-04-01', '2026-04-05')).toEqual({ changes: [] });
+    expect(planReschedule(tasks, 'open', '2026-04-01', '2026-04-05')).toEqual({
+      changes: [],
+      skipped: [],
+      warnings: [],
+    });
   });
 
   it('taskReschedule.ts jest wolny od importów react/lucide i pakietów spoza dependencies', () => {

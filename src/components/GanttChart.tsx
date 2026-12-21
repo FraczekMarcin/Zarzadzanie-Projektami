@@ -30,7 +30,6 @@ import {
   formatWaitingTaskDeadlineText,
   getOrderedTaskStatuses,
   isTaskCancelled,
-  isTaskCompleted,
   isTaskStatusClosed,
 } from '../utils/taskMeta';
 import {
@@ -48,6 +47,7 @@ import {
 } from '../utils/ganttDrag';
 import { diffCalendarDays } from '../utils/deadlines';
 import { computeHorizontalWheelDelta } from '../utils/ganttWheel';
+import { getTaskLockBarLabel, isTaskLocked } from '../utils/taskReschedule';
 import { GanttRescheduleModal } from './GanttRescheduleModal';
 import type { FormSubmitResult } from '../hooks/useFormSubmit';
 
@@ -468,7 +468,14 @@ export const GanttChart: React.FC<GanttChartProps> = ({
 
   const handleBarPointerDown = useCallback(
     (e: React.PointerEvent<HTMLElement>, task: Task, mode: GanttDragMode) => {
-      if (e.button !== 0 || pendingReschedule) return;
+      if (
+        e.button !== 0 ||
+        pendingReschedule ||
+        isTaskCancelled(task) ||
+        isTaskLocked(task, orderedStatuses) !== null
+      ) {
+        return;
+      }
       e.stopPropagation();
       const target = e.currentTarget;
       const cellEl = target.closest('[data-testid="gantt-timeline-cell"]') as HTMLElement | null;
@@ -515,7 +522,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         cursorY: e.clientY,
       });
     },
-    [dayColWidth, pendingReschedule, totalDays]
+    [dayColWidth, orderedStatuses, pendingReschedule, totalDays]
   );
 
   const handleBarPointerMove = useCallback((e: React.PointerEvent<HTMLElement>) => {
@@ -981,7 +988,9 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                 const isWaiting = task.status === 'waiting';
                 const isCancelled = isTaskCancelled(task);
                 const isClosed = isTaskStatusClosed(task.status, orderedStatuses);
-                const isCompleted = isTaskCompleted(task, orderedStatuses);
+                const lockReason = isTaskLocked(task, orderedStatuses);
+                const isLocked = lockReason !== null;
+                const lockBarLabel = lockReason ? getTaskLockBarLabel(lockReason) : null;
                 const isBlocked = !isCancelled && task.status === 'blocked';
                 const canEditTask =
                   currentUser === null
@@ -1027,7 +1036,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                 const widthPercent =
                   totalDays > 0 ? Math.min(100 - leftPercent, (durationDays / totalDays) * 100) : 0;
                 const isMilestone = task.type === 'milestone';
-                const canDrag = !isMilestone && !isCancelled && !isCompleted && canEditTask;
+                const canDrag = !isMilestone && !isCancelled && !isLocked && canEditTask;
                 const isDraggedSelf = dragOverlay?.taskId === task.id;
                 const previewRingClass =
                   previewChange?.reason === 'self'
@@ -1245,7 +1254,18 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                               onSelectTask(task);
                             }
                           }}
-                          aria-label={`Kamień milowy ${task.code}: ${task.title}`}
+                          aria-disabled={isLocked || isCancelled ? 'true' : undefined}
+                          data-locked={lockReason ?? undefined}
+                          title={
+                            isCancelled
+                              ? `Anulowano ${formatTaskCancelledDate(task)}`
+                              : lockBarLabel ?? undefined
+                          }
+                          aria-label={
+                            lockBarLabel
+                              ? `Kamień milowy ${task.code}: ${task.title} (${lockBarLabel})`
+                              : `Kamień milowy ${task.code}: ${task.title}`
+                          }
                         >
                           <div
                             className={`w-6 h-6 rotate-45 shadow-sm border flex items-center justify-center hover:scale-110 transition-transform ${
@@ -1311,10 +1331,12 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                             data-testid="gantt-task-bar"
                             data-task-id={task.id}
                             data-cancelled={isCancelled ? 'true' : undefined}
+                            data-locked={lockReason ?? undefined}
                             data-start-date={displayStartDate}
                             data-due-date={displayDueDate}
                             data-duration-days={String(durationDays)}
                             data-draggable={canDrag ? 'true' : 'false'}
+                            aria-disabled={isLocked || isCancelled ? 'true' : undefined}
                             onPointerDown={
                               canDrag
                                 ? (e) => handleBarPointerDown(e, task, 'move')
@@ -1336,20 +1358,28 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                                 onSelectTask(task);
                               }
                             }}
-                            aria-label={`Pasek zadania ${task.code}: ${task.title}`}
+                            aria-label={
+                              lockBarLabel
+                                ? `Pasek zadania ${task.code}: ${task.title} (${lockBarLabel})`
+                                : `Pasek zadania ${task.code}: ${task.title}`
+                            }
                             title={
                               isCancelled
                                 ? `Anulowano ${formatTaskCancelledDate(task)}`
-                                : isWaiting
-                                  ? formatWaitingTaskDeadlineText(task.durationDays)
-                                  : undefined
+                                : lockBarLabel
+                                  ? lockBarLabel
+                                  : isWaiting
+                                    ? formatWaitingTaskDeadlineText(task.durationDays)
+                                    : undefined
                             }
                             className={`relative w-full h-full rounded-md ${
                               canDrag
                                 ? isDraggedSelf && dragOverlay?.mode === 'move'
                                   ? 'cursor-grabbing touch-none'
                                   : 'cursor-grab active:cursor-grabbing touch-none'
-                                : 'cursor-pointer'
+                                : isLocked
+                                  ? 'cursor-not-allowed'
+                                  : 'cursor-pointer'
                             } ${
                               isDragging || previewChange ? 'transition-none' : 'transition-all'
                             } hover:ring-2 hover:ring-sky-400 shadow-xs flex items-center overflow-hidden border text-[11px] font-medium group/bar ${

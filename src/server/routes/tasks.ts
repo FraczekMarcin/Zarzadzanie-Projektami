@@ -36,7 +36,7 @@ import {
   buildTaskRemovalPlan,
   validateRemovalSelection,
 } from '../../utils/taskRemovalPlan.js';
-import { planReschedule } from '../../utils/taskReschedule.js';
+import { isTaskLocked, planReschedule } from '../../utils/taskReschedule.js';
 import { getClientIp } from '../security.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
 import { SessionStore } from '../sessions.js';
@@ -1999,6 +1999,8 @@ export function registerTaskRoutes(
           task,
           affectedTasks: [],
           events: [],
+          skipped: plan.skipped,
+          warnings: plan.warnings,
           revision: appState.revision,
         });
       }
@@ -2121,10 +2123,17 @@ export function registerTaskRoutes(
           statuses: taskStatuses,
           previousTasks: postRescheduleSnapshot,
         });
+        const lockedOrSkippedIds = new Set<string>(plan.skipped.map((s) => s.id));
         const filteredPatches = new Map<string, Partial<any>>();
         let anyNonRescheduledDateShift = false;
         for (const [tid, depPatch] of depResult.patches.entries()) {
-          if (rescheduledIds.has(tid)) {
+          const patchTarget = taskById.get(tid);
+          const isProtectedTask =
+            rescheduledIds.has(tid) ||
+            lockedOrSkippedIds.has(tid) ||
+            isTaskCancelled(patchTarget) ||
+            isTaskLocked(patchTarget, taskStatuses) !== null;
+          if (isProtectedTask) {
             const { startDate: _s, dueDate: _d, durationDays: _dur, ...nonDatePatch } = depPatch;
             if (Object.keys(nonDatePatch).some((k) => k !== 'updatedAt')) {
               filteredPatches.set(tid, nonDatePatch);
@@ -2204,6 +2213,8 @@ export function registerTaskRoutes(
         task,
         affectedTasks,
         events: rescheduleEvents,
+        skipped: plan.skipped,
+        warnings: plan.warnings,
         revision: newRev,
         ...(activatedProject
           ? { activatedProjects: [filterProjectForUser(activatedProject, caller, permConfig)] }

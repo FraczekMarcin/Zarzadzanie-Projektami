@@ -5,6 +5,7 @@ import { addMoney, calcGrossFromNet, roundMoney, subtractMoney, toGrosze } from 
 export type PaymentDirection = 'wplyw' | 'wydatek';
 export type PaymentStatus = 'zaplanowana' | 'potwierdzona' | 'zalegla';
 export type PaymentSourceKind = 'transza' | 'koszt' | 'zamowienie_kontrahenta';
+export type PaymentSourceType = 'tranza' | 'koszt' | 'zamowienie';
 
 export const PAYMENT_DIRECTIONS: readonly PaymentDirection[] = ['wplyw', 'wydatek'];
 export const PAYMENT_STATUSES: readonly PaymentStatus[] = [
@@ -28,6 +29,8 @@ export interface PaymentEntry {
   status: PaymentStatus;
   zrodlo: PaymentSourceKind;
   itemId: string;
+  paymentId: string;
+  sourceType: PaymentSourceType;
 }
 
 export interface PaymentsBucketTotals {
@@ -233,6 +236,8 @@ function extractTrancheEntry(
     status,
     zrodlo: 'transza',
     itemId: tranche.id,
+    paymentId: tranche.id,
+    sourceType: 'tranza',
   };
 }
 
@@ -297,6 +302,8 @@ function extractCostEntry(
     status,
     zrodlo: isContractorOrder ? 'zamowienie_kontrahenta' : 'koszt',
     itemId: cost.id,
+    paymentId: cost.id,
+    sourceType: isContractorOrder ? 'zamowienie' : 'koszt',
   };
 }
 

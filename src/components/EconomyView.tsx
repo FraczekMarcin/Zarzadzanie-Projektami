@@ -85,6 +85,7 @@ import {
 } from '../utils/vatLimitUi';
 import { VatLimitBreakdownModal } from './VatLimitBreakdownModal';
 import { EconomyPaymentsSection } from './EconomyPaymentsSection';
+import type { PaymentEntry, PaymentSourceType } from '../utils/paymentsSummary';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -114,6 +115,14 @@ const ProjectFinancialsModal = lazy(() =>
 );
 
 const PAGE_SIZE = 50;
+const PAYMENT_NOT_FOUND_TEXT = 'Nie znaleziono tej płatności';
+const PAYMENT_HIGHLIGHT_DURATION_MS = 4000;
+
+interface PaymentNavTarget {
+  projectId: string;
+  paymentId: string;
+  sourceType: PaymentSourceType;
+}
 
 const EconomyRowNameButton: React.FC<{
   project: Project;
@@ -245,6 +254,12 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   const [selectedDetailProjectId, setSelectedDetailProjectId] = useState<string | null>(null);
   const detailHeadingRef = useRef<HTMLHeadingElement>(null);
   const [highlightedCostId, setHighlightedCostId] = useState<string | null>(null);
+  const [highlightedPaymentTarget, setHighlightedPaymentTarget] =
+    useState<PaymentNavTarget | null>(null);
+  const [pendingPaymentNav, setPendingPaymentNav] = useState<PaymentNavTarget | null>(null);
+  const [paymentNotFoundMessage, setPaymentNotFoundMessage] = useState<string | null>(null);
+  const paymentHighlightTimerRef = useRef<number | null>(null);
+  const skipNextHeadingFocusRef = useRef<boolean>(false);
 
   // Modal finansów projektu
   const [financialsModalState, setFinancialsModalState] = useState<{
@@ -485,13 +500,108 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   );
 
   useEffect(() => {
+    return () => {
+      if (paymentHighlightTimerRef.current !== null) {
+        window.clearTimeout(paymentHighlightTimerRef.current);
+        paymentHighlightTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (selectedDetailProjectId && selectedDetailRow) {
+      if (skipNextHeadingFocusRef.current) {
+        skipNextHeadingFocusRef.current = false;
+        return;
+      }
       const id = window.requestAnimationFrame(() => {
         detailHeadingRef.current?.focus();
       });
       return () => window.cancelAnimationFrame(id);
     }
   }, [selectedDetailProjectId]);
+
+  useEffect(() => {
+    if (!pendingPaymentNav) return;
+    if (selectedDetailProjectId !== pendingPaymentNav.projectId) return;
+
+    const target = pendingPaymentNav;
+    let innerRafId: number | null = null;
+    const outerRafId = window.requestAnimationFrame(() => {
+      innerRafId = window.requestAnimationFrame(() => {
+        setPendingPaymentNav(null);
+
+        const elementId =
+          target.sourceType === 'tranza'
+            ? `economy-tranche-${target.paymentId}`
+            : `economy-cost-${target.paymentId}`;
+        const el = document.getElementById(elementId);
+
+        if (!el) {
+          setPaymentNotFoundMessage(PAYMENT_NOT_FOUND_TEXT);
+          onNotify?.(PAYMENT_NOT_FOUND_TEXT, 'info');
+          detailHeadingRef.current?.focus();
+          return;
+        }
+
+        setHighlightedPaymentTarget(target);
+        const prefersReducedMotion =
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        el.scrollIntoView({
+          behavior: prefersReducedMotion ? 'auto' : 'smooth',
+          block: 'center',
+        });
+        el.focus({ preventScroll: true });
+
+        if (paymentHighlightTimerRef.current !== null) {
+          window.clearTimeout(paymentHighlightTimerRef.current);
+        }
+        paymentHighlightTimerRef.current = window.setTimeout(() => {
+          setHighlightedPaymentTarget((prev) =>
+            prev &&
+            prev.projectId === target.projectId &&
+            prev.paymentId === target.paymentId &&
+            prev.sourceType === target.sourceType
+              ? null
+              : prev
+          );
+          paymentHighlightTimerRef.current = null;
+        }, PAYMENT_HIGHLIGHT_DURATION_MS);
+      });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(outerRafId);
+      if (innerRafId !== null) window.cancelAnimationFrame(innerRafId);
+    };
+  }, [pendingPaymentNav, selectedDetailProjectId, onNotify]);
+
+  const handleOpenPaymentInProject = (payment: PaymentEntry) => {
+    if (paymentHighlightTimerRef.current !== null) {
+      window.clearTimeout(paymentHighlightTimerRef.current);
+      paymentHighlightTimerRef.current = null;
+    }
+    setHighlightedCostId(null);
+    setHighlightedPaymentTarget(null);
+    setPaymentNotFoundMessage(null);
+
+    const projectExists = baseRows.some((r) => r.project.id === payment.projectId);
+    if (!projectExists) {
+      setPaymentNotFoundMessage(PAYMENT_NOT_FOUND_TEXT);
+      onNotify?.(PAYMENT_NOT_FOUND_TEXT, 'info');
+      return;
+    }
+
+    const target: PaymentNavTarget = {
+      projectId: payment.projectId,
+      paymentId: payment.paymentId || payment.itemId,
+      sourceType: payment.sourceType,
+    };
+    skipNextHeadingFocusRef.current = true;
+    setPendingPaymentNav(target);
+    setSelectedDetailProjectId(payment.projectId);
+  };
 
   const financialsModalProject = useMemo(
     () =>
@@ -1029,8 +1139,15 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    if (paymentHighlightTimerRef.current !== null) {
+                      window.clearTimeout(paymentHighlightTimerRef.current);
+                      paymentHighlightTimerRef.current = null;
+                    }
                     setSelectedDetailProjectId(null);
                     setHighlightedCostId(null);
+                    setHighlightedPaymentTarget(null);
+                    setPendingPaymentNav(null);
+                    setPaymentNotFoundMessage(null);
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 transition-colors"
                 >
@@ -1183,6 +1300,26 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
             </div>
           }
         >
+        {paymentNotFoundMessage && (
+          <div
+            role="status"
+            data-testid="economy-payment-not-found"
+            className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/60 px-3.5 py-2.5 text-xs font-medium text-amber-900 dark:text-amber-100"
+          >
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{paymentNotFoundMessage}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setPaymentNotFoundMessage(null)}
+              aria-label="Zamknij komunikat"
+              className="p-1 rounded hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-100 focus-visible:outline-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
         {/* 6 kart podsumowania */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-2xs">
@@ -1602,15 +1739,28 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                     const effectiveDueDate =
                       t.dueDate?.trim() || linkedMs?.plannedAcceptanceDate?.trim() || '';
                     const overdue = isPaymentOverdue(effectiveDueDate, t.isPaid, todayIso, t.isSkipped);
+                    const isPaymentHighlighted =
+                      highlightedPaymentTarget?.projectId === project.id &&
+                      highlightedPaymentTarget?.sourceType === 'tranza' &&
+                      highlightedPaymentTarget?.paymentId === t.id;
                     return (
                       <li
                         key={t.id}
-                        className={
-                          t.isSkipped
-                            ? 'rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/70 p-3 space-y-2'
-                            : 'rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-2'
-                        }
+                        id={`economy-tranche-${t.id}`}
+                        data-testid={`economy-detail-tranche-${t.id}`}
+                        data-selected-payment={isPaymentHighlighted ? 'true' : undefined}
+                        tabIndex={-1}
+                        className={`rounded-lg border p-3 space-y-2 focus:outline-none motion-safe:transition-colors motion-reduce:transition-none ${
+                          isPaymentHighlighted
+                            ? 'border-sky-600 dark:border-sky-400 ring-2 ring-sky-600 dark:ring-sky-400 bg-sky-50/70 dark:bg-sky-950/40'
+                            : t.isSkipped
+                              ? 'border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/70'
+                              : 'border-slate-200 dark:border-slate-800'
+                        }`}
                       >
+                        {isPaymentHighlighted && (
+                          <span className="sr-only">Wybrana płatność</span>
+                        )}
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
@@ -1859,17 +2009,30 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                         ? 'Poniesiony'
                         : 'Planowany';
                     const overdue = isPaymentOverdue(c.dueDate, paid, todayIso);
-                    const isHighlighted = highlightedCostId === c.id;
+                    const isPaymentHighlighted =
+                      highlightedPaymentTarget?.projectId === project.id &&
+                      (highlightedPaymentTarget?.sourceType === 'koszt' ||
+                        highlightedPaymentTarget?.sourceType === 'zamowienie') &&
+                      highlightedPaymentTarget?.paymentId === c.id;
+                    const isHighlighted = highlightedCostId === c.id || isPaymentHighlighted;
                     return (
                       <li
                         key={c.id}
                         id={`economy-cost-${c.id}`}
-                        className={`rounded-lg border p-3 space-y-2 transition-colors ${
-                          isHighlighted
-                            ? 'border-sky-600 bg-sky-50/70 dark:bg-sky-950/40'
-                            : 'border-slate-200 dark:border-slate-800'
+                        data-testid={`economy-detail-cost-${c.id}`}
+                        data-selected-payment={isPaymentHighlighted ? 'true' : undefined}
+                        tabIndex={-1}
+                        className={`rounded-lg border p-3 space-y-2 focus:outline-none motion-safe:transition-colors motion-reduce:transition-none ${
+                          isPaymentHighlighted
+                            ? 'border-sky-600 dark:border-sky-400 ring-2 ring-sky-600 dark:ring-sky-400 bg-sky-50/70 dark:bg-sky-950/40'
+                            : isHighlighted
+                              ? 'border-sky-600 bg-sky-50/70 dark:bg-sky-950/40'
+                              : 'border-slate-200 dark:border-slate-800'
                         }`}
                       >
+                        {isPaymentHighlighted && (
+                          <span className="sr-only">Wybrana płatność</span>
+                        )}
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
                             <span className="text-xs font-bold text-slate-900 dark:text-white">
@@ -2430,6 +2593,26 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                 </button>
               </div>
             </div>
+            {paymentNotFoundMessage && (
+              <div
+                role="status"
+                data-testid="economy-payment-not-found"
+                className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/60 px-3.5 py-2.5 text-xs font-medium text-amber-900 dark:text-amber-100"
+              >
+                <span className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{paymentNotFoundMessage}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPaymentNotFoundMessage(null)}
+                  aria-label="Zamknij komunikat"
+                  className="p-1 rounded hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-100 focus-visible:outline-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
           </div>
         }
         filters={
@@ -3685,6 +3868,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
           todayIso={todayIso}
           canViewUnassignedCompany={hasGlobalFinanceAccess}
           onNotify={onNotify}
+          onSelectPayment={handleOpenPaymentInProject}
         />
       )}
 

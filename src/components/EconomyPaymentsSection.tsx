@@ -36,6 +36,7 @@ export interface EconomyPaymentsSectionProps {
   todayIso: string;
   canViewUnassignedCompany: boolean;
   onNotify?: (message: string, type?: 'success' | 'info' | 'error') => void;
+  onSelectPayment?: (payment: PaymentEntry) => void;
 }
 
 const TAB_ORDER: readonly PaymentsViewTab[] = ['upcoming', 'confirmed', 'summary'];
@@ -47,44 +48,35 @@ interface PaymentsTableProps {
   isDark: boolean;
   scrollLabel: string;
   testId: string;
+  onSelectPayment?: (payment: PaymentEntry) => void;
 }
 
-const PaymentsTable: React.FC<PaymentsTableProps> = ({
+export const PaymentsTable: React.FC<PaymentsTableProps> = ({
   items,
   companiesById,
   projectsById,
   isDark,
   scrollLabel,
   testId,
+  onSelectPayment,
 }) => (
   <ScrollRegion
     label={scrollLabel}
-    className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg"
+    className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900"
   >
-    <table className="w-full text-left border-collapse text-xs" data-testid={testId}>
-      <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
-        <tr>
-          <th scope="col" className="px-3 py-2 font-semibold whitespace-nowrap">
-            Data
-          </th>
-          <th scope="col" className="px-3 py-2 font-semibold min-w-[200px]">
-            Projekt
-          </th>
-          <th scope="col" className="px-3 py-2 font-semibold min-w-[140px]">
-            Firma
-          </th>
-          <th scope="col" className="px-3 py-2 font-semibold whitespace-nowrap">
-            Kierunek
-          </th>
-          <th scope="col" className="px-3 py-2 font-semibold min-w-[200px]">
-            Opis
-          </th>
-          <th scope="col" className="px-3 py-2 font-semibold text-right whitespace-nowrap">
-            Kwota
-          </th>
-        </tr>
-      </thead>
-      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+    <div data-testid={testId} className="w-full min-w-0">
+      <div
+        aria-hidden="true"
+        className="hidden md:grid md:grid-cols-[6.25rem_minmax(0,1.25fr)_minmax(0,1fr)_6.5rem_minmax(0,1.35fr)_7.5rem] md:items-center md:gap-3 px-3 py-2 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700 text-xs font-semibold"
+      >
+        <span className="whitespace-nowrap">Data</span>
+        <span>Projekt</span>
+        <span>Firma</span>
+        <span className="whitespace-nowrap">Kierunek</span>
+        <span>Opis</span>
+        <span className="text-right whitespace-nowrap">Kwota</span>
+      </div>
+      <ul className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
         {items.map((item) => {
           const companyObj = item.firmaId ? companiesById.get(item.firmaId) : undefined;
           const projectObj = projectsById.get(item.projectId);
@@ -92,78 +84,86 @@ const PaymentsTable: React.FC<PaymentsTableProps> = ({
           const directionLabel = formatPaymentDirectionLabel(item.kierunek);
 
           return (
-            <tr
-              key={`${item.zrodlo}-${item.projectId}-${item.itemId}`}
-              data-testid={`economy-payment-row-${item.itemId}`}
-              className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-            >
-              <td className="px-3 py-2.5 font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                {item.data}
-              </td>
-              <td className="px-3 py-2.5 text-slate-900 dark:text-slate-100">
-                <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-                  {item.numer && (
-                    <span className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                      {item.numer}
-                    </span>
-                  )}
-                  <span className="font-medium">
-                    {projectObj?.name || (item.numer ? '' : item.projectId)}
-                  </span>
-                </div>
-              </td>
-              <td className="px-3 py-2.5 whitespace-nowrap">
-                {companyObj ? (
-                  <div className="inline-flex items-center gap-1.5">
-                    <span
-                      style={getCompanyBadgeColors(companyObj, isDark ? 'dark' : 'light')}
-                      className="text-[11px] font-bold px-1.5 py-0.5 rounded border shrink-0"
-                    >
-                      {companyObj.letter}
-                    </span>
-                    <span className="text-slate-900 dark:text-slate-100 font-medium">
-                      {companyObj.name}
-                    </span>
-                  </div>
-                ) : (
-                  <span className="text-slate-600 dark:text-slate-300">
-                    {resolvePaymentCompanyLabel(item.firmaId, companiesById)}
-                  </span>
-                )}
-              </td>
-              <td className="px-3 py-2.5 whitespace-nowrap">
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-semibold ${
-                    isInflow
-                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-200 dark:border-emerald-700'
-                      : 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/70 dark:text-rose-200 dark:border-rose-700'
-                  }`}
-                >
-                  {isInflow ? (
-                    <ArrowDownLeft className="w-3 h-3" aria-hidden="true" />
-                  ) : (
-                    <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
-                  )}
-                  <span>{directionLabel}</span>
-                </span>
-              </td>
-              <td className="px-3 py-2.5 text-slate-800 dark:text-slate-200 break-words">
-                {item.opis}
-              </td>
-              <td
-                className={`px-3 py-2.5 text-right font-semibold tabular-nums whitespace-nowrap ${
-                  isInflow
-                    ? 'text-emerald-800 dark:text-emerald-300'
-                    : 'text-rose-800 dark:text-rose-300'
-                }`}
+            <li key={`${item.zrodlo}-${item.projectId}-${item.itemId}`}>
+              <button
+                type="button"
+                data-testid={`economy-payment-row-${item.itemId}`}
+                data-payment-id={item.paymentId}
+                data-source-type={item.sourceType}
+                onClick={() => onSelectPayment?.(item)}
+                className="w-full text-left px-3 py-2.5 flex flex-col gap-1.5 md:grid md:grid-cols-[6.25rem_minmax(0,1.25fr)_minmax(0,1fr)_6.5rem_minmax(0,1.35fr)_7.5rem] md:items-center md:gap-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 active:bg-slate-100 dark:active:bg-slate-800 focus-visible:outline-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400 focus-visible:-outline-offset-2 motion-safe:transition-colors motion-reduce:transition-none"
               >
-                {formatPaymentAmount(item.kwota)}
-              </td>
-            </tr>
+                <span className="flex items-center justify-between gap-2 md:contents">
+                  <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                    {item.data}
+                  </span>
+                  <span
+                    className={`md:order-6 text-right font-semibold tabular-nums whitespace-nowrap ${
+                      isInflow
+                        ? 'text-emerald-800 dark:text-emerald-300'
+                        : 'text-rose-800 dark:text-rose-300'
+                    }`}
+                  >
+                    {formatPaymentAmount(item.kwota)}
+                  </span>
+                </span>
+                <span className="md:order-2 text-slate-900 dark:text-slate-100 min-w-0">
+                  <span className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                    {item.numer && (
+                      <span className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                        {item.numer}
+                      </span>
+                    )}
+                    <span className="font-medium break-words">
+                      {projectObj?.name || (item.numer ? '' : item.projectId)}
+                    </span>
+                  </span>
+                </span>
+                <span className="md:order-3 min-w-0">
+                  {companyObj ? (
+                    <span className="inline-flex items-center gap-1.5 max-w-full">
+                      <span
+                        style={getCompanyBadgeColors(companyObj, isDark ? 'dark' : 'light')}
+                        className="text-[11px] font-bold px-1.5 py-0.5 rounded border shrink-0"
+                      >
+                        {companyObj.letter}
+                      </span>
+                      <span className="text-slate-900 dark:text-slate-100 font-medium truncate">
+                        {companyObj.name}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="text-slate-600 dark:text-slate-300">
+                      {resolvePaymentCompanyLabel(item.firmaId, companiesById)}
+                    </span>
+                  )}
+                </span>
+                <span className="md:order-4 whitespace-nowrap">
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                      isInflow
+                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-200 dark:border-emerald-700'
+                        : 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/70 dark:text-rose-200 dark:border-rose-700'
+                    }`}
+                  >
+                    {isInflow ? (
+                      <ArrowDownLeft className="w-3 h-3" aria-hidden="true" />
+                    ) : (
+                      <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
+                    )}
+                    <span>{directionLabel}</span>
+                  </span>
+                </span>
+                <span className="md:order-5 text-slate-800 dark:text-slate-200 break-words min-w-0">
+                  {item.opis}
+                </span>
+                <span className="sr-only"> — otwórz w ekonomii projektu</span>
+              </button>
+            </li>
           );
         })}
-      </tbody>
-    </table>
+      </ul>
+    </div>
   </ScrollRegion>
 );
 
@@ -173,6 +173,7 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
   todayIso,
   canViewUnassignedCompany,
   onNotify,
+  onSelectPayment,
 }) => {
   const uidPrefix = useId();
   const isDark = useIsDarkTheme();
@@ -622,8 +623,9 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
                       companiesById={companiesById}
                       projectsById={projectsById}
                       isDark={isDark}
-                      scrollLabel="Tabela zaległych płatności"
+                      scrollLabel="Lista zaległych płatności"
                       testId="economy-payments-overdue-table"
+                      onSelectPayment={onSelectPayment}
                     />
                   </div>
                 </section>
@@ -650,8 +652,9 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
                     companiesById={companiesById}
                     projectsById={projectsById}
                     isDark={isDark}
-                    scrollLabel="Tabela zaplanowanych płatności"
+                    scrollLabel="Lista zaplanowanych płatności"
                     testId="economy-payments-planned-table"
+                    onSelectPayment={onSelectPayment}
                   />
                 )}
               </section>
@@ -681,8 +684,9 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
               companiesById={companiesById}
               projectsById={projectsById}
               isDark={isDark}
-              scrollLabel="Tabela wykonanych (potwierdzonych) płatności"
+              scrollLabel="Lista wykonanych (potwierdzonych) płatności"
               testId="economy-payments-confirmed-table"
+              onSelectPayment={onSelectPayment}
             />
           )}
         </div>

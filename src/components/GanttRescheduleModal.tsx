@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { AlertCircle, ArrowRight, CalendarClock } from 'lucide-react';
+import { AlertCircle, AlertTriangle, ArrowRight, CalendarClock } from 'lucide-react';
 import type { Task, TaskStatusOption } from '../types';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
@@ -325,6 +325,63 @@ export const GanttRescheduleModal: React.FC<GanttRescheduleModalProps> = ({
               </ul>
             )}
           </div>
+
+          {preview.skippedItems.length > 0 && (
+            <div
+              className="space-y-2"
+              data-testid="gantt-reschedule-skipped-section"
+            >
+              <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Nie zostaną przesunięte ({preview.skippedItems.length})
+              </h4>
+              <ul
+                data-testid="gantt-reschedule-skipped-list"
+                tabIndex={0}
+                aria-label="Lista zadań, które nie zostaną przesunięte"
+                className="divide-y divide-slate-200 dark:divide-slate-700 rounded-md border border-slate-200 dark:border-slate-700 max-h-40 overflow-y-auto bg-slate-50 dark:bg-slate-800/60 focus:outline-none focus:ring-2 focus:ring-sky-500"
+              >
+                {preview.skippedItems.map((item) => (
+                  <li
+                    key={item.id}
+                    data-testid={`gantt-reschedule-skipped-${item.id}`}
+                    className="px-3 py-2 text-xs flex items-center justify-between gap-2"
+                  >
+                    <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                      <span className="font-mono text-slate-700 dark:text-slate-300 mr-1">
+                        [{item.code}]
+                      </span>
+                      {item.title}
+                    </span>
+                    <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 whitespace-nowrap">
+                      {item.reasonLabel}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {preview.warnings.length > 0 && (
+            <div
+              role="status"
+              data-testid="gantt-reschedule-warnings"
+              className="space-y-1.5"
+            >
+              {preview.warnings.map((warning) => (
+                <div
+                  key={`${warning.predecessorId}->${warning.successorId}`}
+                  data-testid={`gantt-reschedule-warning-${warning.predecessorId}-${warning.successorId}`}
+                  className="flex items-start gap-2 rounded-md border border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/80 px-3 py-2 text-xs text-amber-950 dark:text-amber-100"
+                >
+                  <AlertTriangle
+                    className="w-4 h-4 shrink-0 mt-0.5 text-amber-800 dark:text-amber-300"
+                    aria-hidden="true"
+                  />
+                  <span>{warning.message}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-700">
             <button
