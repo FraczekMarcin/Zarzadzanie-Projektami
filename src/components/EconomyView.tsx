@@ -18,6 +18,7 @@ import type { FinancePatchSaveResult } from '../hooks/useServerSync';
 import type { FormSubmitResult } from '../hooks/useFormSubmit';
 import type { FinancialsModalTab } from './ProjectFinancialsModal';
 import { canEditFinance } from '../utils/access';
+import { can, canUserUseCompanyPermission } from '../utils/permissions';
 import {
   CONTRACTOR_ORDER_STATUS_LABELS,
   canViewContractorsModule,
@@ -83,6 +84,7 @@ import {
   getVatLimitStatusLabel,
 } from '../utils/vatLimitUi';
 import { VatLimitBreakdownModal } from './VatLimitBreakdownModal';
+import { EconomyPaymentsSection } from './EconomyPaymentsSection';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -454,6 +456,13 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   }, [vatLimitUsageRows, currentYearForVatLimit, companyFilter]);
 
   const showVatLimitSummary = filteredVatLimitRows.length > 0;
+
+  const hasGlobalFinanceAccess =
+    can(currentUser, 'economy.view') || can(currentUser, 'finance.view');
+  const canViewPaymentsSection =
+    hasGlobalFinanceAccess ||
+    canUserUseCompanyPermission(currentUser, 'economy.view') ||
+    canUserUseCompanyPermission(currentUser, 'finance.view');
 
   const totalPages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
@@ -3666,6 +3675,17 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
             </table>
           </ScrollRegion>
         </section>
+      )}
+
+      {/* Sekcja Płatności: nadchodzące (z zaległymi), wykonane i zestawienie (P141) */}
+      {canViewPaymentsSection && (
+        <EconomyPaymentsSection
+          companies={companies}
+          projects={projects}
+          todayIso={todayIso}
+          canViewUnassignedCompany={hasGlobalFinanceAccess}
+          onNotify={onNotify}
+        />
       )}
 
       {/* Agregacja wg rodzaju dla bieżącego filtra */}
