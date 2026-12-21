@@ -15,6 +15,7 @@ import { registerTenderRoutes } from './routes/tenders.js';
 import { registerTemplateRoutes } from './routes/templates.js';
 import { registerCompanyRoutes } from './routes/companies.js';
 import { registerVatLimitRoutes } from './routes/vatLimits.js';
+import { registerEconomyRoutes } from './routes/economy.js';
 import { registerClientRoutes } from './routes/clients.js';
 import { registerContractorRoutes } from './routes/contractors.js';
 import { registerCommentRoutes } from './routes/comments.js';
@@ -286,6 +287,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     registerTemplateRoutes(app, { stateStore, sessionStore });
     registerCompanyRoutes(app, { stateStore, sessionStore });
     registerVatLimitRoutes(app, { stateStore, sessionStore, security });
+    registerEconomyRoutes(app, { stateStore, sessionStore });
     registerClientRoutes(app, { stateStore, sessionStore });
     registerContractorRoutes(app, { stateStore, sessionStore, contractorReminderService });
     registerTrashRoutes(app, { stateStore, sessionStore, settingsService });
