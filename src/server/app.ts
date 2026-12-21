@@ -47,6 +47,7 @@ import {
 } from '../utils/progress.js';
 import { migrateClientsOnStartup } from '../utils/clients.js';
 import { migrateContractorsOnStartup } from '../utils/contractors.js';
+import { migrateTendersOnStartup } from '../utils/tenders.js';
 import { migrateLegacyCompanyVatLimits } from '../utils/vatLimit.js';
 import { setupStaticAndSpa } from './static.js';
 import { logger } from './logger.js';
@@ -97,12 +98,19 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
         `[Server] Migracja globalnych limitów VAT: przeniesiono ${vatLimitsMigration.limits.length} lat z ustawień firm.`
       );
     }
+    const tenderMigration = migrateTendersOnStartup(ensuredBootState);
+    if (tenderMigration.changed) {
+      logger.info(
+        `[Server] Migracja przetargów (P137): tryb=${tenderMigration.participationUpdated}, firma=${tenderMigration.companyIdMigrated}.`
+      );
+    }
     if (
       (fixedCount > 0 ||
         changed ||
         clientMigration.changed ||
         contractorMigration.changed ||
-        vatLimitsMigration.changed) &&
+        vatLimitsMigration.changed ||
+        tenderMigration.changed) &&
       bootState.initialized
     ) {
       await stateStore.saveStateAtomicAsync();

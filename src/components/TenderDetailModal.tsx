@@ -19,9 +19,13 @@ import {
   formatTenderPricePerUnit,
   formatTenderScope,
   isValidTenderHttpUrl,
+  resolveTenderCompanyDisplay,
+  resolveTenderVatLimitMode,
   sortComputedBiddersForDetail,
+  TENDER_PARTICIPATION_LABELS,
   TENDER_PRICE_BASIS_LABELS,
   TENDER_STATUS_LABELS,
+  TENDER_WATCHING_COPY_HINT,
   TenderDetail,
 } from '../utils/tenderUi';
 import { can, canUserUseCompanyPermission } from '../utils/permissions';
@@ -34,6 +38,7 @@ import {
   Clock,
   Edit3,
   ExternalLink,
+  Eye,
   FolderPlus,
   Info,
   Link2,
@@ -157,7 +162,11 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
   const canCreateProjectFromTender =
     can(currentUser, 'projects.create') ||
     canUserUseCompanyPermission(currentUser, 'projects.create');
-  const canCopyToProject = Boolean(tender.wonByUs && allowEdit && canCreateProjectFromTender);
+  const isWatching = tender.participation === 'watching';
+  const assignedCompany = resolveTenderCompanyDisplay(tender, companyMap);
+  const canCopyToProject = Boolean(
+    !isWatching && tender.wonByUs && allowEdit && canCreateProjectFromTender
+  );
   const safeUrl =
     tender.url && tender.url.trim() && isValidTenderHttpUrl(tender.url)
       ? tender.url.trim()
@@ -167,11 +176,13 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
     ? 'Brak uprawnienia: tenders.edit. Poproś administratora.'
     : !canCreateProjectFromTender
       ? 'Brak uprawnienia: projects.create. Poproś administratora.'
-      : tender.wonByUs
-        ? undefined
-        : tender.status !== 'resolved'
-          ? 'Kopiowanie do projektu jest dostępne po oznaczeniu statusu przetargu jako „Rozstrzygnięty”.'
-          : 'Przycisk jest aktywny wyłącznie wtedy, gdy nasza oferta została wskazana jako zwycięzca przetargu.';
+      : isWatching
+        ? TENDER_WATCHING_COPY_HINT
+        : tender.wonByUs
+          ? undefined
+          : tender.status !== 'resolved'
+            ? 'Kopiowanie do projektu jest dostępne po oznaczeniu statusu przetargu jako „Rozstrzygnięty”.'
+            : 'Przycisk jest aktywny wyłącznie wtedy, gdy nasza oferta została wskazana jako zwycięzca przetargu.';
 
   const handleConfirmDelete = async () => {
     setIsDeleting(true);
@@ -222,6 +233,27 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
               <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-slate-200/80 dark:bg-slate-800 text-slate-800 dark:text-slate-200">
                 Ceny: {TENDER_PRICE_BASIS_LABELS[tender.priceBasis]}
               </span>
+
+              {isWatching && (
+                <span
+                  data-testid="tender-detail-participation-badge"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-600"
+                >
+                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{TENDER_PARTICIPATION_LABELS.watching}</span>
+                </span>
+              )}
+
+              {assignedCompany && (
+                <span
+                  data-testid="tender-detail-company"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700"
+                >
+                  <Building2 className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400" aria-hidden="true" />
+                  <span className="font-mono font-bold">[{assignedCompany.letter}]</span>
+                  <span>{assignedCompany.name}</span>
+                </span>
+              )}
 
               {tender.wonByUs && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold bg-sky-100 dark:bg-sky-950/70 text-sky-900 dark:text-sky-200 border border-sky-300 dark:border-sky-800">
@@ -372,10 +404,11 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
 
           {(() => {
             if (tender.linkedProjectId || tender.status === 'cancelled') return null;
-            const ourBidder = tender.bidders.find((b) => b && b.isOurs && !b.isDisqualified);
-            const ourCompany = ourBidder?.companyId ? companyMap.get(ourBidder.companyId) : undefined;
-            if (!ourCompany || ourCompany.vatPayer !== false) return null;
-            const vatRev = getTenderRevenueEntries(tender, companies, vatRates);
+            const limitMode = resolveTenderVatLimitMode(assignedCompany, tender.participation);
+            const vatRev =
+              limitMode.countsTowardLimit && assignedCompany
+                ? getTenderRevenueEntries(tender, companies, vatRates)
+                : { entries: [], warnings: [] };
             const fallbackDateStr = tender.executionDate || tender.resolutionDate;
             const fallbackYearNum =
               fallbackDateStr && /^\d{4}/.test(fallbackDateStr)
@@ -383,8 +416,11 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
                 : new Date().getFullYear();
             return (
               <VatLimitNotice
-                companyId={ourCompany.id}
-                isVatExempt={true}
+                companyId={assignedCompany?.id || ''}
+                isVatExempt={assignedCompany?.vatPayer === false}
+                participation={tender.participation ?? 'bidding'}
+                showNotCountedNote={true}
+                notCountedMessage={limitMode.notCountedReason || undefined}
                 entries={vatRev.entries}
                 fallbackYears={[fallbackYearNum]}
                 excludeTenderId={tender.id}
@@ -1195,7 +1231,10 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
           </div>
 
           {!canCopyToProject && copyDisabledReason && (
-            <p className="text-[11px] text-slate-600 dark:text-slate-400 text-right">
+            <p
+              data-testid="tender-copy-disabled-reason"
+              className="text-[11px] text-slate-700 dark:text-slate-300 text-right"
+            >
               {copyDisabledReason}
             </p>
           )}

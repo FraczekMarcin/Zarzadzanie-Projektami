@@ -164,18 +164,26 @@ export function registerTenderRoutes(
         ? 25
         : Math.min(Math.max(parsedPageSize, 1), 100);
 
-      const filtered = filterTenders(tenders, {
-        q,
-        authority,
-        clientId,
-        status,
-        from: rawFrom || undefined,
-        to: rawTo || undefined,
-        ourOnly,
-        won,
-        minPrice: minPriceRes.value,
-        maxPrice: maxPriceRes.value,
-      });
+      const balanceOptions = {
+        companies: appState.companies || [],
+        vatRates: appState.variables?.vatRates,
+      };
+      const filtered = filterTenders(
+        tenders,
+        {
+          q,
+          authority,
+          clientId,
+          status,
+          from: rawFrom || undefined,
+          to: rawTo || undefined,
+          ourOnly,
+          won,
+          minPrice: minPriceRes.value,
+          maxPrice: maxPriceRes.value,
+        },
+        balanceOptions
+      );
 
       const sorted = sortTenders(filtered, sort, order);
       const summary = computeTenderSummary(sorted);
@@ -274,7 +282,12 @@ export function registerTenderRoutes(
         });
       }
 
-      return res.json({ tender: toTenderDetail(tender) });
+      return res.json({
+        tender: toTenderDetail(tender, {
+          companies: appState.companies || [],
+          vatRates: appState.variables?.vatRates,
+        }),
+      });
     } catch (err: any) {
       logger.error('[Tenders] Błąd pobierania szczegółów przetargu:', err?.message || err);
       return res.status(500).json({ error: 'Nie udało się pobrać szczegółów przetargu.' });
@@ -379,7 +392,10 @@ export function registerTenderRoutes(
 
       return res.status(201).json({
         success: true,
-        tender: toTenderDetail(validation.tender),
+        tender: toTenderDetail(validation.tender, {
+          companies: appState.companies || [],
+          vatRates: appState.variables?.vatRates,
+        }),
         revision: newRev,
       });
     } catch (err: any) {
@@ -434,7 +450,10 @@ export function registerTenderRoutes(
         if (cleanMatch !== '*' && cleanMatch !== currentRev) {
           return res.status(409).json({
             error: 'Konflikt wersji przetargu (został zmodyfikowany przez innego użytkownika).',
-            currentTender: toTenderDetail(existing),
+            currentTender: toTenderDetail(existing, {
+              companies: appState.companies || [],
+              vatRates: appState.variables?.vatRates,
+            }),
             revision: appState.revision,
           });
         }
@@ -511,7 +530,10 @@ export function registerTenderRoutes(
 
       return res.json({
         success: true,
-        tender: toTenderDetail(validation.tender),
+        tender: toTenderDetail(validation.tender, {
+          companies: appState.companies || [],
+          vatRates: appState.variables?.vatRates,
+        }),
         revision: newRev,
       });
     } catch (err: any) {
@@ -831,7 +853,10 @@ export function registerTenderRoutes(
           payload: {
             success: true,
             project: filterProjectForUser(buildResult.project, caller, lockPermConfig),
-            tender: toTenderDetail(tender),
+            tender: toTenderDetail(tender, {
+              companies: appState.companies || [],
+              vatRates: appState.variables?.vatRates,
+            }),
             ...(resolvedTemplate ? { tasks: instantiatedTasks } : {}),
             ...(buildResult.warnings && buildResult.warnings.length > 0 ? { warnings: buildResult.warnings } : {}),
             message: successMessage,

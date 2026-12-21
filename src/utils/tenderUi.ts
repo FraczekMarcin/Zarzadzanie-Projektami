@@ -1,6 +1,7 @@
 import type {
   Company,
   Tender,
+  TenderParticipation,
   TenderPriceBasis,
   TenderPriceComponentKind,
   TenderScopeQuote,
@@ -118,6 +119,69 @@ export const TENDER_PRICE_BASIS_LABELS: Record<TenderPriceBasis, string> = {
   net: 'Netto',
   gross: 'Brutto',
 };
+
+export const TENDER_PARTICIPATION_LABELS: Record<TenderParticipation, string> = {
+  bidding: 'Startujemy',
+  watching: 'Obserwujemy',
+};
+
+export const TENDER_WATCHING_COPY_HINT =
+  'Zmień udział na »Startujemy«, aby go wygrać';
+
+export const TENDER_VAT_LIMIT_NOT_COUNTED_TEXT = 'Nie wlicza się do limitu';
+
+export interface TenderVatLimitMode {
+  countsTowardLimit: boolean;
+  notCountedReason: string | null;
+}
+
+export function resolveTenderCompanyDisplay(
+  tender: Pick<Tender, 'companyId' | 'bidders'> | null | undefined,
+  companies: readonly Company[] | ReadonlyMap<string, Company>
+): Company | undefined {
+  if (!tender) return undefined;
+  const ourBidder = Array.isArray(tender.bidders)
+    ? tender.bidders.find((b) => b && b.isOurs && !b.isDisqualified) ||
+      tender.bidders.find((b) => b && b.isOurs)
+    : undefined;
+  const targetId =
+    (typeof tender.companyId === 'string' && tender.companyId.trim()) ||
+    (typeof ourBidder?.companyId === 'string' && ourBidder.companyId.trim()) ||
+    '';
+  if (!targetId) return undefined;
+  if (companies instanceof Map) {
+    return companies.get(targetId);
+  }
+  return (companies as readonly Company[]).find((c) => c && c.id === targetId);
+}
+
+export function resolveTenderVatLimitMode(
+  company: Pick<Company, 'vatPayer'> | null | undefined,
+  participation: TenderParticipation | null | undefined
+): TenderVatLimitMode {
+  if (participation === 'watching') {
+    return {
+      countsTowardLimit: false,
+      notCountedReason: `${TENDER_VAT_LIMIT_NOT_COUNTED_TEXT} (tryb »Obserwujemy«).`,
+    };
+  }
+  if (!company) {
+    return {
+      countsTowardLimit: false,
+      notCountedReason: `${TENDER_VAT_LIMIT_NOT_COUNTED_TEXT} (brak przypisanej firmy).`,
+    };
+  }
+  if (company.vatPayer !== false) {
+    return {
+      countsTowardLimit: false,
+      notCountedReason: `${TENDER_VAT_LIMIT_NOT_COUNTED_TEXT} (firma jest płatnikiem VAT).`,
+    };
+  }
+  return {
+    countsTowardLimit: true,
+    notCountedReason: null,
+  };
+}
 
 export const COMMON_SCOPE_UNITS = ['km', 'm', 'm2', 'm3', 'ha', 'szt.', 'kpl.'] as const;
 

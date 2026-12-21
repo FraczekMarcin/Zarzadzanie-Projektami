@@ -29,6 +29,8 @@ import {
   formatTenderPricePerUnit,
   formatTenderScope,
   INITIAL_TENDER_FILTERS,
+  resolveTenderCompanyDisplay,
+  TENDER_PARTICIPATION_LABELS,
   TENDER_PRICE_BASIS_LABELS,
   TENDER_STATUS_LABELS,
   TenderDetail,
@@ -50,6 +52,7 @@ import {
   Clock,
   Download,
   ExternalLink,
+  Eye,
   Gavel,
   Link2,
   Plus,
@@ -165,6 +168,14 @@ export const TendersView: React.FC<TendersViewProps> = ({
     }
     return map;
   }, [projects]);
+
+  const companiesById = useMemo(() => {
+    const map = new Map<string, Company>();
+    for (const c of companies) {
+      if (c && c.id) map.set(c.id, c);
+    }
+    return map;
+  }, [companies]);
 
   const loadTenders = useCallback(async () => {
     const seq = ++fetchSeqRef.current;
@@ -324,6 +335,8 @@ export const TendersView: React.FC<TendersViewProps> = ({
               ...row,
               name: updated.name,
               status: updated.status,
+              companyId: updated.companyId,
+              participation: updated.participation,
               linkedProjectId: updated.linkedProjectId,
               revision: updated.revision,
               updatedAt: updated.updatedAt,
@@ -1013,6 +1026,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
                     const linkedProj = item.linkedProjectId
                       ? projectsById.get(item.linkedProjectId)
                       : undefined;
+                    const assignedCompany = resolveTenderCompanyDisplay(item, companiesById);
 
                     return (
                       <tr
@@ -1040,6 +1054,26 @@ export const TendersView: React.FC<TendersViewProps> = ({
                                 </span>
                               )}
 
+                              {item.participation === 'watching' && (
+                                <span
+                                  data-testid={`tender-participation-badge-${item.id}`}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-600 font-semibold text-[10px]"
+                                >
+                                  <Eye className="w-3 h-3" aria-hidden="true" />
+                                  <span>{TENDER_PARTICIPATION_LABELS.watching}</span>
+                                </span>
+                              )}
+
+                              {assignedCompany && (
+                                <span
+                                  data-testid={`tender-company-badge-${item.id}`}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 font-medium text-[10px]"
+                                >
+                                  <span className="font-mono font-bold">[{assignedCompany.letter}]</span>
+                                  <span>{assignedCompany.name}</span>
+                                </span>
+                              )}
+
                               {item.wonByUs && (
                                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 font-bold text-[10px]">
                                   <Trophy className="w-3 h-3" aria-hidden="true" />
@@ -1047,7 +1081,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
                                 </span>
                               )}
 
-                              {item.exceedsVatLimit && (
+                              {item.exceedsVatLimit && item.participation !== 'watching' && (
                                 <span
                                   data-testid={`tender-vat-limit-badge-${item.id}`}
                                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950/70 text-rose-900 dark:text-rose-200 border border-rose-300 dark:border-rose-800 font-bold text-[10px]"

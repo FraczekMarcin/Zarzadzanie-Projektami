@@ -5,6 +5,7 @@ import {
   COMPONENT_SUM_TOLERANCE_GROSZE,
   isValidIsoDate,
   resolveDefaultVatRate,
+  resolveTenderCompanyId,
 } from './tenders.js';
 import type { VatRateOption } from './variablesSchema.js';
 import {
@@ -83,11 +84,12 @@ function findOurOfferForTender(tender: Tender): Bidder | null {
 }
 
 /**
- * Sprawdza, czy przetarg jest aktywny dla obliczeń limitu VAT (P123):
+ * Sprawdza, czy przetarg jest aktywny dla obliczeń limitu VAT (P123/P137):
  * - brak `linkedProjectId` (nie został jeszcze zamieniony w projekt — bez podwójnego liczenia),
- * - status `announced` z naszą niezdyskwalifikowaną ofertą z ceną > 0 i `companyId` firmy zwolnionej z VAT,
- * - LUB status `resolved` z naszą wygraną (niezdyskwalifikowaną) ofertą z ceną > 0 i `companyId` firmy zwolnionej z VAT.
- * Przetargi `cancelled` i przegrane nie są liczone.
+ * - tryb udziału `bidding` (domyślny gdy brak pola; `watching` nie wchodzi do limitu),
+ * - status `announced` z naszą niezdyskwalifikowaną ofertą z ceną > 0 i przypisaną firmą zwolnioną z VAT (`tender.companyId`, fallback `ourOffer.companyId`),
+ * - LUB status `resolved` z naszą wygraną (niezdyskwalifikowaną) ofertą z ceną > 0 i przypisaną firmą zwolnioną z VAT.
+ * Przetargi `cancelled`, przegrane, bez firmy i w trybie `watching` nie są liczone.
  */
 export function matchActiveTenderForVatLimit(
   tender: Tender | null | undefined,
@@ -95,15 +97,17 @@ export function matchActiveTenderForVatLimit(
 ): ActiveTenderMatch | { active: false } {
   if (!tender || typeof tender !== 'object') return { active: false };
   if (tender.linkedProjectId) return { active: false };
+  if (tender.participation === 'watching') return { active: false };
   if (tender.status !== 'announced' && tender.status !== 'resolved') return { active: false };
 
   const ourOffer = findOurOfferForTender(tender);
   if (!ourOffer) return { active: false };
   if (typeof ourOffer.price !== 'number' || !Number.isFinite(ourOffer.price)) return { active: false };
   if (toGrosze(roundMoney(ourOffer.price)) <= 0) return { active: false };
-  if (!ourOffer.companyId || !Array.isArray(companies)) return { active: false };
+  const companyId = resolveTenderCompanyId(tender, ourOffer);
+  if (!companyId || !Array.isArray(companies)) return { active: false };
 
-  const company = companies.find((c) => c && c.id === ourOffer.companyId);
+  const company = companies.find((c) => c && c.id === companyId);
   if (!company || company.vatPayer !== false) return { active: false };
 
   return { active: true, company, ourOffer };
@@ -126,6 +130,9 @@ export function getTenderRevenueEntries(
   if (!tender || typeof tender !== 'object') {
     return { entries: [], warnings: [] };
   }
+  if (tender.participation === 'watching') {
+    return { entries: [], warnings: [] };
+  }
 
   const ourOffer = findOurOfferForTender(tender);
   if (!ourOffer || typeof ourOffer.price !== 'number' || !Number.isFinite(ourOffer.price)) {
@@ -138,9 +145,10 @@ export function getTenderRevenueEntries(
     return { entries: [], warnings: [] };
   }
 
+  const companyId = resolveTenderCompanyId(tender, ourOffer);
   const company =
-    ourOffer.companyId && Array.isArray(companies)
-      ? companies.find((c) => c && c.id === ourOffer.companyId)
+    companyId && Array.isArray(companies)
+      ? companies.find((c) => c && c.id === companyId)
       : undefined;
   const isVatExempt = company?.vatPayer === false;
   const defaultVatRate = resolveDefaultVatRate(vatRates);
@@ -196,7 +204,7 @@ export function getTenderRevenueEntries(
 
   return {
     entries,
-    ...(ourOffer.companyId ? { companyId: ourOffer.companyId } : {}),
+    ...(companyId ? { companyId } : {}),
     warnings,
   };
 }

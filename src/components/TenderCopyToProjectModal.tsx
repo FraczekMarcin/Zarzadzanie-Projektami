@@ -103,7 +103,7 @@ export const TenderCopyToProjectModal: React.FC<TenderCopyToProjectModalProps> =
       ? tender.bidders.find((b) => b.id === tender.winnerBidderId)
       : tender.bidders.find((b) => b.isOurs);
     const defaultCompId =
-      winningBidder?.companyId || activeCompanies[0]?.id || '';
+      tender.companyId || winningBidder?.companyId || activeCompanies[0]?.id || '';
     setCompanyId(defaultCompId);
     setVatRate(String(defaultVatRate));
     setStartDate(getTodayIso());

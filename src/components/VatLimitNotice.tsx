@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Info } from 'lucide-react';
+import type { TenderParticipation } from '../types';
 import {
   formatVatLimitSimulateRow,
   selectAffectedSimulateRows,
@@ -14,6 +15,9 @@ export interface VatLimitNoticeEntry {
 export interface VatLimitNoticeProps {
   companyId?: string | null;
   isVatExempt: boolean;
+  participation?: TenderParticipation;
+  showNotCountedNote?: boolean;
+  notCountedMessage?: string;
   entries: VatLimitNoticeEntry[];
   fallbackYears?: number[];
   excludeProjectId?: string;
@@ -29,6 +33,9 @@ const DEBOUNCE_MS = 180;
 export const VatLimitNotice: React.FC<VatLimitNoticeProps> = ({
   companyId,
   isVatExempt,
+  participation,
+  showNotCountedNote = false,
+  notCountedMessage,
   entries,
   fallbackYears = [],
   excludeProjectId,
@@ -102,6 +109,9 @@ export const VatLimitNotice: React.FC<VatLimitNoticeProps> = ({
           companyId: normalizedCompanyId,
           entries: JSON.parse(entriesKey),
         };
+        if (participation) {
+          body.participation = participation;
+        }
         if (excludeProjectId) {
           body.excludeProjectId = excludeProjectId;
         }
@@ -154,7 +164,15 @@ export const VatLimitNotice: React.FC<VatLimitNoticeProps> = ({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [isVatExempt, normalizedCompanyId, entriesKey, affectedYearsKey, excludeProjectId, excludeTenderId]);
+  }, [
+    isVatExempt,
+    normalizedCompanyId,
+    participation,
+    entriesKey,
+    affectedYearsKey,
+    excludeProjectId,
+    excludeTenderId,
+  ]);
 
   const formattedRows = useMemo(() => {
     if (!simRows) return [];
@@ -179,6 +197,41 @@ export const VatLimitNotice: React.FC<VatLimitNoticeProps> = ({
     }
     return out;
   }, [extraWarnings, formattedRows]);
+
+  const isNotCounted =
+    participation === 'watching' || !isVatExempt || !normalizedCompanyId;
+
+  if (isNotCounted) {
+    if (!showNotCountedNote) {
+      if (!isVatExempt || !normalizedCompanyId || affectedYears.length === 0) {
+        return null;
+      }
+    } else {
+      const resolvedMessage =
+        notCountedMessage ||
+        (participation === 'watching'
+          ? 'Nie wlicza się do limitu (tryb »Obserwujemy«).'
+          : !normalizedCompanyId
+            ? 'Nie wlicza się do limitu (brak przypisanej firmy).'
+            : 'Nie wlicza się do limitu (firma jest płatnikiem VAT).');
+
+      return (
+        <div
+          data-testid={testId}
+          data-limit-state="not-counted"
+          role="status"
+          aria-live="polite"
+          className={`rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-2 text-[11px] text-slate-800 dark:text-slate-200 flex items-center gap-1.5 ${className}`}
+        >
+          <Info
+            className="w-3.5 h-3.5 shrink-0 text-slate-600 dark:text-slate-400"
+            aria-hidden="true"
+          />
+          <span className="font-medium">{resolvedMessage}</span>
+        </div>
+      );
+    }
+  }
 
   if (!isVatExempt || !normalizedCompanyId || affectedYears.length === 0) {
     return null;

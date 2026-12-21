@@ -482,6 +482,9 @@ export function extractResourceCompanyIds(resource: PermissionResource | null | 
   }
 
   const tenderObj = res.tender && typeof res.tender === 'object' ? res.tender : res;
+  if (tenderObj && typeof tenderObj === 'object') {
+    addCompanyId(ids, tenderObj.companyId);
+  }
   if (Array.isArray(tenderObj.bidders)) {
     for (const bidder of tenderObj.bidders) {
       if (bidder && bidder.isOurs === true) {

@@ -14,6 +14,7 @@ import type {
   QuotationItem,
   TemplateDeliverableBlueprint,
   Tender,
+  TenderParticipation,
   TenderPlannedPayment,
   TenderPriceBasis,
   TenderPriceComponent,
@@ -98,7 +99,10 @@ export const TENDER_STRING_LIMITS = {
 export const COMMON_SCOPE_UNITS = ['km', 'm', 'm2', 'm3', 'ha', 'szt.', 'kpl.'] as const;
 
 export const TENDER_STATUSES: readonly TenderStatus[] = ['announced', 'resolved', 'cancelled'];
+export const TENDER_PARTICIPATIONS: readonly TenderParticipation[] = ['bidding', 'watching'];
 export const TENDER_PRICE_BASES: readonly TenderPriceBasis[] = ['net', 'gross'];
+export const TENDER_WATCHING_BLOCK_ERROR =
+  'Przetarg w trybie »Obserwujemy« – zmień tryb na »Startujemy«, aby go wygrać.';
 
 export const TENDER_SORT_KEYS = [
   'resolutionDate',
@@ -132,6 +136,8 @@ export const TENDER_WRITABLE_KEYS = new Set<string>([
   'executionDate',
   'plannedPayments',
   'status',
+  'participation',
+  'companyId',
   'priceBasis',
   'authorityBudget',
   'scopeQuantity',
@@ -221,6 +227,8 @@ export interface ComputedBidder extends Bidder {
 
 export interface ScopeQuoteBalanceOptions {
   vatRate?: number;
+  companies?: readonly Company[];
+  vatRates?: readonly VatRateOption[];
 }
 
 export interface ComputedScopeSubcontractorOffer {
@@ -1563,7 +1571,7 @@ export function validateTenderWritePayload(
     executionDate = existing?.executionDate;
   }
 
-  // status & priceBasis
+  // status, participation, companyId & priceBasis
   let status: TenderStatus;
   if (rawInput.status !== undefined) {
     if (typeof rawInput.status !== 'string' || !TENDER_STATUSES.includes(rawInput.status as TenderStatus)) {
@@ -1576,6 +1584,61 @@ export function validateTenderWritePayload(
     status = rawInput.status as TenderStatus;
   } else {
     status = options.mode === 'create' ? 'announced' : existing!.status;
+  }
+
+  let participation: TenderParticipation;
+  if (Object.prototype.hasOwnProperty.call(rawInput, 'participation') && rawInput.participation !== undefined) {
+    if (
+      typeof rawInput.participation !== 'string' ||
+      !TENDER_PARTICIPATIONS.includes(rawInput.participation as TenderParticipation)
+    ) {
+      return {
+        ok: false,
+        error: 'Nieprawidłowy tryb udziału w przetargu (dozwolone: bidding, watching).',
+        field: 'participation',
+      };
+    }
+    participation = rawInput.participation as TenderParticipation;
+  } else {
+    participation =
+      options.mode === 'create'
+        ? 'bidding'
+        : existing!.participation === 'watching'
+          ? 'watching'
+          : 'bidding';
+  }
+
+  let companyId: string | undefined;
+  let companyIdExplicitlyCleared = false;
+  if (Object.prototype.hasOwnProperty.call(rawInput, 'companyId') && rawInput.companyId !== undefined) {
+    if (rawInput.companyId === null || rawInput.companyId === '') {
+      companyId = undefined;
+      companyIdExplicitlyCleared = true;
+    } else if (typeof rawInput.companyId !== 'string') {
+      return {
+        ok: false,
+        error: 'Pole "companyId" przetargu musi być identyfikatorem tekstowym.',
+        field: 'companyId',
+      };
+    } else {
+      const trimmedCompanyId = rawInput.companyId.trim();
+      if (!trimmedCompanyId) {
+        companyId = undefined;
+        companyIdExplicitlyCleared = true;
+      } else {
+        const companyExists = companies.some((c) => c && c.id === trimmedCompanyId);
+        if (!companyExists) {
+          return {
+            ok: false,
+            error: `Wybrana firma "${trimmedCompanyId}" nie istnieje.`,
+            field: 'companyId',
+          };
+        }
+        companyId = trimmedCompanyId;
+      }
+    }
+  } else if (options.mode === 'update') {
+    companyId = existing?.companyId;
   }
 
   let priceBasis: TenderPriceBasis;
@@ -1675,6 +1738,14 @@ export function validateTenderWritePayload(
               ? { components: b.components.map((c) => ({ ...c })) }
               : {}),
           }));
+  }
+
+  if (companyIdExplicitlyCleared && rawInput.bidders === undefined) {
+    for (const bidder of bidders) {
+      if (bidder.isOurs && 'companyId' in bidder) {
+        delete bidder.companyId;
+      }
+    }
   }
 
   let scopeQuotes: TenderScopeQuote[] | undefined;
@@ -1855,6 +1926,13 @@ export function validateTenderWritePayload(
         field: 'winnerBidderId',
       };
     }
+    if (participation === 'watching' && matchedWinner.isOurs === true) {
+      return {
+        ok: false,
+        error: TENDER_WATCHING_BLOCK_ERROR,
+        field: 'winnerBidderId',
+      };
+    }
   }
 
   // plannedPayments
@@ -2026,6 +2104,8 @@ export function validateTenderWritePayload(
     ...(executionDate !== undefined ? { executionDate } : {}),
     ...(plannedPayments && plannedPayments.length > 0 ? { plannedPayments } : {}),
     status,
+    participation,
+    ...(companyId ? { companyId } : {}),
     priceBasis,
     ...(authorityBudget !== undefined ? { authorityBudget } : {}),
     ...(scopeQuantity !== undefined ? { scopeQuantity } : {}),
@@ -2057,6 +2137,8 @@ export function validateTenderWritePayload(
       'executionDate',
       'plannedPayments',
       'status',
+      'participation',
+      'companyId',
       'priceBasis',
       'authorityBudget',
       'scopeQuantity',
@@ -2150,37 +2232,169 @@ export function resolveComponentFromScopeQuote(
   };
 }
 
+export function resolveTenderCompanyId(
+  tender: Pick<Tender, 'companyId' | 'status' | 'winnerBidderId' | 'bidders'> | null | undefined,
+  ourOffer?: Pick<Bidder, 'companyId'> | null
+): string | undefined {
+  if (!tender || typeof tender !== 'object') return undefined;
+  if (typeof tender.companyId === 'string' && tender.companyId.trim()) {
+    return tender.companyId.trim();
+  }
+  if (ourOffer && typeof ourOffer.companyId === 'string' && ourOffer.companyId.trim()) {
+    return ourOffer.companyId.trim();
+  }
+  return undefined;
+}
+
+export interface TenderMigrationResult {
+  changed: boolean;
+  participationUpdated: number;
+  companyIdMigrated: number;
+}
+
+/**
+ * Idempotentna migracja przetargów na starcie serwera (P137):
+ * - ustawia domyślne `participation: 'bidding'`, gdy brak pola,
+ * - przenosi `companyId` z naszej oferty (`isOurs: true`) do `tender.companyId`, gdy brak pola na poziomie przetargu,
+ *   zachowując dotychczasowe przypisanie do firm i nie zmieniając wyników limitu VAT.
+ * Nie usuwa historycznego `bidder.companyId`.
+ */
+export function migrateTendersOnStartup(appState: { tenders?: Tender[] } | null | undefined): TenderMigrationResult {
+  const result: TenderMigrationResult = {
+    changed: false,
+    participationUpdated: 0,
+    companyIdMigrated: 0,
+  };
+  if (!appState || !Array.isArray(appState.tenders)) return result;
+
+  for (const tender of appState.tenders) {
+    if (!tender || typeof tender !== 'object') continue;
+
+    if (tender.participation === undefined) {
+      tender.participation = 'bidding';
+      result.participationUpdated += 1;
+      result.changed = true;
+    }
+
+    if (tender.companyId === undefined) {
+      const bidders = Array.isArray(tender.bidders) ? tender.bidders : [];
+      let derivedCompanyId: string | undefined;
+
+      if (tender.status === 'resolved' && tender.winnerBidderId) {
+        const winner = bidders.find((b) => b && b.id === tender.winnerBidderId);
+        if (
+          winner &&
+          winner.isOurs === true &&
+          !winner.isDisqualified &&
+          typeof winner.companyId === 'string' &&
+          winner.companyId.trim()
+        ) {
+          derivedCompanyId = winner.companyId.trim();
+        }
+      }
+
+      if (!derivedCompanyId) {
+        const activeOursWithCompany = bidders.filter(
+          (b) =>
+            b &&
+            b.isOurs === true &&
+            !b.isDisqualified &&
+            typeof b.companyId === 'string' &&
+            b.companyId.trim()
+        );
+        if (activeOursWithCompany.length === 1) {
+          derivedCompanyId = activeOursWithCompany[0].companyId!.trim();
+        }
+      }
+
+      if (derivedCompanyId) {
+        tender.companyId = derivedCompanyId;
+        result.companyIdMigrated += 1;
+        result.changed = true;
+      }
+    }
+  }
+
+  return result;
+}
+
 export function computeScopeQuotesBalance(
   tender: Tender,
   options?: ScopeQuoteBalanceOptions
 ): TenderScopeQuotesBalance {
-  const priceBasis: TenderPriceBasis = tender.priceBasis === 'net' ? 'net' : 'gross';
+  const tenderPriceBasis: TenderPriceBasis = tender.priceBasis === 'net' ? 'net' : 'gross';
   const rawVatRate = options?.vatRate;
   const hasExplicitVatRate =
     typeof rawVatRate === 'number' && Number.isFinite(rawVatRate) && rawVatRate >= 0;
+  const hasCompanyContext = Array.isArray(options?.companies);
 
   const bidders = Array.isArray(tender.bidders) ? tender.bidders : [];
   const ourBidder = bidders.find((b) => b && b.isOurs === true);
+  const resolvedCompanyId = resolveTenderCompanyId(tender, ourBidder);
+  const matchedCompany =
+    hasCompanyContext && resolvedCompanyId
+      ? options!.companies!.find((c) => c && c.id === resolvedCompanyId)
+      : undefined;
+  const isVatExempt = hasCompanyContext && matchedCompany?.vatPayer === false;
+
+  // Gdy przekazano kontekst firm, stosujemy reguły VAT firmy (płatnik/brak firmy = netto, zwolniona = brutto).
+  // Gdy brak kontekstu firm (zgodność ze starszymi wywołaniami), liczymy w podstawie przetargu (tender.priceBasis).
+  const priceBasis: TenderPriceBasis = hasCompanyContext
+    ? isVatExempt
+      ? 'gross'
+      : 'net'
+    : tenderPriceBasis;
+
+  const effectiveVatRate: number | null = hasExplicitVatRate
+    ? rawVatRate!
+    : hasCompanyContext && Array.isArray(options?.vatRates)
+      ? resolveDefaultVatRate(options!.vatRates as VatRateOption[])
+      : null;
+
+  const warnings: string[] = [];
+
+  const convertFromTenderBasis = (rawAmount: number, label: string): number | null => {
+    const rounded = roundMoney(rawAmount);
+    if (!hasCompanyContext || isVatExempt || tenderPriceBasis === priceBasis) {
+      return rounded;
+    }
+    if (effectiveVatRate !== null) {
+      return priceBasis === 'net'
+        ? calcNetFromGross(rounded, effectiveVatRate)
+        : calcGrossFromNet(rounded, effectiveVatRate);
+    }
+    warnings.push(
+      `Kwota "${label}" ma podstawę "${tenderPriceBasis}", inną niż rozliczeniowa "${priceBasis}" firmy — brak jawnej stawki VAT do przeliczenia.`
+    );
+    return null;
+  };
+
   const ourOfferEligible = Boolean(
     ourBidder &&
       !ourBidder.isDisqualified &&
       typeof ourBidder.price === 'number' &&
       Number.isFinite(ourBidder.price)
   );
-  const ourOfferPrice = ourOfferEligible ? roundMoney(ourBidder!.price as number) : null;
+  const ourOfferPrice = ourOfferEligible
+    ? convertFromTenderBasis(ourBidder!.price as number, 'nasza oferta')
+    : null;
 
-  let ownComponentsCostGrosze = 0;
+  let ownComponentsCostGrosze: number | null = 0;
   if (ourBidder && !ourBidder.isDisqualified && Array.isArray(ourBidder.components)) {
     for (const comp of ourBidder.components) {
       if (comp && comp.kind === 'own' && typeof comp.amount === 'number' && Number.isFinite(comp.amount)) {
-        ownComponentsCostGrosze += toGrosze(comp.amount);
+        const converted = convertFromTenderBasis(comp.amount, comp.name || 'koszt własny');
+        if (converted === null) {
+          ownComponentsCostGrosze = null;
+        } else if (ownComponentsCostGrosze !== null) {
+          ownComponentsCostGrosze += toGrosze(converted);
+        }
       }
     }
   }
-  const ownComponentsCost = fromGrosze(ownComponentsCostGrosze);
+  const ownComponentsCost = ownComponentsCostGrosze !== null ? fromGrosze(ownComponentsCostGrosze) : 0;
 
   const rawQuotes = Array.isArray(tender.scopeQuotes) ? tender.scopeQuotes : [];
-  const warnings: string[] = [];
 
   let totalProposedGrosze = 0;
   let totalSelectedCostGrosze: number | null = 0;
@@ -2189,11 +2403,12 @@ export function computeScopeQuotesBalance(
   let unselectedCount = 0;
 
   const computedQuotes: ComputedScopeQuote[] = rawQuotes.map((quote) => {
-    const proposedGrosze = toGrosze(
+    const rawProposed =
       typeof quote.proposedPrice === 'number' && Number.isFinite(quote.proposedPrice)
         ? quote.proposedPrice
-        : 0
-    );
+        : 0;
+    const convertedProposed = convertFromTenderBasis(rawProposed, quote.name);
+    const proposedGrosze = toGrosze(convertedProposed ?? roundMoney(rawProposed));
     const proposedPrice = fromGrosze(proposedGrosze);
     totalProposedGrosze += proposedGrosze;
 
@@ -2202,7 +2417,7 @@ export function computeScopeQuotesBalance(
 
     const computedOffers: ComputedScopeSubcontractorOffer[] = rawOffers.map((offer) => {
       const offerBasis: TenderPriceBasis =
-        offer.basis === 'net' || offer.basis === 'gross' ? offer.basis : priceBasis;
+        offer.basis === 'net' || offer.basis === 'gross' ? offer.basis : tenderPriceBasis;
       const baseAmount =
         typeof offer.amount === 'number' && Number.isFinite(offer.amount) ? roundMoney(offer.amount) : 0;
 
@@ -2211,11 +2426,11 @@ export function computeScopeQuotesBalance(
 
       if (offerBasis === priceBasis) {
         normalizedAmount = baseAmount;
-      } else if (hasExplicitVatRate) {
+      } else if (effectiveVatRate !== null) {
         normalizedAmount =
           priceBasis === 'net'
-            ? calcNetFromGross(baseAmount, rawVatRate!)
-            : calcGrossFromNet(baseAmount, rawVatRate!);
+            ? calcNetFromGross(baseAmount, effectiveVatRate)
+            : calcGrossFromNet(baseAmount, effectiveVatRate);
       } else {
         normalizedAmount = null;
         const contractorLabel = offer.contractorName || offer.contractorId || offer.id;
@@ -2357,12 +2572,12 @@ export function computeScopeQuotesBalance(
   const ourOfferGrosze = ourOfferPrice !== null ? toGrosze(ourOfferPrice) : null;
 
   const tenderBalance =
-    ourOfferGrosze !== null && totalSelectedCostGrosze !== null
+    ourOfferGrosze !== null && totalSelectedCostGrosze !== null && ownComponentsCostGrosze !== null
       ? fromGrosze(ourOfferGrosze - totalSelectedCostGrosze - ownComponentsCostGrosze)
       : null;
 
   const tenderBalanceAtCheapest =
-    ourOfferGrosze !== null && totalCheapestCostGrosze !== null
+    ourOfferGrosze !== null && totalCheapestCostGrosze !== null && ownComponentsCostGrosze !== null
       ? fromGrosze(ourOfferGrosze - totalCheapestCostGrosze - ownComponentsCostGrosze)
       : null;
 
@@ -2487,16 +2702,27 @@ export function computeTenderMetrics(
   };
 }
 
-export function toTenderListItem(tender: Tender): TenderListItem {
+export function toTenderListItemWithBalance(
+  tender: Tender,
+  balanceOptions?: ScopeQuoteBalanceOptions
+): TenderListItem {
   const { scopeQuotes: _omittedScopeQuotes, ...rest } = tender;
+  const balance = balanceOptions ? computeScopeQuotesBalance(tender, balanceOptions) : undefined;
   return {
     ...rest,
-    ...computeTenderMetrics(tender),
+    ...computeTenderMetrics(tender, balance),
   };
 }
 
-export function toTenderDetail(tender: Tender): TenderDetail {
-  const balance = computeScopeQuotesBalance(tender);
+export function toTenderListItem(tender: Tender): TenderListItem {
+  return toTenderListItemWithBalance(tender);
+}
+
+export function toTenderDetail(
+  tender: Tender,
+  balanceOptions?: ScopeQuoteBalanceOptions
+): TenderDetail {
+  const balance = computeScopeQuotesBalance(tender, balanceOptions);
   return {
     ...tender,
     bidders: computeBidderDetails(tender),
@@ -2505,7 +2731,11 @@ export function toTenderDetail(tender: Tender): TenderDetail {
   };
 }
 
-export function filterTenders(tenders: Tender[], query: TenderListQuery): TenderListItem[] {
+export function filterTenders(
+  tenders: Tender[],
+  query: TenderListQuery,
+  balanceOptions?: ScopeQuoteBalanceOptions
+): TenderListItem[] {
   const qNorm = query.q ? normalizeTenderSearchText(query.q) : '';
   const authorityNorm = query.authority ? normalizeTenderSearchText(query.authority) : '';
   const clientIdFilter = query.clientId ? query.clientId.trim() : '';
@@ -2571,7 +2801,7 @@ export function filterTenders(tenders: Tender[], query: TenderListQuery): Tender
       if (!hasOurOffer) continue;
     }
 
-    const item = toTenderListItem(tender);
+    const item = toTenderListItemWithBalance(tender, balanceOptions);
 
     if (query.won && !item.wonByUs) {
       continue;
@@ -2637,7 +2867,8 @@ function calcMedian(sortedNumbers: number[]): number {
 }
 
 export function computeTenderSummary(items: TenderListItem[]): TenderSummary {
-  const totalCount = items.length;
+  const activeItems = items.filter((item) => item && item.participation !== 'watching');
+  const totalCount = activeItems.length;
   let withScopeCount = 0;
   let wonCount = 0;
 
@@ -2651,7 +2882,7 @@ export function computeTenderSummary(items: TenderListItem[]): TenderSummary {
     }
   >();
 
-  for (const item of items) {
+  for (const item of activeItems) {
     if (typeof item.scopeQuantity === 'number' && item.scopeQuantity > 0) {
       withScopeCount += 1;
     }
@@ -2855,6 +3086,15 @@ export function buildProjectFromTender(
     }
   }
 
+  // Blokada dla trybu "Obserwujemy"
+  if (tender.participation === 'watching') {
+    return {
+      ok: false,
+      status: 400,
+      error: TENDER_WATCHING_BLOCK_ERROR,
+    };
+  }
+
   // Warunek wygranej przez nas
   if (tender.status !== 'resolved' || !tender.winnerBidderId) {
     return {
@@ -2899,6 +3139,11 @@ export function buildProjectFromTender(
     selectedCompany = companies.find((c) => c && c.id === requestedCompanyId);
     if (!selectedCompany) {
       return { ok: false, status: 400, error: 'Wybrana firma nie istnieje.' };
+    }
+  } else if (tender.companyId) {
+    selectedCompany = companies.find((c) => c && c.id === tender.companyId);
+    if (!selectedCompany) {
+      return { ok: false, status: 400, error: 'Firma przypisana do przetargu nie istnieje.' };
     }
   } else if (winner.companyId) {
     selectedCompany = companies.find((c) => c && c.id === winner.companyId);

@@ -2,9 +2,9 @@ import express from 'express';
 import { hasForbiddenKeys } from '../../utils/access.js';
 import { getTodayIsoInTimezone } from '../../utils/deadlines.js';
 import { parseMoney, toGrosze } from '../../utils/money.js';
-import type { Permission } from '../../types/index.js';
+import type { Permission, TenderParticipation } from '../../types/index.js';
 import { can, canUserUseCompanyPermission } from '../../utils/permissions.js';
-import { isValidIsoDate } from '../../utils/tenders.js';
+import { isValidIsoDate, TENDER_PARTICIPATIONS } from '../../utils/tenders.js';
 import {
   getGlobalVatLimitsForState,
   VAT_LIMIT_MAX_PLN,
@@ -27,6 +27,7 @@ const SIMULATE_ALLOWED_KEYS = new Set<string>([
   'entries',
   'excludeProjectId',
   'excludeTenderId',
+  'participation',
 ]);
 const SIMULATE_ENTRY_ALLOWED_KEYS = new Set<string>(['date', 'amountNet']);
 
@@ -325,12 +326,26 @@ export function registerVatLimitRoutes(
         excludeTenderId = body.excludeTenderId.trim();
       }
 
+      let participation: TenderParticipation = 'bidding';
+      if (body.participation !== undefined && body.participation !== null && body.participation !== '') {
+        if (
+          typeof body.participation !== 'string' ||
+          !TENDER_PARTICIPATIONS.includes(body.participation as TenderParticipation)
+        ) {
+          return res.status(400).json({
+            error: 'Nieprawidłowy tryb udziału w przetargu (dozwolone: bidding, watching).',
+            field: 'participation',
+          });
+        }
+        participation = body.participation as TenderParticipation;
+      }
+
       const limits = getGlobalVatLimitsForState(appState);
       const todayIso = getTodayIsoInTimezone(appState.serverSettings?.reminders?.timezone || 'Europe/Warsaw');
 
       const rows = simulateVatLimit({
         companyId,
-        extraEntries: normalizedEntries,
+        extraEntries: participation === 'watching' ? [] : normalizedEntries,
         excludeProjectId,
         excludeTenderId,
         todayIso,

@@ -3,6 +3,7 @@ import type {
   Client,
   Company,
   Contractor,
+  TenderParticipation,
   TenderPriceBasis,
   TenderPriceComponentKind,
   TenderScopeQuote,
@@ -18,6 +19,7 @@ import { DiscardChangesModal } from './DiscardChangesModal';
 import { FormError } from './FormError';
 import { ClientCombobox } from './ClientCombobox';
 import { ContractorCombobox } from './ContractorCombobox';
+import { SearchableSelect } from './SearchableSelect';
 import { VatLimitNotice } from './VatLimitNotice';
 import { getTenderRevenueEntries } from '../utils/vatLimitTenders';
 import { COMPONENT_SUM_TOLERANCE_GROSZE, MAX_TENDER_PLANNED_PAYMENTS } from '../utils/tenders';
@@ -45,11 +47,14 @@ import {
   MAX_OFFERS_PER_SCOPE_QUOTE,
   MAX_SCOPE_QUOTES,
   resolveComponentFromScopeQuote,
+  resolveTenderVatLimitMode,
   SCOPE_QUOTE_NAME_SUGGESTIONS,
   TENDER_MONEY_MAX,
+  TENDER_PARTICIPATION_LABELS,
   TENDER_PRICE_BASIS_LABELS,
   TENDER_STATUS_LABELS,
   TENDER_STRING_LIMITS,
+  TENDER_WATCHING_COPY_HINT,
   TenderDetail,
 } from '../utils/tenderUi';
 import { AlertTriangle, CheckCircle2, Link2, Plus, RefreshCw, Trash2, Trophy, X } from 'lucide-react';
@@ -116,6 +121,8 @@ interface TenderFormState {
   resolutionDate: string;
   executionDate: string;
   status: TenderStatus;
+  companyId: string;
+  participation: TenderParticipation;
   priceBasis: TenderPriceBasis;
   authorityBudgetText: string;
   scopeQuantityText: string;
@@ -166,6 +173,8 @@ function createInitialFormState(tender: TenderDetail | null): TenderFormState {
       resolutionDate: getTodayIso(),
       executionDate: '',
       status: 'announced',
+      companyId: '',
+      participation: 'bidding',
       priceBasis: 'gross',
       authorityBudgetText: '',
       scopeQuantityText: '',
@@ -190,6 +199,8 @@ function createInitialFormState(tender: TenderDetail | null): TenderFormState {
     resolutionDate: tender.resolutionDate || getTodayIso(),
     executionDate: tender.executionDate || '',
     status: tender.status,
+    companyId: tender.companyId || '',
+    participation: tender.participation === 'watching' ? 'watching' : 'bidding',
     priceBasis: tender.priceBasis,
     authorityBudgetText: toInputDecimal(tender.authorityBudget),
     scopeQuantityText:
@@ -325,10 +336,24 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
     const active = companies.filter((c) => c.isActive);
     const activeIds = new Set(active.map((c) => c.id));
     const extras = companies.filter(
-      (c) => !activeIds.has(c.id) && form.bidders.some((b) => b.companyId === c.id)
+      (c) =>
+        !activeIds.has(c.id) &&
+        (form.companyId === c.id || form.bidders.some((b) => b.companyId === c.id))
     );
     return [...active, ...extras].sort((a, b) => a.letter.localeCompare(b.letter, 'pl'));
-  }, [companies, form.bidders]);
+  }, [companies, form.companyId, form.bidders]);
+
+  const companySelectOptions = useMemo(
+    () =>
+      selectableCompanies.map((c) => ({
+        value: c.id,
+        label: `[${c.letter}] ${c.name}`,
+        badge: c.letter,
+        description: c.vatPayer === false ? 'Zwolniona z VAT' : 'Płatnik VAT',
+        searchText: `${c.letter} ${c.name}`,
+      })),
+    [selectableCompanies]
+  );
 
   const parsedBudgetPreview = useMemo(() => {
     if (!form.authorityBudgetText.trim()) return null;
@@ -1182,6 +1207,8 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
           resolutionDate: form.resolutionDate.trim(),
           executionDate: trimmedExecutionDate || null,
           status: form.status,
+          companyId: form.companyId || null,
+          participation: form.participation,
           priceBasis: form.priceBasis,
           authorityBudget,
           scopeQuantity,
@@ -1938,6 +1965,179 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
             </div>
           </div>
 
+          {/* Firma i tryb udziału */}
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/35 p-3.5 space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 items-start">
+              <SearchableSelect
+                id={`${uid}-company`}
+                label="Firma"
+                testId="tender-company"
+                options={companySelectOptions}
+                value={form.companyId}
+                emptyLabel="— bez przypisania —"
+                placeholder="— bez przypisania —"
+                error={fieldErrors.companyId}
+                errorId={`${uid}-company-err`}
+                ariaInvalid={
+                  Boolean(fieldErrors.companyId) || saveSubmit.errorField === 'companyId' || undefined
+                }
+                ariaDescribedBy={
+                  fieldErrors.companyId || saveSubmit.errorField === 'companyId'
+                    ? errorAlertId
+                    : undefined
+                }
+                onChange={(nextCompanyId) => {
+                  setForm((p) => ({ ...p, companyId: nextCompanyId }));
+                  setFieldErrors((prev) => {
+                    if (!prev.companyId) return prev;
+                    const next = { ...prev };
+                    delete next.companyId;
+                    return next;
+                  });
+                }}
+              />
+
+              <fieldset className="space-y-1">
+                <legend className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                  Udział
+                </legend>
+                <div
+                  role="radiogroup"
+                  aria-label="Udział w przetargu"
+                  className="flex flex-wrap items-center gap-4 py-1"
+                >
+                  {(['bidding', 'watching'] as const).map((mode) => {
+                    const checked = form.participation === mode;
+                    const modeTestId =
+                      mode === 'bidding'
+                        ? 'tender-participation-bidding'
+                        : 'tender-participation-watching';
+                    return (
+                      <label
+                        key={mode}
+                        className="inline-flex items-center gap-2 cursor-pointer select-none text-slate-900 dark:text-slate-100"
+                      >
+                        <input
+                          type="radio"
+                          name={`${uid}-participation`}
+                          value={mode}
+                          data-testid={modeTestId}
+                          checked={checked}
+                          onChange={() => {
+                            setForm((p) => ({ ...p, participation: mode }));
+                            setFieldErrors((prev) => {
+                              if (!prev.participation && !prev.winnerBidderId) return prev;
+                              const next = { ...prev };
+                              delete next.participation;
+                              return next;
+                            });
+                          }}
+                          className="border-slate-400 dark:border-slate-500 text-sky-700 focus:ring-sky-500"
+                        />
+                        <span className="font-medium">
+                          {TENDER_PARTICIPATION_LABELS[mode]}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {fieldErrors.participation && (
+                  <p className="text-[11px] text-rose-700 dark:text-rose-300">
+                    {fieldErrors.participation}
+                  </p>
+                )}
+              </fieldset>
+            </div>
+
+            {(() => {
+              const ourBidder = form.bidders.find((b) => b.isOurs && !b.isDisqualified);
+              const effectiveCompanyId = form.companyId || ourBidder?.companyId || '';
+              const effectiveCompany = effectiveCompanyId
+                ? companies.find((c) => c.id === effectiveCompanyId)
+                : undefined;
+              const limitMode = resolveTenderVatLimitMode(effectiveCompany, form.participation);
+              const ourParsedPrice =
+                ourBidder && ourBidder.priceText.trim() ? parseMoney(ourBidder.priceText) : null;
+              const fallbackDateStr =
+                form.executionDate.trim() || form.resolutionDate.trim();
+              const fallbackYearNum = /^\d{4}/.test(fallbackDateStr)
+                ? Number(fallbackDateStr.slice(0, 4))
+                : new Date().getFullYear();
+
+              const draftTenderForVat =
+                ourBidder && effectiveCompany
+                  ? {
+                      id: initialTender?.id || 'draft-tender',
+                      name: form.name,
+                      contractingAuthority: form.contractingAuthority,
+                      resolutionDate: form.resolutionDate,
+                      ...(form.executionDate.trim()
+                        ? { executionDate: form.executionDate.trim() }
+                        : {}),
+                      status: (form.status === 'cancelled'
+                        ? 'cancelled'
+                        : form.status === 'resolved'
+                          ? 'resolved'
+                          : 'announced') as TenderStatus,
+                      companyId: effectiveCompany.id,
+                      participation: form.participation,
+                      priceBasis: form.priceBasis,
+                      winnerBidderId: form.winnerBidderId || undefined,
+                      bidders: [
+                        {
+                          id: ourBidder.id,
+                          name: ourBidder.name,
+                          price: ourParsedPrice ?? undefined,
+                          isOurs: true,
+                          companyId: ourBidder.companyId || undefined,
+                          isDisqualified: ourBidder.isDisqualified,
+                        },
+                      ],
+                      plannedPayments: form.plannedPayments
+                        .map((pp) => ({
+                          id: pp.id,
+                          title: pp.title,
+                          amount: pp.amountText.trim() ? (parseMoney(pp.amountText) ?? 0) : 0,
+                          dueDate: pp.dueDate.trim(),
+                        }))
+                        .filter(
+                          (pp) =>
+                            pp.amount > 0 && /^\d{4}-\d{2}-\d{2}$/.test(pp.dueDate)
+                        ),
+                      createdAt: '',
+                      createdBy: '',
+                      updatedAt: '',
+                      revision: initialTender?.revision || 1,
+                    }
+                  : null;
+
+              const vatRev =
+                limitMode.countsTowardLimit &&
+                draftTenderForVat &&
+                ourBidder &&
+                form.status !== 'cancelled' &&
+                !(form.status === 'resolved' && form.winnerBidderId && form.winnerBidderId !== ourBidder.id)
+                  ? getTenderRevenueEntries(draftTenderForVat, companies, vatRates)
+                  : { entries: [], warnings: [] };
+
+              return (
+                <VatLimitNotice
+                  companyId={effectiveCompany?.id || ''}
+                  isVatExempt={effectiveCompany?.vatPayer === false}
+                  participation={form.participation}
+                  showNotCountedNote={true}
+                  notCountedMessage={limitMode.notCountedReason || undefined}
+                  entries={vatRev.entries}
+                  fallbackYears={[fallbackYearNum]}
+                  excludeTenderId={initialTender?.id}
+                  subjectLabel="po uwzględnieniu przetargu"
+                  extraWarnings={vatRev.warnings}
+                  testId="tender-vat-limit-notice"
+                />
+              );
+            })()}
+          </div>
+
           {/* Status, podstawa cen i daty */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
             <div>
@@ -2276,8 +2476,15 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
                           </label>
 
                           <label
+                            title={
+                              row.isOurs && form.participation === 'watching'
+                                ? TENDER_WATCHING_COPY_HINT
+                                : undefined
+                            }
                             className={`inline-flex items-center gap-1 select-none ${
-                              form.status === 'resolved' && !row.isDisqualified
+                              form.status === 'resolved' &&
+                              !row.isDisqualified &&
+                              !(row.isOurs && form.participation === 'watching')
                                 ? 'cursor-pointer'
                                 : 'opacity-50 cursor-not-allowed'
                             }`}
@@ -2286,7 +2493,11 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
                               type="radio"
                               name={`${uid}-winner`}
                               checked={isWinner}
-                              disabled={form.status !== 'resolved' || row.isDisqualified}
+                              disabled={
+                                form.status !== 'resolved' ||
+                                row.isDisqualified ||
+                                (row.isOurs && form.participation === 'watching')
+                              }
                               onChange={() =>
                                 setForm((p) => ({ ...p, winnerBidderId: row.id }))
                               }
@@ -2306,6 +2517,15 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
                           </button>
                         </div>
                       </div>
+
+                      {row.isOurs && form.participation === 'watching' && (
+                        <p
+                          data-testid="tender-watching-winner-hint"
+                          className="text-[11px] text-amber-900 dark:text-amber-200 font-medium"
+                        >
+                          {TENDER_WATCHING_COPY_HINT}
+                        </p>
+                      )}
 
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                         {row.isOurs ? (
@@ -2847,12 +3067,8 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
 
                             {renderScopeQuotesBlock()}
 
-                            {/* Termin wykonania, płatności częściowe i symulacja limitu VAT (P124) */}
+                            {/* Termin wykonania i płatności częściowe (P124) */}
                             {(() => {
-                              const ourCompany = row.companyId
-                                ? companies.find((c) => c.id === row.companyId)
-                                : undefined;
-                              const isOurCompanyVatExempt = ourCompany?.vatPayer === false;
                               const plannedSum = roundMoney(
                                 form.plannedPayments.reduce((acc, pp) => {
                                   const v = pp.amountText.trim() ? parseMoney(pp.amountText) : null;
@@ -2864,59 +3080,6 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
                                 form.plannedPayments.length > 0 &&
                                 Math.round(plannedSum * 100) >
                                   Math.round(parsedPrice * 100) + COMPONENT_SUM_TOLERANCE_GROSZE;
-                              const draftTenderForVat = {
-                                id: initialTender?.id || 'draft-tender',
-                                name: form.name,
-                                contractingAuthority: form.contractingAuthority,
-                                resolutionDate: form.resolutionDate,
-                                ...(form.executionDate.trim()
-                                  ? { executionDate: form.executionDate.trim() }
-                                  : {}),
-                                status: (form.status === 'cancelled'
-                                  ? 'cancelled'
-                                  : form.status === 'resolved'
-                                    ? 'resolved'
-                                    : 'announced') as TenderStatus,
-                                priceBasis: form.priceBasis,
-                                winnerBidderId: form.winnerBidderId || undefined,
-                                bidders: [
-                                  {
-                                    id: row.id,
-                                    name: row.name,
-                                    price: parsedPrice ?? undefined,
-                                    isOurs: true,
-                                    companyId: row.companyId || undefined,
-                                    isDisqualified: row.isDisqualified,
-                                  },
-                                ],
-                                plannedPayments: form.plannedPayments
-                                  .map((pp) => ({
-                                    id: pp.id,
-                                    title: pp.title,
-                                    amount: pp.amountText.trim() ? (parseMoney(pp.amountText) ?? 0) : 0,
-                                    dueDate: pp.dueDate.trim(),
-                                  }))
-                                  .filter(
-                                    (pp) =>
-                                      pp.amount > 0 && /^\d{4}-\d{2}-\d{2}$/.test(pp.dueDate)
-                                  ),
-                                createdAt: '',
-                                createdBy: '',
-                                updatedAt: '',
-                                revision: initialTender?.revision || 1,
-                              };
-                              const vatRev =
-                                isOurCompanyVatExempt &&
-                                !row.isDisqualified &&
-                                form.status !== 'cancelled' &&
-                                !(form.status === 'resolved' && form.winnerBidderId !== row.id)
-                                  ? getTenderRevenueEntries(draftTenderForVat, companies, vatRates)
-                                  : { entries: [], warnings: [] };
-                              const fallbackDateStr =
-                                form.executionDate.trim() || form.resolutionDate.trim();
-                              const fallbackYearNum = /^\d{4}/.test(fallbackDateStr)
-                                ? Number(fallbackDateStr.slice(0, 4))
-                                : new Date().getFullYear();
 
                               return (
                                 <div className="mt-2 pt-2.5 border-t border-sky-200/80 dark:border-sky-800/60 space-y-2.5">
@@ -3108,19 +3271,6 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
                                       </p>
                                     )}
                                   </div>
-
-                                  {isOurCompanyVatExempt && (
-                                    <VatLimitNotice
-                                      companyId={row.companyId}
-                                      isVatExempt={isOurCompanyVatExempt}
-                                      entries={vatRev.entries}
-                                      fallbackYears={[fallbackYearNum]}
-                                      excludeTenderId={initialTender?.id}
-                                      subjectLabel="po uwzględnieniu przetargu"
-                                      extraWarnings={vatRev.warnings}
-                                      testId="tender-vat-limit-notice"
-                                    />
-                                  )}
                                 </div>
                               );
                             })()}

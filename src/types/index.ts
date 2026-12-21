@@ -414,6 +414,8 @@ export interface Project {
 
 export type TenderStatus = 'announced' | 'resolved' | 'cancelled';
 
+export type TenderParticipation = 'bidding' | 'watching';
+
 export type TenderPriceBasis = 'net' | 'gross';
 
 export type TenderPriceComponentKind = 'own' | 'subcontract';
@@ -483,6 +485,8 @@ export interface Tender {
   executionDate?: string; // Planowany termin wykonania (YYYY-MM-DD)
   plannedPayments?: TenderPlannedPayment[]; // Planowane płatności w podstawie ceny przetargu (priceBasis)
   status: TenderStatus;
+  participation?: TenderParticipation;
+  companyId?: string;
   priceBasis: TenderPriceBasis;
   authorityBudget?: number;
   scopeQuantity?: number;
