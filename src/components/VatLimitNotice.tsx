@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Info } from 'lucide-react';
 import type { TenderParticipation } from '../types';
+import { formatMoney } from '../utils/money';
 import {
   formatVatLimitSimulateRow,
   selectAffectedSimulateRows,
@@ -16,12 +17,14 @@ export interface VatLimitNoticeProps {
   companyId?: string | null;
   isVatExempt: boolean;
   participation?: TenderParticipation;
+  isExcluded?: boolean;
   showNotCountedNote?: boolean;
   notCountedMessage?: string;
   entries: VatLimitNoticeEntry[];
   fallbackYears?: number[];
   excludeProjectId?: string;
   excludeTenderId?: string;
+  refreshKey?: number | string;
   subjectLabel?: string;
   extraWarnings?: string[];
   testId?: string;
@@ -34,12 +37,14 @@ export const VatLimitNotice: React.FC<VatLimitNoticeProps> = ({
   companyId,
   isVatExempt,
   participation,
+  isExcluded = false,
   showNotCountedNote = false,
   notCountedMessage,
   entries,
   fallbackYears = [],
   excludeProjectId,
   excludeTenderId,
+  refreshKey,
   subjectLabel = 'po dodaniu projektu',
   extraWarnings = [],
   testId = 'vat-limit-notice',
@@ -93,7 +98,7 @@ export const VatLimitNotice: React.FC<VatLimitNoticeProps> = ({
   const affectedYearsKey = useMemo(() => affectedYears.join(','), [affectedYears]);
 
   useEffect(() => {
-    if (!isVatExempt || !normalizedCompanyId || !affectedYearsKey) {
+    if (isExcluded || !isVatExempt || !normalizedCompanyId || !affectedYearsKey) {
       setSimRows(null);
       setErrorMessage(null);
       setIsLoading(false);
@@ -165,6 +170,7 @@ export const VatLimitNotice: React.FC<VatLimitNoticeProps> = ({
       controller.abort();
     };
   }, [
+    isExcluded,
     isVatExempt,
     normalizedCompanyId,
     participation,
@@ -172,6 +178,7 @@ export const VatLimitNotice: React.FC<VatLimitNoticeProps> = ({
     affectedYearsKey,
     excludeProjectId,
     excludeTenderId,
+    refreshKey,
   ]);
 
   const formattedRows = useMemo(() => {
@@ -199,7 +206,7 @@ export const VatLimitNotice: React.FC<VatLimitNoticeProps> = ({
   }, [extraWarnings, formattedRows]);
 
   const isNotCounted =
-    participation === 'watching' || !isVatExempt || !normalizedCompanyId;
+    Boolean(isExcluded) || participation === 'watching' || !isVatExempt || !normalizedCompanyId;
 
   if (isNotCounted) {
     if (!showNotCountedNote) {
@@ -303,6 +310,18 @@ export const VatLimitNotice: React.FC<VatLimitNoticeProps> = ({
             <p className="font-medium text-slate-800 dark:text-slate-200 flex items-start gap-1.5">
               <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-slate-600 dark:text-slate-400" aria-hidden="true" />
               <span>{row.prefixText}</span>
+            </p>
+          )}
+          {row.hasLimit && row.extraPln > 0 && (
+            <p
+              data-testid={`${testId}-included-${row.year}`}
+              className={`font-semibold ${
+                row.isDepletedOrExceeded
+                  ? 'text-red-900 dark:text-red-100'
+                  : 'text-sky-800 dark:text-sky-300'
+              }`}
+            >
+              Wartość wchodzi do wykorzystanego limitu (+{formatMoney(row.extraPln)} zł).
             </p>
           )}
           {row.exceededText && (

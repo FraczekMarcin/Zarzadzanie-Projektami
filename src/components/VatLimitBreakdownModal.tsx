@@ -1,5 +1,5 @@
-import React, { useId, useRef } from 'react';
-import { ArrowRight, Gavel, X } from 'lucide-react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { AlertTriangle, ArrowRight, Gavel, X } from 'lucide-react';
 import type { Company } from '../types';
 import type { VatLimitUsageWithTendersRow } from '../utils/vatLimitTenders';
 import { formatPln } from '../utils/economy';
@@ -8,6 +8,7 @@ import {
   formatVatLimitPercent,
   getVatLimitStatusBadgeKind,
   getVatLimitStatusLabel,
+  getVatLimitTenderBadgeLabel,
 } from '../utils/vatLimitUi';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
 import { useFocusTrap } from '../utils/useFocusTrap';
@@ -20,6 +21,7 @@ export interface VatLimitBreakdownModalProps {
   visibleProjectIds: ReadonlySet<string>;
   onClose: () => void;
   onSelectProject: (projectId: string) => void;
+  onSelectTender?: (tenderId: string) => Promise<boolean> | boolean | void;
 }
 
 /**
@@ -32,6 +34,7 @@ export const VatLimitBreakdownModal: React.FC<VatLimitBreakdownModalProps> = ({
   visibleProjectIds,
   onClose,
   onSelectProject,
+  onSelectTender,
 }) => {
   const isOpen = row !== null;
   const isDark = useIsDarkTheme();
@@ -39,6 +42,13 @@ export const VatLimitBreakdownModal: React.FC<VatLimitBreakdownModalProps> = ({
   const descId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const [tenderError, setTenderError] = useState<string | null>(null);
+  const [openingTenderId, setOpeningTenderId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTenderError(null);
+    setOpeningTenderId(null);
+  }, [row?.companyId, row?.year, isOpen]);
 
   useFocusTrap({
     isOpen,
@@ -71,6 +81,24 @@ export const VatLimitBreakdownModal: React.FC<VatLimitBreakdownModalProps> = ({
     invoicedPln: row.invoicedPln,
     plannedPln: row.plannedPln + (row.tendersPln || 0),
     totalPln: row.usedPln,
+  };
+
+  const handleOpenTender = async (tenderId: string) => {
+    if (!onSelectTender || openingTenderId) return;
+    setTenderError(null);
+    setOpeningTenderId(tenderId);
+    try {
+      const result = await onSelectTender(tenderId);
+      if (result === false) {
+        setTenderError('Nie znaleziono przetargu');
+        return;
+      }
+      onClose();
+    } catch {
+      setTenderError('Nie znaleziono przetargu');
+    } finally {
+      setOpeningTenderId(null);
+    }
   };
 
   return (
@@ -155,8 +183,19 @@ export const VatLimitBreakdownModal: React.FC<VatLimitBreakdownModalProps> = ({
 
         <ScrollRegion
           label="Szczegóły wykorzystania limitu przychodu"
-          className="flex-1 min-h-0 overflow-y-auto px-5 py-4"
+          className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3"
         >
+          {tenderError && (
+            <div
+              role="alert"
+              data-testid="vat-limit-breakdown-tender-error"
+              className="flex items-center gap-2 rounded-lg border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/70 px-3 py-2 text-xs font-medium text-rose-900 dark:text-rose-100"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-700 dark:text-rose-300" aria-hidden="true" />
+              <span>{tenderError}</span>
+            </div>
+          )}
+
           {items.length === 0 ? (
             <div
               data-testid="vat-limit-breakdown-empty"
@@ -189,8 +228,16 @@ export const VatLimitBreakdownModal: React.FC<VatLimitBreakdownModalProps> = ({
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                   {items.map((item) => {
                     const isTender = item.type === 'przetarg';
-                    const canOpen = !isTender && visibleProjectIds.has(item.id);
+                    const canOpenProject = !isTender && visibleProjectIds.has(item.id);
+                    const canOpenTender = isTender && Boolean(onSelectTender);
                     const labelText = item.number ? `${item.number} — ${item.name}` : item.name;
+                    const tenderBadgeLabel = isTender
+                      ? getVatLimitTenderBadgeLabel(item.status)
+                      : '';
+                    const tenderBadgeClass =
+                      item.status === 'wygrany'
+                        ? 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-200 dark:border-emerald-700'
+                        : 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/70 dark:text-amber-200 dark:border-amber-700';
 
                     return (
                       <tr
@@ -201,28 +248,63 @@ export const VatLimitBreakdownModal: React.FC<VatLimitBreakdownModalProps> = ({
                         <td className="px-3 py-2.5 min-w-[240px]">
                           <div className="flex items-center gap-2 min-w-0">
                             {isTender ? (
-                              <>
-                                <span
-                                  data-testid={`vat-limit-breakdown-tender-badge-${item.id}`}
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[11px] font-semibold shrink-0 bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/70 dark:text-amber-200 dark:border-amber-700"
+                              canOpenTender ? (
+                                <button
+                                  type="button"
+                                  data-testid={`vat-limit-breakdown-open-tender-${item.id}`}
+                                  disabled={openingTenderId === item.id}
+                                  onClick={() => void handleOpenTender(item.id)}
+                                  aria-label={`Otwórz przetarg (${tenderBadgeLabel}): ${labelText}`}
+                                  className="group inline-flex items-center gap-2 text-left min-w-0 rounded-xs font-medium text-sky-800 hover:text-sky-950 dark:text-sky-300 dark:hover:text-sky-100 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400"
                                 >
-                                  <Gavel className="w-3 h-3" aria-hidden="true" />
-                                  <span>Przetarg</span>
-                                </span>
-                                <span className="text-slate-900 dark:text-slate-100 font-medium break-words">
-                                  {item.number ? (
-                                    <>
-                                      <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300 mr-1.5">
-                                        {item.number}
-                                      </span>
-                                      <span>{item.name}</span>
-                                    </>
-                                  ) : (
-                                    item.name
-                                  )}
-                                </span>
-                              </>
-                            ) : canOpen ? (
+                                  <span
+                                    data-testid={`vat-limit-breakdown-tender-badge-${item.id}`}
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[11px] font-semibold shrink-0 whitespace-nowrap ${tenderBadgeClass}`}
+                                  >
+                                    <Gavel className="w-3 h-3" aria-hidden="true" />
+                                    <span>{tenderBadgeLabel}</span>
+                                  </span>
+                                  <span className="break-words group-hover:underline">
+                                    {item.number ? (
+                                      <>
+                                        <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300 mr-1.5">
+                                          {item.number}
+                                        </span>
+                                        <span>{item.name}</span>
+                                      </>
+                                    ) : (
+                                      item.name
+                                    )}
+                                  </span>
+                                  <ArrowRight
+                                    className="w-3.5 h-3.5 shrink-0 opacity-70 group-hover:translate-x-0.5 transition-transform"
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                              ) : (
+                                <>
+                                  <span
+                                    data-testid={`vat-limit-breakdown-tender-badge-${item.id}`}
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[11px] font-semibold shrink-0 whitespace-nowrap ${tenderBadgeClass}`}
+                                  >
+                                    <Gavel className="w-3 h-3" aria-hidden="true" />
+                                    <span>{tenderBadgeLabel}</span>
+                                  </span>
+                                  <span className="text-slate-900 dark:text-slate-100 font-medium break-words">
+                                    {item.number ? (
+                                      <>
+                                        <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300 mr-1.5">
+                                          {item.number}
+                                        </span>
+                                        <span>{item.name}</span>
+                                      </>
+                                    ) : (
+                                      item.name
+                                    )}
+                                  </span>
+                                </>
+                              )
+                            ) : canOpenProject ? (
                               <button
                                 type="button"
                                 data-testid={`vat-limit-breakdown-open-project-${item.id}`}
@@ -311,7 +393,9 @@ export const VatLimitBreakdownModal: React.FC<VatLimitBreakdownModalProps> = ({
 
         <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80">
           <span className="text-[11px] text-slate-600 dark:text-slate-300">
-            Kliknij projekt, aby przejść do jego ekonomii. Przetargi mają charakter informacyjny.
+            {onSelectTender
+              ? 'Kliknij projekt, aby przejść do jego ekonomii, lub przetarg, aby otworzyć jego szczegóły.'
+              : 'Kliknij projekt, aby przejść do jego ekonomii.'}
           </span>
           <button
             type="button"

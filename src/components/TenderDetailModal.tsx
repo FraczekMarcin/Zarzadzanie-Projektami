@@ -60,6 +60,7 @@ interface TenderDetailModalProps {
   onDelete: (tenderId: string) => Promise<void>;
   onCopyToProject: (tender: TenderDetail) => void;
   onOpenProject: (projectId: string) => void;
+  refreshKey?: number | string;
 }
 
 export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
@@ -74,6 +75,7 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
   onDelete,
   onCopyToProject,
   onOpenProject,
+  refreshKey,
 }) => {
   const panelRef = useRef<HTMLDivElement>(null);
   const deleteDialogRef = useRef<HTMLDivElement>(null);
@@ -424,6 +426,7 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
                 entries={vatRev.entries}
                 fallbackYears={[fallbackYearNum]}
                 excludeTenderId={tender.id}
+                refreshKey={refreshKey}
                 subjectLabel="po uwzględnieniu przetargu"
                 extraWarnings={vatRev.warnings}
                 testId="tender-detail-vat-limit-notice"

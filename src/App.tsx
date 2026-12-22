@@ -542,6 +542,7 @@ export default function App() {
 
   const {
     hasLoadedState,
+    stateRevision,
     applyRevision,
     fetchFreshState,
     createProjectOnServer,
@@ -2235,6 +2236,15 @@ export default function App() {
                   setActiveView('contractors');
                 }
               }}
+              onOpenTender={
+                canViewTenders
+                  ? (tenderId) => {
+                      setPendingTenderDetailId(tenderId);
+                      setActiveView('tenders');
+                    }
+                  : undefined
+              }
+              stateRevision={stateRevision}
               tasks={sortedTasks}
               users={users}
               currentUser={currentUser}
@@ -2261,9 +2271,15 @@ export default function App() {
               onContractorCreated={handleContractorCreated}
               projects={projectsWithProgress}
               currentUser={currentUser}
+              stateRevision={stateRevision}
               pendingDetailTenderId={pendingTenderDetailId}
               onConsumePendingDetailTender={() => setPendingTenderDetailId(null)}
-              onTendersChanged={refreshUpcomingTendersCount}
+              onTendersChanged={(revision) => {
+                if (typeof revision === 'number') {
+                  applyRevision(revision);
+                }
+                refreshUpcomingTendersCount();
+              }}
               onProjectCreated={handleProjectCreatedFromTender}
               onOpenProject={(projectId) => {
                 setSelectedProjectId(projectId);

@@ -183,6 +183,8 @@ interface EconomyViewProps {
   contractors?: Contractor[];
   onContractorCreated?: (contractor: Contractor) => void;
   onOpenContractor?: (contractorId: string) => void;
+  onOpenTender?: (tenderId: string) => void;
+  stateRevision?: number;
   tasks: Task[];
   users: User[];
   currentUser: User;
@@ -209,6 +211,8 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   contractors = [],
   onContractorCreated,
   onOpenContractor,
+  onOpenTender,
+  stateRevision = 0,
   tasks,
   users,
   currentUser,
@@ -267,9 +271,11 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
     initialTab: FinancialsModalTab;
   } | null>(null);
 
-  // Modal szczegółów wykorzystania limitu przychodu VAT (P139)
-  const [selectedVatLimitDetailRow, setSelectedVatLimitDetailRow] =
-    useState<VatLimitUsageWithTendersRow | null>(null);
+  // Modal szczegółów wykorzystania limitu przychodu VAT (P139/P146 — klucz, aby otwarte okno odświeżało się na żywo)
+  const [selectedVatLimitDetailKey, setSelectedVatLimitDetailKey] = useState<{
+    companyId: string;
+    year: number;
+  } | null>(null);
 
   // Stan operacji asynchronicznych, blokady duplikatów i kolejka zapisów per projectId
   const inFlightKeysRef = useRef<Set<string>>(new Set());
@@ -414,9 +420,20 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
 
   const vatLimitRefreshSignature = useMemo(
     () =>
-      `${companies.length}:${companies.filter((c) => c.vatPayer === false).map((c) => c.id).join(',')}:${projects.length}:${todayIso}`,
-    [companies, projects.length, todayIso]
+      `${companies.length}:${companies.filter((c) => c.vatPayer === false).map((c) => c.id).join(',')}:${projects.length}:${todayIso}:${stateRevision}`,
+    [companies, projects.length, todayIso, stateRevision]
   );
+
+  const selectedVatLimitDetailRow = useMemo(() => {
+    if (!selectedVatLimitDetailKey) return null;
+    return (
+      vatLimitUsageRows.find(
+        (r) =>
+          r.companyId === selectedVatLimitDetailKey.companyId &&
+          r.year === selectedVatLimitDetailKey.year
+      ) || null
+    );
+  }, [selectedVatLimitDetailKey, vatLimitUsageRows]);
 
   useEffect(() => {
     const hasExempt = companies.some((c) => c && c.vatPayer === false);
@@ -2479,7 +2496,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
           </Suspense>
         )}
 
-        {/* Modal pozycji składających się na wiersz limitu przychodu VAT (P139) */}
+        {/* Modal pozycji składających się na wiersz limitu przychodu VAT (P139/P146) */}
         <VatLimitBreakdownModal
           row={selectedVatLimitDetailRow}
           company={
@@ -2488,11 +2505,29 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
               : undefined
           }
           visibleProjectIds={visibleProjectIds}
-          onClose={() => setSelectedVatLimitDetailRow(null)}
+          onClose={() => setSelectedVatLimitDetailKey(null)}
           onSelectProject={(projectId) => {
-            setSelectedVatLimitDetailRow(null);
+            setSelectedVatLimitDetailKey(null);
             setSelectedDetailProjectId(projectId);
           }}
+          onSelectTender={
+            onOpenTender
+              ? async (tenderId) => {
+                  const res = await fetch(`/api/tenders/${encodeURIComponent(tenderId)}`, {
+                    credentials: 'same-origin',
+                  });
+                  if (!res.ok) {
+                    return false;
+                  }
+                  const data = await res.json().catch(() => null);
+                  if (!data?.tender) {
+                    return false;
+                  }
+                  onOpenTender(tenderId);
+                  return true;
+                }
+              : undefined
+          }
         />
       </>
     );
@@ -3767,7 +3802,9 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                     <tr
                       key={`${vRow.companyId}-${vRow.year}`}
                       data-testid={`economy-vat-limit-row-${vRow.companyId}-${vRow.year}`}
-                      onClick={() => setSelectedVatLimitDetailRow(vRow)}
+                      onClick={() =>
+                        setSelectedVatLimitDetailKey({ companyId: vRow.companyId, year: vRow.year })
+                      }
                       className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
                     >
                       <td className="px-3 py-2.5 min-w-[160px]">
@@ -3777,7 +3814,10 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                           aria-label={`Pokaż pozycje limitu: ${vRow.companyName} (${vRow.year})`}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setSelectedVatLimitDetailRow(vRow);
+                            setSelectedVatLimitDetailKey({
+                              companyId: vRow.companyId,
+                              year: vRow.year,
+                            });
                           }}
                           className="group flex items-center gap-1.5 text-left rounded-xs focus-visible:outline-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400"
                         >

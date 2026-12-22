@@ -7,6 +7,7 @@ import {
   VAT_LIMIT_YEAR_MAX,
   VAT_LIMIT_YEAR_MIN,
   VatLimitSummaryRow,
+  VatLimitTenderStatus,
   computeProjectedLimitUsage,
   computeVatLimitUsage,
 } from './vatLimit.js';
@@ -435,12 +436,17 @@ export interface FormattedVatLimitNoticeRow {
   hasLimit: boolean;
   isExceeded: boolean;
   isDepletedOrExceeded: boolean;
+  extraPln: number;
   prefixText: string;
   remainingText: string | null;
   suffixText: string | null;
   exceededText: string | null;
   warnings: string[];
   fullText: string;
+}
+
+export function getVatLimitTenderBadgeLabel(status?: VatLimitTenderStatus): string {
+  return status === 'wygrany' ? 'Przetarg · Wygrany' : 'Przetarg · Trwający';
 }
 
 export function formatVatLimitNoLimitMessage(year: number): string {
@@ -467,6 +473,11 @@ export function formatVatLimitSimulateRow(
     ? row.warnings.filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
     : [];
 
+  const extraPln =
+    typeof row.extraPln === 'number' && Number.isFinite(row.extraPln) && row.extraPln > 0
+      ? row.extraPln
+      : 0;
+
   if (row.limitPln === null) {
     const msg = formatVatLimitNoLimitMessage(row.year);
     return {
@@ -474,6 +485,7 @@ export function formatVatLimitSimulateRow(
       hasLimit: false,
       isExceeded: false,
       isDepletedOrExceeded: false,
+      extraPln,
       prefixText: msg,
       remainingText: null,
       suffixText: null,
@@ -504,6 +516,7 @@ export function formatVatLimitSimulateRow(
     hasLimit: true,
     isExceeded,
     isDepletedOrExceeded,
+    extraPln,
     prefixText,
     remainingText,
     suffixText,

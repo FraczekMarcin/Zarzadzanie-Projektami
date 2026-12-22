@@ -141,6 +141,7 @@ interface TenderFormModalProps {
   clients: Client[];
   contractors?: Contractor[];
   currentUser: User | null;
+  refreshKey?: number | string;
   onClientCreated?: (client: Client) => void;
   onContractorCreated?: (contractor: Contractor) => void;
   onClose: () => void;
@@ -271,6 +272,7 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
   clients,
   contractors = [],
   currentUser,
+  refreshKey,
   onClientCreated,
   onContractorCreated,
   onClose,
@@ -2111,12 +2113,23 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
                     }
                   : null;
 
+              const isCancelled = form.status === 'cancelled';
+              const isLost =
+                form.status === 'resolved' &&
+                Boolean(form.winnerBidderId) &&
+                (!ourBidder || form.winnerBidderId !== ourBidder.id);
+              const isExcludedByStatus = isCancelled || isLost;
+              const statusNotCountedReason = isCancelled
+                ? 'Nie wlicza się do limitu (przetarg unieważniony).'
+                : isLost
+                  ? 'Nie wlicza się do limitu (przetarg przegrany).'
+                  : null;
+
               const vatRev =
                 limitMode.countsTowardLimit &&
                 draftTenderForVat &&
                 ourBidder &&
-                form.status !== 'cancelled' &&
-                !(form.status === 'resolved' && form.winnerBidderId && form.winnerBidderId !== ourBidder.id)
+                !isExcludedByStatus
                   ? getTenderRevenueEntries(draftTenderForVat, companies, vatRates)
                   : { entries: [], warnings: [] };
 
@@ -2125,11 +2138,15 @@ export const TenderFormModal: React.FC<TenderFormModalProps> = ({
                   companyId={effectiveCompany?.id || ''}
                   isVatExempt={effectiveCompany?.vatPayer === false}
                   participation={form.participation}
+                  isExcluded={isExcludedByStatus}
                   showNotCountedNote={true}
-                  notCountedMessage={limitMode.notCountedReason || undefined}
+                  notCountedMessage={
+                    statusNotCountedReason || limitMode.notCountedReason || undefined
+                  }
                   entries={vatRev.entries}
                   fallbackYears={[fallbackYearNum]}
                   excludeTenderId={initialTender?.id}
+                  refreshKey={refreshKey}
                   subjectLabel="po uwzględnieniu przetargu"
                   extraWarnings={vatRev.warnings}
                   testId="tender-vat-limit-notice"

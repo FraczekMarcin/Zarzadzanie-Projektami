@@ -92,9 +92,10 @@ interface TendersViewProps {
     type?: NotificationToast['type'],
     action?: NotificationToast['action']
   ) => void;
+  stateRevision?: number;
   pendingDetailTenderId?: string | null;
   onConsumePendingDetailTender?: () => void;
-  onTendersChanged?: () => void;
+  onTendersChanged?: (revision?: number) => void;
 }
 
 const EMPTY_SUMMARY: TenderSummary = {
@@ -119,6 +120,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
   onProjectCreated,
   onOpenProject,
   onNotify,
+  stateRevision = 0,
   pendingDetailTenderId,
   onConsumePendingDetailTender,
   onTendersChanged,
@@ -324,7 +326,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
     onNotify?.('Przetarg został usunięty.', 'success');
     loadTenders();
     loadUpcoming();
-    onTendersChanged?.();
+    onTendersChanged?.(typeof data?.revision === 'number' ? data.revision : undefined);
   };
 
   const syncLocalTenderRevision = (updated: TenderDetail) => {
@@ -365,7 +367,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
     setCopyTargetTender((prev) => (prev && prev.id === updated.id ? updated : prev));
   };
 
-  const handleTenderSaved = (saved: TenderDetail, isCreate: boolean) => {
+  const handleTenderSaved = (saved: TenderDetail, isCreate: boolean, revision?: number) => {
     if (!isCreate) {
       syncLocalTenderRevision(saved);
     }
@@ -377,7 +379,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
     );
     loadTenders();
     loadUpcoming();
-    onTendersChanged?.();
+    onTendersChanged?.(revision);
   };
 
   const handleProjectCreatedFromModal = (result: {
@@ -407,7 +409,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
     );
     loadTenders();
     loadUpcoming();
-    onTendersChanged?.();
+    onTendersChanged?.(result.revision);
   };
 
   const handleExportCsv = async () => {
@@ -1376,6 +1378,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
           onDelete={handleDeleteTender}
           onCopyToProject={(t) => setCopyTargetTender(t)}
           onOpenProject={onOpenProject}
+          refreshKey={stateRevision}
         />
 
         <TenderFormModal
@@ -1385,6 +1388,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
           clients={clients}
           contractors={contractors}
           currentUser={currentUser}
+          refreshKey={stateRevision}
           onClientCreated={onClientCreated}
           onContractorCreated={onContractorCreated}
           onClose={() => setFormState({ isOpen: false, editingTender: null })}

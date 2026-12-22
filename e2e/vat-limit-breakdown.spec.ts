@@ -277,17 +277,19 @@ test.describe.serial('P139: Wykorzystanie limitu przychodu VAT — modal listy p
     const modal = page.getByTestId('vat-limit-breakdown-modal');
     await expect(modal).toBeVisible();
 
-    // Poprawne pozycje: projekt + przetarg bidding; brak watching i bez firmy
+    // Poprawne pozycje: projekt + przetarg bidding ze statusem; brak watching i bez firmy
     await expect(page.getByTestId(`vat-limit-breakdown-item-projekt-${projectId}`)).toBeVisible();
-    await expect(page.getByTestId(`vat-limit-breakdown-item-przetarg-${biddingTenderId}`)).toBeVisible();
-    await expect(page.getByTestId(`vat-limit-breakdown-tender-badge-${biddingTenderId}`)).toHaveText(/Przetarg/);
+    const tenderItem = page.getByTestId(`vat-limit-breakdown-item-przetarg-${biddingTenderId}`);
+    await expect(tenderItem).toBeVisible();
+    await expect(page.getByTestId(`vat-limit-breakdown-tender-badge-${biddingTenderId}`)).toHaveText(
+      /Przetarg · Trwający/
+    );
     await expect(modal).not.toContainText('Przetarg Obserwowany Ukryty');
     await expect(modal).not.toContainText('Przetarg Bez Firmy Ukryty');
 
-    // Przetarg nie ma nawigacji
-    await expect(
-      page.getByTestId(`vat-limit-breakdown-item-przetarg-${biddingTenderId}`).locator('button, a')
-    ).toHaveCount(0);
+    // Przetarg jest jednym elementem interaktywnym (button), bez zagnieżdżeń
+    await expect(tenderItem.locator('button, a')).toHaveCount(1);
+    await expect(page.getByTestId(`vat-limit-breakdown-open-tender-${biddingTenderId}`)).toBeVisible();
 
     // Suma równa wartości wiersza (50 000 + 30 000 + 40 000 = 120 000)
     await expect(page.getByTestId('vat-limit-breakdown-sum-total')).toContainText('120');
@@ -317,11 +319,89 @@ test.describe.serial('P139: Wykorzystanie limitu przychodu VAT — modal listy p
     await page.mouse.click(5, 5);
     await expect(modal).toBeHidden();
 
-    // Kliknięcie projektu zamyka modal i otwiera ekonomię projektu
+    // Kliknięcie przetargu zamyka modal i otwiera szczegóły tego przetargu
+    await row.click();
+    await expect(modal).toBeVisible();
+    await page.getByTestId(`vat-limit-breakdown-open-tender-${biddingTenderId}`).click();
+    await expect(modal).toBeHidden();
+    await expect(page.getByRole('dialog')).toContainText('Przetarg Park Miejski');
+
+    // Powrót do Ekonomii i kliknięcie projektu zamyka modal i otwiera ekonomię projektu
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Ekonomia' }).click();
     await row.click();
     await expect(modal).toBeVisible();
     await page.getByTestId(`vat-limit-breakdown-open-project-${projectId}`).click();
     await expect(modal).toBeHidden();
     await expect(page.getByRole('heading', { name: /Modernizacja Biblioteki/ })).toBeVisible();
+  });
+
+  test('P146: dodanie, edycja i unieważnienie przetargu Startujemy aktualizują wskaźnik, wiersz limitu i okno listy bez przeładowania', async ({
+    page,
+  }) => {
+    await loginThroughUi(page, baseUrl);
+    await page.getByRole('button', { name: 'Przetargi' }).click();
+
+    // Dodaj przetarg Startujemy z firmą zwolnioną, datą realizacji i naszą ofertą
+    await page.getByRole('button', { name: /Dodaj przetarg/i }).first().click();
+    const formDialog = page.getByRole('dialog', { name: /Nowy przetarg/i });
+    await formDialog.getByLabel(/Nazwa przetargu/i).fill('Przetarg P146 Live');
+    const authInput = formDialog.getByLabel(/Zamawiający/i).first();
+    await authInput.click();
+    await page.getByRole('option', { name: /Gmina Test/i }).first().click();
+    await formDialog.getByTestId('tender-company').click();
+    await page.getByRole('option', { name: /Studio BezVAT E2E/i }).click();
+    await formDialog.getByTestId('tender-participation-bidding').check();
+    await formDialog.getByTestId('tender-execution-date-input').fill(`${currentYear}-12-01`);
+    await formDialog.getByRole('button', { name: 'Dodaj oferenta' }).click();
+    await formDialog.getByLabel(/To nasza oferta/i).check();
+    await formDialog.getByLabel(/Oferent #1/i).fill('Studio BezVAT E2E');
+    await formDialog.getByLabel(/Cena oferty/i).fill('25000');
+
+    // Wskaźnik w formularzu pokazuje tekstowo, że wartość wchodzi do wykorzystanego limitu
+    const notice = formDialog.getByTestId('tender-vat-limit-notice');
+    await expect(notice.getByTestId(`tender-vat-limit-notice-included-${currentYear}`)).toContainText(
+      'Wartość wchodzi do wykorzystanego limitu'
+    );
+
+    await formDialog.getByRole('button', { name: 'Zapisz', exact: true }).click();
+    await expect(formDialog).toBeHidden();
+
+    // Sprawdź w Ekonomii bez przeładowania strony (120 000 + 25 000 = 145 000)
+    await page.getByRole('button', { name: 'Ekonomia' }).click();
+    const row = page.getByTestId(`economy-vat-limit-row-${exemptCompanyId}-${currentYear}`);
+    await expect(row).toContainText('145');
+    await row.click();
+    const modal = page.getByTestId('vat-limit-breakdown-modal');
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText('Przetarg P146 Live');
+    await expect(modal).toContainText('Przetarg · Trwający');
+    await expect(page.getByTestId('vat-limit-breakdown-sum-total')).toContainText('145');
+
+    // Kliknij przetarg z okna listy, zmień wartość i unieważnij -> znika z listy i sumy
+    const newTenderBtn = modal.getByRole('button', { name: /Przetarg P146 Live/ });
+    await newTenderBtn.click();
+    await expect(modal).toBeHidden();
+    const detailDialog = page.getByRole('dialog', { name: /Przetarg P146 Live/i });
+    await expect(detailDialog).toContainText('Przetarg P146 Live');
+    await detailDialog.getByRole('button', { name: 'Edytuj' }).click();
+
+    const editDialog = page.getByRole('dialog', { name: /Edycja przetargu/i });
+    await editDialog.getByLabel(/Cena oferty/i).fill('30000');
+    await expect(editDialog.getByTestId(`tender-vat-limit-notice-included-${currentYear}`)).toContainText(
+      '30 000,00'
+    );
+    await editDialog.getByLabel(/Status postępowania/i).selectOption('cancelled');
+    await expect(editDialog.getByTestId('tender-vat-limit-notice')).toContainText(
+      'Nie wlicza się do limitu (przetarg unieważniony).'
+    );
+    await editDialog.getByRole('button', { name: 'Zapisz', exact: true }).click();
+    await expect(editDialog).toBeHidden();
+
+    await page.getByRole('button', { name: 'Ekonomia' }).click();
+    await expect(row).toContainText('120');
+    await row.click();
+    await expect(modal).not.toContainText('Przetarg P146 Live');
+    await expect(page.getByTestId('vat-limit-breakdown-sum-total')).toContainText('120');
   });
 });
