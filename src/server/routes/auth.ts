@@ -23,6 +23,7 @@ import {
   hashPasswordScrypt,
   verifyPasswordScrypt,
   verifyAndMigratePassword,
+  timingSafeEqualStrings,
 } from '../security.js';
 import { SessionStore } from '../sessions.js';
 import { SettingsService } from '../settings.js';
@@ -403,17 +404,6 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
         return res.status(401).json({ error: AUTH_ERROR_MSG });
       }
 
-      if (user.isApproved === false) {
-        securityLogger.record('login_failure', {
-          email: user.email,
-          userId: user.id,
-          ip: clientIp,
-          userAgent: (req.headers['user-agent'] || '').slice(0, 100),
-          details: { reason: 'pending_approval' },
-        }).catch(() => {});
-        return res.status(403).json({ error: 'Konto oczekuje na zatwierdzenie przez Administratora' });
-      }
-
       const isPasswordValid = await verifyAndMigratePassword(user, String(password), stateStore);
       if (!isPasswordValid) {
         registerFailedLogin(identifier, clientIp);
@@ -431,6 +421,17 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
           });
         }
         return res.status(401).json({ error: AUTH_ERROR_MSG });
+      }
+
+      if (user.isApproved === false) {
+        securityLogger.record('login_failure', {
+          email: user.email,
+          userId: user.id,
+          ip: clientIp,
+          userAgent: (req.headers['user-agent'] || '').slice(0, 100),
+          details: { reason: 'pending_approval' },
+        }).catch(() => {});
+        return res.status(403).json({ error: 'Konto oczekuje na zatwierdzenie przez Administratora' });
       }
 
       if (user.twoFactorEnabled || (user.pending2FA && user.pending2FA.secret)) {
@@ -994,7 +995,8 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
       if (isSetupTokenRequired()) {
         const { setupToken } = req.body || {};
         const expectedToken = getSetupToken();
-        if (!setupToken || String(setupToken).trim() !== expectedToken) {
+        const providedToken = typeof setupToken === 'string' ? setupToken.trim() : '';
+        if (!timingSafeEqualStrings(providedToken, expectedToken)) {
           return res.status(403).json({
             error: 'Nieprawidłowy token autoryzacyjny pierwszego administratora (SETUP_TOKEN).',
           });

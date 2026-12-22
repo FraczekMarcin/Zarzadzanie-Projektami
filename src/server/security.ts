@@ -104,45 +104,245 @@ export function getClientIp(req: express.Request): string {
   return req.socket.remoteAddress || req.ip || '127.0.0.1';
 }
 
-export function hashPasswordScrypt(password: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const salt = crypto.randomBytes(16).toString('hex');
-    const N = 16384;
-    const r = 8;
-    const p = 1;
-    const keyLen = 64;
-    crypto.scrypt(password, salt, keyLen, { N, r, p }, (err, derivedKey) => {
-      if (err) return reject(err);
-      resolve(`scrypt$${N}$${salt}$${derivedKey.toString('hex')}`);
-    });
-  });
+export const SCRYPT_CURRENT_N = 65536;
+export const SCRYPT_CURRENT_R = 8;
+export const SCRYPT_CURRENT_P = 2;
+export const SCRYPT_KEY_LEN = 64;
+
+export const SCRYPT_MIN_N = 1024;
+export const SCRYPT_MAX_N = 131072; // 2^17
+export const SCRYPT_MIN_R = 1;
+export const SCRYPT_MAX_R = 32;
+export const SCRYPT_MIN_P = 1;
+export const SCRYPT_MAX_P = 8;
+export const SCRYPT_MAX_ESTIMATED_MEM = 128 * 1024 * 1024; // 128 MiB na operację
+
+export const SCRYPT_MAX_CONCURRENT = 2;
+export const SCRYPT_QUEUE_TIMEOUT_MS = 15_000;
+
+export function getScryptMaxmem(N: number, r: number): number {
+  return 128 * N * r * 2;
 }
 
-export function verifyPasswordScrypt(password: string, storedHash: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    try {
-      const parts = storedHash.split('$');
-      if (parts.length !== 4 || parts[0] !== 'scrypt') {
-        return resolve(false);
-      }
-      const N = parseInt(parts[1], 10) || 16384;
-      const salt = parts[2];
-      const expectedHash = parts[3];
-      const keyLen = 64;
+class AsyncSemaphore {
+  private active = 0;
+  private readonly queue: Array<{
+    resolve: () => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
 
-      crypto.scrypt(password, salt, keyLen, { N, r: 8, p: 1 }, (err, derivedKey) => {
-        if (err) return resolve(false);
-        const expectedBuf = Buffer.from(expectedHash, 'hex');
-        if (expectedBuf.length !== derivedKey.length) {
-          return resolve(false);
-        }
-        const matches = crypto.timingSafeEqual(expectedBuf, derivedKey);
-        resolve(matches);
-      });
-    } catch {
-      resolve(false);
+  constructor(
+    private readonly maxConcurrent: number,
+    private readonly timeoutMs: number
+  ) {}
+
+  acquire(): Promise<() => void> {
+    if (this.active < this.maxConcurrent) {
+      this.active += 1;
+      return Promise.resolve(this.createRelease());
     }
-  });
+    return new Promise((resolve, reject) => {
+      const entry = {
+        resolve: () => {
+          clearTimeout(entry.timer);
+          this.active += 1;
+          resolve(this.createRelease());
+        },
+        reject,
+        timer: setTimeout(() => {
+          const idx = this.queue.indexOf(entry);
+          if (idx !== -1) {
+            this.queue.splice(idx, 1);
+          }
+          reject(new Error('Przekroczono czas oczekiwania w kolejce operacji scrypt'));
+        }, this.timeoutMs),
+      };
+      if (typeof entry.timer.unref === 'function') {
+        entry.timer.unref();
+      }
+      this.queue.push(entry);
+    });
+  }
+
+  private createRelease(): () => void {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.active = Math.max(0, this.active - 1);
+      const next = this.queue.shift();
+      if (next) {
+        next.resolve();
+      }
+    };
+  }
+}
+
+export function createScryptSemaphore(
+  maxConcurrent: number = SCRYPT_MAX_CONCURRENT,
+  timeoutMs: number = SCRYPT_QUEUE_TIMEOUT_MS
+): AsyncSemaphore {
+  return new AsyncSemaphore(maxConcurrent, timeoutMs);
+}
+
+const scryptSemaphore = createScryptSemaphore();
+
+async function runWithScryptLimit<T>(fn: () => Promise<T>): Promise<T> {
+  const release = await scryptSemaphore.acquire();
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+export interface ParsedScryptHash {
+  isSixPart: boolean;
+  N: number;
+  r: number;
+  p: number;
+  salt: string;
+  expectedBuf: Buffer;
+}
+
+function parseStrictPositiveInt(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const val = Number(raw);
+  if (!Number.isSafeInteger(val) || val <= 0) return null;
+  return val;
+}
+
+function isPowerOfTwo(n: number): boolean {
+  return n > 0 && (n & (n - 1)) === 0;
+}
+
+export function parseScryptHash(storedHash: string): ParsedScryptHash | null {
+  if (typeof storedHash !== 'string') return null;
+  const parts = storedHash.split('$');
+  let isSixPart = false;
+  let N: number | null = null;
+  let r: number | null = null;
+  let p: number | null = null;
+  let salt = '';
+  let expectedHash = '';
+
+  if (parts.length === 6 && parts[0] === 'scrypt') {
+    isSixPart = true;
+    N = parseStrictPositiveInt(parts[1]);
+    r = parseStrictPositiveInt(parts[2]);
+    p = parseStrictPositiveInt(parts[3]);
+    salt = parts[4];
+    expectedHash = parts[5];
+  } else if (parts.length === 4 && parts[0] === 'scrypt') {
+    isSixPart = false;
+    N = parseStrictPositiveInt(parts[1]);
+    r = 8;
+    p = 1;
+    salt = parts[2];
+    expectedHash = parts[3];
+  } else {
+    return null;
+  }
+
+  if (N === null || r === null || p === null) return null;
+  if (!isPowerOfTwo(N) || N < SCRYPT_MIN_N || N > SCRYPT_MAX_N) return null;
+  if (r < SCRYPT_MIN_R || r > SCRYPT_MAX_R) return null;
+  if (p < SCRYPT_MIN_P || p > SCRYPT_MAX_P) return null;
+  if (128 * N * r > SCRYPT_MAX_ESTIMATED_MEM) return null;
+  if (!salt) return null;
+  if (!/^[0-9a-f]+$/i.test(expectedHash) || expectedHash.length !== SCRYPT_KEY_LEN * 2) {
+    return null;
+  }
+
+  return {
+    isSixPart,
+    N,
+    r,
+    p,
+    salt,
+    expectedBuf: Buffer.from(expectedHash, 'hex'),
+  };
+}
+
+export function isScryptHashCurrent(storedHash: string): boolean {
+  const parsed = parseScryptHash(storedHash);
+  if (!parsed) return false;
+  return (
+    parsed.isSixPart &&
+    parsed.N >= SCRYPT_CURRENT_N &&
+    parsed.r >= SCRYPT_CURRENT_R &&
+    parsed.p >= SCRYPT_CURRENT_P
+  );
+}
+
+export function hashPasswordScrypt(password: string): Promise<string> {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const N = SCRYPT_CURRENT_N;
+  const r = SCRYPT_CURRENT_R;
+  const p = SCRYPT_CURRENT_P;
+  const maxmem = getScryptMaxmem(N, r);
+
+  return runWithScryptLimit(
+    () =>
+      new Promise<string>((resolve, reject) => {
+        crypto.scrypt(password, salt, SCRYPT_KEY_LEN, { N, r, p, maxmem }, (err, derivedKey) => {
+          if (err) return reject(err);
+          resolve(`scrypt$${N}$${r}$${p}$${salt}$${derivedKey.toString('hex')}`);
+        });
+      })
+  );
+}
+
+export async function verifyPasswordScrypt(password: string, storedHash: string): Promise<boolean> {
+  const parsed = parseScryptHash(storedHash);
+  if (!parsed) {
+    return false;
+  }
+  const maxmem = getScryptMaxmem(parsed.N, parsed.r);
+  try {
+    return await runWithScryptLimit(
+      () =>
+        new Promise<boolean>((resolve) => {
+          crypto.scrypt(
+            password,
+            parsed.salt,
+            SCRYPT_KEY_LEN,
+            { N: parsed.N, r: parsed.r, p: parsed.p, maxmem },
+            (err, derivedKey) => {
+              if (err) return resolve(false);
+              if (parsed.expectedBuf.length !== derivedKey.length) {
+                return resolve(false);
+              }
+              const matches = crypto.timingSafeEqual(parsed.expectedBuf, derivedKey);
+              resolve(matches);
+            }
+          );
+        })
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function timingSafeEqualStrings(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hashB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+export function countLegacyPasswordUsers(users: unknown): number {
+  if (!Array.isArray(users)) return 0;
+  let count = 0;
+  for (const user of users) {
+    if (!user || typeof user !== 'object') continue;
+    const rec = user as { passwordHash?: unknown; password?: unknown };
+    const stored = rec.passwordHash || rec.password;
+    if (typeof stored === 'string' && stored.length > 0 && !stored.startsWith('scrypt$')) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 export async function verifyAndMigratePassword(
@@ -152,27 +352,39 @@ export async function verifyAndMigratePassword(
 ): Promise<boolean> {
   if (!user) return false;
   const stored = user.passwordHash || user.password;
-  if (!stored) return false;
+  if (typeof stored !== 'string' || !stored) return false;
 
   if (stored.startsWith('scrypt$')) {
-    return await verifyPasswordScrypt(password, stored);
+    const isValid = await verifyPasswordScrypt(password, stored);
+    if (!isValid) return false;
+    if (!isScryptHashCurrent(stored)) {
+      try {
+        const newHash = await hashPasswordScrypt(password);
+        user.passwordHash = newHash;
+        delete user.password;
+        stateStore.saveStateAtomicAsync();
+        logger.info(`[Server Auth] Podniesiono parametry hasha hasła użytkownika (${user.id}) do bieżącego scrypt.`);
+      } catch (migErr) {
+        logger.error('[Server Auth] Błąd podnoszenia parametrów hasha scrypt:', migErr);
+      }
+    }
+    return true;
   }
 
+  const trimmedPassword = password.trim();
   const LEGACY_SALT = 'zarzadzanie_projektami_salt_2026';
-  const salted = `${LEGACY_SALT}:${password.trim()}:${LEGACY_SALT}`;
+  const salted = `${LEGACY_SALT}:${trimmedPassword}:${LEGACY_SALT}`;
   const sha256Hex = crypto.createHash('sha256').update(salted).digest('hex');
   const expectedSha = 'sha256:' + sha256Hex;
 
-  let isMatch = false;
-  if (stored === expectedSha || stored === sha256Hex) {
-    isMatch = true;
-  } else if (stored === password.trim()) {
-    isMatch = true;
-  }
+  const matchExpectedSha = timingSafeEqualStrings(stored, expectedSha);
+  const matchShaHex = timingSafeEqualStrings(stored, sha256Hex);
+  const matchPlain = timingSafeEqualStrings(stored, trimmedPassword);
+  const isMatch = matchExpectedSha || matchShaHex || matchPlain;
 
   if (isMatch) {
     try {
-      const newHash = await hashPasswordScrypt(password.trim());
+      const newHash = await hashPasswordScrypt(trimmedPassword);
       user.passwordHash = newHash;
       delete user.password;
       stateStore.saveStateAtomicAsync();

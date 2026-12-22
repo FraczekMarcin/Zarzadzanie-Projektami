@@ -5,7 +5,12 @@ import {
   resolveServerConfig,
 } from './config.js';
 import { createStateStore, DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from './state.js';
-import { applyCoreMiddleware, createSecurityContext, SecurityContext } from './security.js';
+import {
+  applyCoreMiddleware,
+  countLegacyPasswordUsers,
+  createSecurityContext,
+  SecurityContext,
+} from './security.js';
 import { createSessionStore, SessionStore } from './sessions.js';
 import { registerSystemRoutes } from './routes/system.js';
 import { registerAuthRoutes } from './routes/auth.js';
@@ -68,6 +73,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
   const bootState = stateStore.getAppState();
   if (bootState) {
     const ensuredBootState = stateStore.ensureStateStructure();
+    const legacyPasswordCount = countLegacyPasswordUsers(ensuredBootState.users);
+    if (legacyPasswordCount > 0) {
+      logger.warn(
+        `[Server Auth] Wykryto konta ze starym formatem hasła (SHA-256 lub jawne): ${legacyPasswordCount}. Zalecenie: użytkownicy powinni się zalogować lub zresetować hasło, aby zmigrować hasła do formatu scrypt.`
+      );
+    }
     const bootTaskStatuses = ensuredBootState.variables?.taskStatuses;
     const { fixedCount } = reconcileLeafTasksConsistency(ensuredBootState.tasks, {
       taskStatuses: bootTaskStatuses,

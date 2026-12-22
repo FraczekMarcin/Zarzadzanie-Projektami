@@ -15,7 +15,7 @@ const __dirname = path.dirname(__filename);
 export const APP_ROOT = path.resolve(__dirname, '..', '..');
 
 export const DUMMY_SCRYPT_HASH =
-  'scrypt$16384$8$1$0123456789abcdef0123456789abcdef$0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  'scrypt$65536$8$2$0123456789abcdef0123456789abcdef$0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 export const SESSION_DISK_FLUSH_INTERVAL_MS = 5 * 60 * 1000; // 5 minut
 export const BACKUP_STATUS_CACHE_TTL_MS = 60 * 1000; // 60 sekund
