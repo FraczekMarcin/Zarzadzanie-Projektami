@@ -78,6 +78,7 @@ const SECURITY_EVENT_LABELS: Record<SecurityEventType, string> = {
   contractor_merged: 'Scalenie duplikatów kontrahentów',
   contractor_reminders_sent: 'Wysłano przypomnienia o terminach do kontrahentów',
   contractor_reminders_failed: 'Błąd wysyłki przypomnień do kontrahentów',
+  state_import: 'Import całego stanu aplikacji',
 };
 
 export interface SecurityTabProps {

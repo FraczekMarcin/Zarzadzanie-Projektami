@@ -15,6 +15,8 @@ import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore, sanitizeUser } fr
 import { SessionStore } from '../sessions.js';
 import { SettingsService } from '../settings.js';
 import { logger } from '../logger.js';
+import { getClientIp } from '../security.js';
+import { validateImportedState } from '../../utils/stateImportValidation.js';
 import { sanitizeImportedCompanies } from './companies.js';
 import {
   DEFAULT_PROGRESS_WEIGHTING,
@@ -105,7 +107,7 @@ export function registerSystemRoutes(
     try {
       const appState = stateStore.ensureStateStructure();
       const caller = (req as any).user;
-      const incoming = req.body || {};
+      const incoming = req.body;
 
       if (caller.role !== 'admin') {
         return res.status(403).json({
@@ -113,7 +115,16 @@ export function registerSystemRoutes(
         });
       }
 
-      const rawIfMatch = req.headers['if-match'] || (incoming.expectedRevision !== undefined ? String(incoming.expectedRevision) : null);
+      const incomingObj =
+        incoming && typeof incoming === 'object' && !Array.isArray(incoming)
+          ? (incoming as Record<string, unknown>)
+          : null;
+
+      const rawIfMatch =
+        req.headers['if-match'] ||
+        (incomingObj && incomingObj.expectedRevision !== undefined
+          ? String(incomingObj.expectedRevision)
+          : null);
       if (rawIfMatch) {
         const cleanMatch = String(rawIfMatch).replace(/["W\/]/g, '').trim();
         const currentRev = String(appState.revision || 0);
@@ -131,9 +142,24 @@ export function registerSystemRoutes(
       }
 
       const existingUsers = stateStore.getUsers();
+      const existingUserIds = new Set<string>(
+        existingUsers
+          .filter((u: any) => u && typeof u.id === 'string' && u.id.trim().length > 0)
+          .map((u: any) => String(u.id).trim())
+      );
+
+      const validation = validateImportedState(incoming, { existingUserIds });
+      if (!validation.ok) {
+        return res.status(400).json({
+          error: validation.error,
+          ...(validation.unknownKeys ? { unknownKeysCount: validation.unknownKeys.length } : {}),
+        });
+      }
+
+      const validatedIncoming = incoming as Record<string, any>;
       let nextUsers = existingUsers;
-      if (Array.isArray(incoming.users)) {
-        nextUsers = incoming.users.map((inUser: any) => {
+      if (Array.isArray(validatedIncoming.users)) {
+        nextUsers = validatedIncoming.users.map((inUser: any) => {
           const existing = existingUsers.find((u) => u.id === inUser.id);
           return {
             ...inUser,
@@ -164,8 +190,13 @@ export function registerSystemRoutes(
         progressWeighting: _ignoredProgressWeighting,
         companies: incomingCompanies,
         projectNumbering: incomingProjectNumbering,
+        expectedRevision: _ignoredExpectedRevision,
+        initialized: _ignoredInitialized,
+        revision: _ignoredRevision,
+        updatedAt: _ignoredUpdatedAt,
+        appTimezone: _ignoredAppTimezone,
         ...safeIncoming
-      } = incoming;
+      } = validatedIncoming;
 
       const preservedCompanies = Array.isArray(incomingCompanies)
         ? sanitizeImportedCompanies(incomingCompanies)
@@ -245,6 +276,17 @@ export function registerSystemRoutes(
 
       const newRev = stateStore.bumpStateRevision();
       await stateStore.saveStateAtomicAsync();
+      await stateStore.securityLogger.record('state_import', {
+        userId: caller.id,
+        ip: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || '').slice(0, 100),
+        details: {
+          projectsCount: Array.isArray(ensured.projects) ? ensured.projects.length : 0,
+          tasksCount: Array.isArray(ensured.tasks) ? ensured.tasks.length : 0,
+          usersCount: Array.isArray(ensured.users) ? ensured.users.length : 0,
+          revision: newRev,
+        },
+      });
       res.json({ success: true, revision: newRev, timestamp: stateStore.getAppState().updatedAt });
     } catch (err: any) {
       if (isDiskFullError(err)) {

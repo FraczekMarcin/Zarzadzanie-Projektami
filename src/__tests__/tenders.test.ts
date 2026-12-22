@@ -2220,7 +2220,7 @@ describe('Integracyjne testy API /api/tenders', () => {
         headers: { Cookie: adminCookie },
       });
       expect(stateGetRes.status).toBe(200);
-      const currentState = await stateGetRes.json();
+      const currentState = (await stateGetRes.json()).state;
 
       // POST /api/state nie nadpisuje przetargów i zachowuje scopeQuotes
       const statePostRes = await fetch(`${ctx.baseUrl}/api/state`, {

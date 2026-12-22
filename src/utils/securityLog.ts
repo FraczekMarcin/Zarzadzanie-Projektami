@@ -74,7 +74,8 @@ export type SecurityEventType =
   | 'contractor_deleted'
   | 'contractor_merged'
   | 'contractor_reminders_sent'
-  | 'contractor_reminders_failed';
+  | 'contractor_reminders_failed'
+  | 'state_import';
 
 export type LoginFailureReason =
   | 'bad_password'
@@ -258,6 +259,7 @@ export const SECURITY_EVENT_LABELS: Record<SecurityEventType, string> = {
   contractor_merged: 'Scalenie duplikatów kontrahenta',
   contractor_reminders_sent: 'Wysłano przypomnienia e-mail do kontrahentów',
   contractor_reminders_failed: 'Błąd wysyłki przypomnień e-mail do kontrahentów',
+  state_import: 'Import całego stanu aplikacji',
 };
 
 /**
