@@ -1,4 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
 import { spawn, ChildProcess } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -366,5 +367,85 @@ test.describe.serial('Zakładka Projekty — przełącznik Kafelki / Lista, sort
     expect(scrollInfo.fitsViewport).toBe(true);
     expect(scrollInfo.scrollWidth).toBeGreaterThan(scrollInfo.clientWidth);
     expect(scrollInfo.scrolledLeft).toBeGreaterThan(0);
+  });
+
+  test('P147: brak wiersza katalogu, przycisk Zarejestruj nowy projekt w wierszu filtrów, modal i axe (jasny/ciemny)', async ({ page }) => {
+    await loginThroughUi(page, baseUrl, ADMIN_EMAIL, ADMIN_PASS);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    const nav = page.getByRole('navigation', { name: 'Główna nawigacja' });
+    await nav.getByRole('button', { name: 'Projekty', exact: true }).click();
+
+    // Wiersz z nagłówkiem katalogu został usunięty
+    await expect(
+      page.getByRole('heading', { name: /Katalog Tematów i Projektów Pracowni/i })
+    ).toHaveCount(0);
+
+    // Przycisk znajduje się wewnątrz paska filtrów po prawej stronie
+    const filtersBar = page.getByTestId('projects-filters-bar');
+    const createBtn = filtersBar.getByTestId('projects-create-btn');
+    await expect(createBtn).toBeVisible();
+    await expect(createBtn).toHaveAccessibleName('Zarejestruj nowy projekt');
+
+    const statusSelect = filtersBar.locator('#projects-status-filter');
+    const sortSelect = filtersBar.locator('#projects-sort-select');
+    const statusBox = await statusSelect.boundingBox();
+    const createBox = await createBtn.boundingBox();
+    const barBox = await filtersBar.boundingBox();
+    expect(statusBox).toBeTruthy();
+    expect(createBox).toBeTruthy();
+    expect(barBox).toBeTruthy();
+    expect(createBox!.x).toBeGreaterThan(statusBox!.x + statusBox!.width);
+    expect(Math.abs(createBox!.x + createBox!.width - (barBox!.x + barBox!.width))).toBeLessThan(8);
+
+    // Kolejność fokusu klawiatury: po ostatnim filtrze fokus przechodzi na przycisk
+    await sortSelect.focus();
+    await page.keyboard.press('Tab');
+    await expect(createBtn).toBeFocused();
+
+    // Kliknięcie otwiera formularz nowego projektu
+    await createBtn.click();
+    const createDialog = page.getByRole('dialog');
+    await expect(createDialog).toBeVisible();
+    await createDialog.getByRole('button', { name: 'Zamknij okno projektu' }).click();
+    await expect(createDialog).toHaveCount(0);
+
+    // Skan dostępności (axe WCAG AA) w trybie jasnym i ciemnym
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    for (const theme of ['light', 'dark'] as const) {
+      await page.evaluate((targetTheme) => {
+        localStorage.setItem('oph_theme_mode', targetTheme);
+        document.documentElement.classList.toggle('dark', targetTheme === 'dark');
+      }, theme);
+      if (theme === 'dark') {
+        await expect(page.locator('html')).toHaveClass(/dark/);
+      } else {
+        await expect(page.locator('html')).not.toHaveClass(/dark/);
+      }
+      const analysis = await new AxeBuilder({ page })
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+        .analyze();
+      expect(analysis.violations, `Naruszenia axe w motywie ${theme}`).toEqual([]);
+    }
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+    // Wąski ekran: zawijanie bez poziomego przepełnienia i bez nakładania filtrów
+    await page.setViewportSize({ width: 390, height: 844 });
+    const mobileStatusBox = await statusSelect.boundingBox();
+    const mobileCreateBox = await createBtn.boundingBox();
+    expect(mobileStatusBox).toBeTruthy();
+    expect(mobileCreateBox).toBeTruthy();
+    expect(mobileCreateBox!.x).toBeGreaterThanOrEqual(0);
+    expect(mobileCreateBox!.x + mobileCreateBox!.width).toBeLessThanOrEqual(390);
+    const overlapsStatus =
+      mobileCreateBox!.x < mobileStatusBox!.x + mobileStatusBox!.width &&
+      mobileCreateBox!.x + mobileCreateBox!.width > mobileStatusBox!.x &&
+      mobileCreateBox!.y < mobileStatusBox!.y + mobileStatusBox!.height &&
+      mobileCreateBox!.y + mobileCreateBox!.height > mobileStatusBox!.y;
+    expect(overlapsStatus).toBe(false);
+    const hasOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth
+    );
+    expect(hasOverflow).toBe(false);
   });
 });

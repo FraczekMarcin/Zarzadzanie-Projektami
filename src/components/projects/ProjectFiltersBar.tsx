@@ -29,6 +29,7 @@ export interface ProjectFiltersBarProps {
   showStatusChips?: boolean;
   statusChipsSlot?: React.ReactNode;
   sort?: ProjectFiltersSortConfig;
+  actionsSlot?: React.ReactNode;
   compact?: boolean;
 }
 
@@ -45,6 +46,7 @@ export const ProjectFiltersBar: React.FC<ProjectFiltersBarProps> = ({
   showStatusChips = true,
   statusChipsSlot,
   sort,
+  actionsSlot,
   compact = false,
 }) => {
   const orderedStatuses = useMemo(
@@ -321,6 +323,12 @@ export const ProjectFiltersBar: React.FC<ProjectFiltersBarProps> = ({
               <option value="priority:asc">Priorytet</option>
               <option value="status:asc">Status</option>
             </select>
+          </div>
+        )}
+
+        {actionsSlot && (
+          <div className="sm:ml-auto flex flex-wrap items-center gap-2 shrink-0 max-w-full">
+            {actionsSlot}
           </div>
         )}
       </div>

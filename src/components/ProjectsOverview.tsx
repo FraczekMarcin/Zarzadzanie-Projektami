@@ -1440,54 +1440,6 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
         activeFiltersCount={activeProjectsFiltersCount}
         header={
           <div className="space-y-2.5">
-            {/* Top Section */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
-              <div>
-                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Building2 className="w-5 h-5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
-                  <span>Katalog Tematów i Projektów Pracowni</span>
-                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono font-bold">
-                    {projects.length}
-                  </span>
-                </h2>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 hidden sm:block">
-                  Zarządzaj tematami projektowymi, zamawiającymi, wycenami ofertowymi oraz kosztorysem branżowym.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {demoProjectsCount > 0 && onDeleteAllDemoData && (
-                  <button
-                    type="button"
-                    onClick={onDeleteAllDemoData}
-                    className="flex items-center gap-1.5 border border-rose-200 dark:border-rose-900/40 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-xs font-semibold px-3 py-1.5 rounded transition-colors"
-                    title="Usuń tematy wstawione pokazowo"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Usuń tematy demo ({demoProjectsCount})</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  disabled={!canCreateProject}
-                  title={
-                    !canCreateProject
-                      ? 'Brak uprawnienia: projects.create. Poproś administratora.'
-                      : undefined
-                  }
-                  onClick={() => {
-                    if (!canCreateProject) return;
-                    openCreateModal();
-                  }}
-                  className="flex items-center gap-1.5 bg-slate-900 dark:bg-sky-700 hover:bg-slate-800 dark:hover:bg-sky-600 disabled:bg-slate-300 dark:disabled:bg-slate-800 text-white disabled:text-slate-600 dark:disabled:text-slate-400 disabled:cursor-not-allowed text-xs font-semibold px-3.5 py-1.5 rounded transition-colors shadow-xs"
-                >
-                  <FolderPlus className="w-4 h-4" aria-hidden="true" />
-                  <span>Zarejestruj nowy projekt</span>
-                </button>
-              </div>
-            </div>
-
             <FormError
               error={restoreSubmit.submitError}
               alertRef={restoreSubmit.alertRef}
@@ -1610,6 +1562,41 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                   setSortDir(nextDir);
                 },
               }}
+              actionsSlot={
+                <>
+                  {demoProjectsCount > 0 && onDeleteAllDemoData && (
+                    <button
+                      type="button"
+                      data-testid="projects-delete-demo-btn"
+                      onClick={onDeleteAllDemoData}
+                      className="flex items-center gap-1.5 border border-rose-200 dark:border-rose-900/40 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-xs font-semibold px-3 py-1.5 rounded transition-colors whitespace-nowrap"
+                      title="Usuń tematy wstawione pokazowo"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Usuń tematy demo ({demoProjectsCount})</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="projects-create-btn"
+                    disabled={!canCreateProject}
+                    title={
+                      !canCreateProject
+                        ? 'Brak uprawnienia: projects.create. Poproś administratora.'
+                        : undefined
+                    }
+                    onClick={() => {
+                      if (!canCreateProject) return;
+                      openCreateModal();
+                    }}
+                    className="flex items-center gap-1.5 bg-slate-900 dark:bg-sky-700 hover:bg-slate-800 dark:hover:bg-sky-600 disabled:bg-slate-300 dark:disabled:bg-slate-800 text-white disabled:text-slate-600 dark:disabled:text-slate-400 disabled:cursor-not-allowed text-xs font-semibold px-3.5 py-1.5 rounded transition-colors shadow-xs whitespace-nowrap"
+                  >
+                    <FolderPlus className="w-4 h-4" aria-hidden="true" />
+                    <span>Zarejestruj nowy projekt</span>
+                  </button>
+                </>
+              }
             />
           </div>
         }

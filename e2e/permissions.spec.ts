@@ -436,8 +436,9 @@ test.describe.serial('System uprawnień, grup i przypisań do firm — interfejs
     const devNav = devPage.getByRole('navigation', { name: 'Główna nawigacja' });
     await devNav.getByRole('button', { name: 'Projekty', exact: true }).click();
     await expect(
-      devPage.getByRole('heading', { name: /Katalog Tematów i Projektów Pracowni/i })
+      devPage.getByRole('tab', { name: /Aktywne projekty/i })
     ).toBeVisible();
+    await expect(devPage.getByTestId('projects-filters-bar')).toBeVisible();
 
     const editAlfaBtn = devPage.getByRole('button', { name: `Edytuj projekt ${projectAKey}` }).first();
     const editBetaBtn = devPage.getByRole('button', { name: `Edytuj projekt ${projectBKey}` });
