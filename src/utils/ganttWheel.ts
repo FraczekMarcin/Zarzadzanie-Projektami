@@ -146,3 +146,108 @@ export function computeHorizontalWheelDelta(
     shouldPreventDefault: true,
   };
 }
+
+export interface WheelHandlerTrace {
+  handled: boolean;
+  reason: string;
+  beforeScrollLeft: number;
+  afterScrollLeft: number;
+  deltaLeft: number;
+}
+
+export type GanttDebugEventKind = 'wheel' | 'mousedown' | 'keydown';
+
+export interface GanttWheelDebugEntry {
+  id: number;
+  timestamp: string;
+  kind: GanttDebugEventKind;
+  target: string;
+  insideGantt: boolean;
+  deltaX?: number;
+  deltaY?: number;
+  deltaMode?: number;
+  shiftKey?: boolean;
+  wheelDeltaX?: number;
+  axis?: number;
+  detail?: number;
+  button?: number;
+  key?: string;
+  scrollLeftBefore: number | null;
+  scrollLeftAfter: number | null;
+  handlerReacted: boolean;
+  handlerReason?: string;
+}
+
+export function isWheelDebugEnabled(search?: string | null): boolean {
+  if (typeof search !== 'string' || !search) return false;
+  try {
+    return new URLSearchParams(search).get('debugWheel') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function formatWheelDebugTarget(target: EventTarget | null): string {
+  if (!target || typeof target !== 'object') return '(brak)';
+  const el = target as {
+    tagName?: unknown;
+    id?: unknown;
+    className?: unknown;
+    getAttribute?: (name: string) => string | null;
+  };
+  const tag = typeof el.tagName === 'string' ? el.tagName.toLowerCase() : 'node';
+  const testId = typeof el.getAttribute === 'function' ? el.getAttribute('data-testid') : null;
+  const id = typeof el.id === 'string' && el.id.trim() ? `#${el.id.trim()}` : '';
+  const rawClass =
+    typeof el.className === 'string'
+      ? el.className
+      : el.className && typeof (el.className as { baseVal?: unknown }).baseVal === 'string'
+        ? ((el.className as { baseVal: string }).baseVal)
+        : '';
+  const classes = rawClass
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 3)
+    .join('.');
+  const classSuffix = classes ? `.${classes}` : '';
+  const testIdSuffix = testId ? `[${testId}]` : '';
+  return `${tag}${id}${testIdSuffix}${classSuffix}`;
+}
+
+export function formatWheelDebugEntryLine(entry: GanttWheelDebugEntry): string {
+  const scrollText =
+    entry.scrollLeftBefore === null
+      ? 'scrollLeft: brak'
+      : `scrollLeft: ${Math.round(entry.scrollLeftBefore)} -> ${Math.round(entry.scrollLeftAfter ?? entry.scrollLeftBefore)}`;
+  const scope = entry.insideGantt ? 'Gantt' : 'poza Ganttem';
+
+  if (entry.kind === 'wheel') {
+    const legacyParts: string[] = [];
+    if (entry.wheelDeltaX !== undefined && entry.wheelDeltaX !== 0) {
+      legacyParts.push(`wheelDeltaX=${entry.wheelDeltaX}`);
+    }
+    if (entry.axis !== undefined && entry.axis !== 0) {
+      legacyParts.push(`axis=${entry.axis}`);
+    }
+    if (entry.detail !== undefined && entry.detail !== 0) {
+      legacyParts.push(`detail=${entry.detail}`);
+    }
+    const legacyText = legacyParts.length > 0 ? ` ${legacyParts.join(' ')}` : '';
+    const handlerText = entry.handlerReacted ? 'TAK' : 'NIE';
+    const reasonText = entry.handlerReason ? ` (${entry.handlerReason})` : '';
+    return `[${entry.timestamp}] wheel (${scope}) dx=${entry.deltaX} dy=${entry.deltaY} mode=${entry.deltaMode} shift=${entry.shiftKey ? 'TAK' : 'NIE'}${legacyText} | cel=${entry.target} | ${scrollText} | handler=${handlerText}${reasonText}`;
+  }
+
+  if (entry.kind === 'mousedown') {
+    return `[${entry.timestamp}] mousedown (${scope}) button=${entry.button} | cel=${entry.target} | ${scrollText}`;
+  }
+
+  return `[${entry.timestamp}] keydown (${scope}) key=${entry.key} shift=${entry.shiftKey ? 'TAK' : 'NIE'} | cel=${entry.target} | ${scrollText}`;
+}
+
+export function formatWheelDebugLog(entries: readonly GanttWheelDebugEntry[]): string {
+  if (entries.length === 0) return 'Brak zarejestrowanych zdarzeń.';
+  return entries.map(formatWheelDebugEntryLine).join('\n');
+}
+

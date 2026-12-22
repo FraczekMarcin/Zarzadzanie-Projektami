@@ -429,7 +429,7 @@ export function registerVatLimitRoutes(
         );
       }
 
-      return res.json({ rows });
+      return res.json({ rows, revision: appState.revision || 0 });
     } catch (err: any) {
       logger.error('[VatLimits] Błąd odczytu wykorzystania limitów VAT:', err?.message || err);
       return res.status(500).json({ error: 'Nie udało się odczytać wykorzystania limitów VAT.' });

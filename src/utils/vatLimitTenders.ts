@@ -10,6 +10,7 @@ import {
 import type { VatRateOption } from './variablesSchema.js';
 import {
   type VatLimitBreakdownItem,
+  type VatLimitTenderStatus,
   computeCompanyRevenueBreakdownByYear,
   computeCompanyRevenueDetailsByYear,
   getEffectiveGlobalLimitForYear,
@@ -143,6 +144,9 @@ export function getTenderRevenueEntries(
   if (tender.participation === 'watching') {
     return { entries: [], warnings: [] };
   }
+  if (tender.status === 'cancelled') {
+    return { entries: [], warnings: [] };
+  }
 
   const ourOffer = findOurOfferForTender(tender);
   if (!ourOffer || typeof ourOffer.price !== 'number' || !Number.isFinite(ourOffer.price)) {
@@ -259,6 +263,9 @@ function aggregateActiveTendersByYearForCompany(
       tenderYearTotals.set(year, addMoney(tenderYearTotals.get(year) || 0, amt));
     }
 
+    const tenderStatus: VatLimitTenderStatus =
+      tender.status === 'resolved' ? 'wygrany' : 'trwajacy';
+
     for (const [year, amt] of tenderYearTotals.entries()) {
       if (toGrosze(amt) <= 0) continue;
       const list = itemsByYear[year] || [];
@@ -267,6 +274,7 @@ function aggregateActiveTendersByYearForCompany(
         id: tender.id,
         number: typeof tender.referenceNumber === 'string' ? tender.referenceNumber : '',
         name: typeof tender.name === 'string' ? tender.name : '',
+        status: tenderStatus,
         invoicedPln: 0,
         plannedPln: amt,
         totalPln: amt,

@@ -589,4 +589,106 @@ test.describe.serial('P93: Harmonogram — jedno przewijanie, stały nagłówek 
     const afterLegacy = await container.evaluate((el) => el.scrollLeft);
     expect(afterLegacy).toBeGreaterThan(beforeLegacy);
   });
+
+  test('P144: poziome kółko bez Shift działa nad nagłówkiem, paskami, siatką i paskiem narzędzi; ramka ?debugWheel=1 jest ukryta bez parametru i działa z ?debugWheel=1', async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await loginThroughUi(page, baseUrl, 'light');
+
+    const nav = page.getByRole('navigation', { name: 'Główna nawigacja' });
+    await nav.getByRole('button', { name: 'Harmonogram Gantta', exact: true }).click();
+    const ganttRoot = page.getByTestId('gantt-root');
+    const container = page.getByTestId('gantt-scroll-container');
+    await expect(ganttRoot).toBeVisible();
+    await expect(container).toBeVisible();
+    await expect(page.getByTestId('gantt-row')).toHaveCount(45);
+    await page.waitForTimeout(150);
+
+    // Bez parametru ?debugWheel=1 ramka diagnostyczna nie może się pojawiać
+    await expect(page.getByTestId('gantt-wheel-debug')).toHaveCount(0);
+
+    await container.evaluate((el) => {
+      el.scrollLeft = 200;
+      el.scrollTop = 0;
+    });
+
+    // Nad paskiem narzędzi (poza scrollContainerRef, wewnątrz gantt-root)
+    const rootHeader = ganttRoot.getByTestId('view-shell-header');
+    const rootHeaderBox = await rootHeader.boundingBox();
+    expect(rootHeaderBox).not.toBeNull();
+    await page.mouse.move(rootHeaderBox!.x + rootHeaderBox!.width / 2, rootHeaderBox!.y + 20);
+    const beforeToolbar = await container.evaluate((el) => el.scrollLeft);
+    await page.mouse.wheel(150, 0);
+    await page.waitForTimeout(80);
+    expect(await container.evaluate((el) => el.scrollLeft)).toBeGreaterThan(beforeToolbar);
+
+    // Nad nagłówkiem dat
+    const timelineHeader = page.getByTestId('gantt-timeline-header');
+    const containerBox = await container.boundingBox();
+    const headerBox = await timelineHeader.boundingBox();
+    expect(containerBox).not.toBeNull();
+    expect(headerBox).not.toBeNull();
+    await page.mouse.move(
+      Math.max(containerBox!.x + 360, Math.min(containerBox!.x + containerBox!.width - 40, headerBox!.x + 200)),
+      headerBox!.y + headerBox!.height / 2
+    );
+    const beforeHeader = await container.evaluate((el) => el.scrollLeft);
+    await page.mouse.wheel(160, 0);
+    await page.waitForTimeout(80);
+    expect(await container.evaluate((el) => el.scrollLeft)).toBeGreaterThan(beforeHeader);
+
+    // Nad paskiem zadania (gantt-task-bar)
+    const firstBar = page.getByTestId('gantt-task-bar').first();
+    await firstBar.scrollIntoViewIfNeeded();
+    const barBox = await firstBar.boundingBox();
+    expect(barBox).not.toBeNull();
+    await page.mouse.move(barBox!.x + Math.min(barBox!.width / 2, 24), barBox!.y + barBox!.height / 2);
+    const beforeBar = await container.evaluate((el) => el.scrollLeft);
+    await page.mouse.wheel(140, 0);
+    await page.waitForTimeout(80);
+    expect(await container.evaluate((el) => el.scrollLeft)).toBeGreaterThan(beforeBar);
+
+    // Nad pustą siatką (gantt-timeline-cell)
+    const firstCell = page.getByTestId('gantt-timeline-cell').first();
+    const cellBox = await firstCell.boundingBox();
+    expect(cellBox).not.toBeNull();
+    await page.mouse.move(containerBox!.x + containerBox!.width - 60, cellBox!.y + cellBox!.height / 2);
+    const beforeGrid = await container.evaluate((el) => el.scrollLeft);
+    await page.mouse.wheel(-140, 0);
+    await page.waitForTimeout(80);
+    expect(await container.evaluate((el) => el.scrollLeft)).toBeLessThan(beforeGrid);
+
+    // Z parametrem ?debugWheel=1 ramka pojawia się i loguje zdarzenia wheel, mousedown(3/4), keydown
+    await page.goto(`${baseUrl}/?debugWheel=1`);
+    await nav.getByRole('button', { name: 'Harmonogram Gantta', exact: true }).click();
+    const debugPanel = page.getByTestId('gantt-wheel-debug');
+    await expect(debugPanel).toBeVisible();
+    await expect(debugPanel.getByTestId('gantt-wheel-debug-copy')).toHaveText('Kopiuj log');
+
+    const dbgContainer = page.getByTestId('gantt-scroll-container');
+    await expect(dbgContainer).toBeVisible();
+    await page.waitForTimeout(150);
+    await dbgContainer.evaluate((el) => {
+      el.scrollLeft = 200;
+      el.scrollTop = 0;
+    });
+
+    const dbgBox = await dbgContainer.boundingBox();
+    expect(dbgBox).not.toBeNull();
+    await page.mouse.move(dbgBox!.x + 500, dbgBox!.y + 180);
+    await page.mouse.wheel(120, 0);
+    await page.waitForTimeout(80);
+    await expect(debugPanel).toContainText('deltaX: 120');
+    await expect(debugPanel).toContainText('handler: TAK');
+
+    await dbgContainer.evaluate((el) => {
+      el.dispatchEvent(new MouseEvent('mousedown', { button: 3, bubbles: true }));
+    });
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(80);
+    await expect(debugPanel).toContainText('button 3');
+    await expect(debugPanel).toContainText('ArrowRight');
+  });
 });

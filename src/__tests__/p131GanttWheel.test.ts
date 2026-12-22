@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { computeHorizontalWheelDelta } from '../utils/ganttWheel.js';
+import {
+  computeHorizontalWheelDelta,
+  formatWheelDebugLog,
+  formatWheelDebugTarget,
+  isWheelDebugEnabled,
+} from '../utils/ganttWheel.js';
 
 describe('P131: computeHorizontalWheelDelta', () => {
   const base = {
@@ -280,5 +285,69 @@ describe('P131: computeHorizontalWheelDelta', () => {
       verticalDeltaPx: 0,
       shouldPreventDefault: false,
     });
+  });
+
+  it('P144: aktywacja trybu debugWheel=1 i formatowanie wpisów diagnostycznych', () => {
+    expect(isWheelDebugEnabled('?debugWheel=1')).toBe(true);
+    expect(isWheelDebugEnabled('?foo=bar&debugWheel=1')).toBe(true);
+    expect(isWheelDebugEnabled('?debugWheel=0')).toBe(false);
+    expect(isWheelDebugEnabled('?debugWheel=true')).toBe(false);
+    expect(isWheelDebugEnabled('')).toBe(false);
+    expect(isWheelDebugEnabled(null)).toBe(false);
+
+    const formattedTarget = formatWheelDebugTarget({
+      tagName: 'DIV',
+      id: 'timeline',
+      className: 'flex-1 overflow-auto relative extra-class',
+      getAttribute: (name: string) => (name === 'data-testid' ? 'gantt-timeline-header' : null),
+    } as unknown as EventTarget);
+    expect(formattedTarget).toBe('div#timeline[gantt-timeline-header].flex-1.overflow-auto.relative');
+
+    const logText = formatWheelDebugLog([
+      {
+        id: 1,
+        timestamp: '10:00:00.123',
+        kind: 'wheel',
+        target: 'div[gantt-timeline-header]',
+        insideGantt: true,
+        deltaX: 120,
+        deltaY: 0,
+        deltaMode: 0,
+        shiftKey: false,
+        scrollLeftBefore: 200,
+        scrollLeftAfter: 320,
+        handlerReacted: true,
+        handlerReason: 'poziome deltaX',
+      },
+      {
+        id: 2,
+        timestamp: '10:00:01.000',
+        kind: 'mousedown',
+        target: 'div[gantt-timeline-cell]',
+        insideGantt: true,
+        button: 3,
+        scrollLeftBefore: 320,
+        scrollLeftAfter: 320,
+        handlerReacted: false,
+      },
+      {
+        id: 3,
+        timestamp: '10:00:02.000',
+        kind: 'keydown',
+        target: 'div[gantt-scroll-container]',
+        insideGantt: true,
+        key: 'ArrowRight',
+        shiftKey: false,
+        scrollLeftBefore: 320,
+        scrollLeftAfter: 434,
+        handlerReacted: false,
+      },
+    ]);
+    expect(logText).toContain('dx=120 dy=0 mode=0 shift=NIE');
+    expect(logText).toContain('scrollLeft: 200 -> 320');
+    expect(logText).toContain('handler=TAK (poziome deltaX)');
+    expect(logText).toContain('mousedown (Gantt) button=3');
+    expect(logText).toContain('keydown (Gantt) key=ArrowRight');
+    expect(formatWheelDebugLog([])).toBe('Brak zarejestrowanych zdarzeń.');
   });
 });

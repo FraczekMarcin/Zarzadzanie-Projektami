@@ -377,6 +377,7 @@ describe('P139: rozbicie pozycji wykorzystania limitu przychodu VAT', () => {
       id: 't-bid',
       number: 'ZP/2026/10',
       name: 'Konkurs Park',
+      status: 'trwajacy',
       invoicedPln: 0,
       plannedPln: 35_000.1,
       totalPln: 35_000.1,

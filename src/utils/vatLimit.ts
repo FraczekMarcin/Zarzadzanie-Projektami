@@ -21,12 +21,14 @@ export interface VatExemptionLimitsValidationResult {
 }
 
 export type VatLimitItemKind = 'projekt' | 'przetarg';
+export type VatLimitTenderStatus = 'trwajacy' | 'wygrany';
 
 export interface VatLimitBreakdownItem {
   type: VatLimitItemKind;
   id: string;
   number: string;
   name: string;
+  status?: VatLimitTenderStatus;
   invoicedPln: number;
   plannedPln: number;
   totalPln: number;

@@ -29,6 +29,8 @@ export interface ViewShellProps {
   contentRef?: React.Ref<HTMLDivElement>;
   /** Identyfikator data-testid kontenera ViewShell. */
   testId?: string;
+  /** Opcjonalna referencja do głównego kontenera ViewShell. */
+  rootRef?: React.Ref<HTMLDivElement>;
   /** Identyfikator data-testid kontenera zawartości (domyślnie 'view-shell-content'). */
   contentTestId?: string;
   children: React.ReactNode;
@@ -52,6 +54,7 @@ export const ViewShell: React.FC<ViewShellProps> = ({
   contentClassName = '',
   contentRef,
   testId,
+  rootRef,
   contentTestId = 'view-shell-content',
   children,
 }) => {
@@ -60,6 +63,7 @@ export const ViewShell: React.FC<ViewShellProps> = ({
 
   return (
     <div
+      ref={rootRef}
       data-testid={testId}
       className={`flex-1 min-h-0 flex flex-col gap-2.5 sm:gap-3 ${className}`}
     >

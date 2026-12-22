@@ -46,7 +46,12 @@ import {
   type GanttDragMode,
 } from '../utils/ganttDrag';
 import { diffCalendarDays } from '../utils/deadlines';
-import { computeHorizontalWheelDelta } from '../utils/ganttWheel';
+import {
+  computeHorizontalWheelDelta,
+  isWheelDebugEnabled,
+  type WheelHandlerTrace,
+} from '../utils/ganttWheel';
+import { GanttWheelDebugOverlay } from './GanttWheelDebugOverlay';
 import { getTaskLockBarLabel, isTaskLocked } from '../utils/taskReschedule';
 import { GanttRescheduleModal } from './GanttRescheduleModal';
 import type { FormSubmitResult } from '../hooks/useFormSubmit';
@@ -267,8 +272,14 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   const dayColWidth = zoomLevel === 'days' ? 38 : 22;
   const chartWidthPx = Math.max(860, totalDays * dayColWidth);
 
+  const ganttRootRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const todayLineRef = useRef<HTMLDivElement>(null);
+  const wheelHandlerTracesRef = useRef<WeakMap<Event, WheelHandlerTrace>>(new WeakMap());
+  const debugWheelEnabled = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return isWheelDebugEnabled(window.location.search);
+  }, []);
 
   const scrollTimelineToDate = useCallback(
     (dateStr: string, behavior: ScrollBehavior = 'smooth') => {
@@ -400,13 +411,24 @@ export const GanttChart: React.FC<GanttChartProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [dragOverlay, cancelActiveDrag]);
 
-  // Nie-pasywny listener kółka wyłącznie na kontenerze osi czasu Gantta (P131, P134)
+  // Jeden nie-pasywny listener kółka na głównym elemencie wykresu Gantta (P131, P134, P144)
   const wheelRemainderXRef = useRef<number>(0);
   useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
+    const rootEl = ganttRootRef.current;
+    if (!rootEl) return;
+
+    const recordTrace = (event: WheelEvent, trace: WheelHandlerTrace) => {
+      if (debugWheelEnabled) {
+        wheelHandlerTracesRef.current.set(event, trace);
+      }
+    };
 
     const handleWheel = (e: WheelEvent) => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+
+      const beforeLeft = container.scrollLeft;
+      const maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
       const legacyEvent = e as WheelEvent & { wheelDeltaX?: number; axis?: number };
       const result = computeHorizontalWheelDelta({
         deltaX: e.deltaX,
@@ -418,14 +440,35 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         wheelDeltaX: legacyEvent.wheelDeltaX,
         axis: legacyEvent.axis,
         detail: e.detail,
+        lineHeightPx: 16,
         pageSizePx: container.clientWidth,
-        scrollLeft: container.scrollLeft,
+        scrollLeft: beforeLeft,
         scrollWidth: container.scrollWidth,
         clientWidth: container.clientWidth,
       });
 
       if (!result.shouldPreventDefault) {
         wheelRemainderXRef.current = 0;
+        let reason = 'pionowe / brak ruchu';
+        if (e.ctrlKey || e.metaKey) {
+          reason = 'zoom (ctrl/meta)';
+        } else if (maxScrollLeft <= 0) {
+          reason = 'brak przepełnienia poziomego';
+        } else if (
+          e.deltaX !== 0 ||
+          (legacyEvent.wheelDeltaX !== undefined && legacyEvent.wheelDeltaX !== 0) ||
+          (legacyEvent.axis === 1 && e.detail !== 0) ||
+          (e.shiftKey && e.deltaY !== 0)
+        ) {
+          reason = 'na krawędzi osi czasu';
+        }
+        recordTrace(e, {
+          handled: false,
+          reason,
+          beforeScrollLeft: beforeLeft,
+          afterScrollLeft: container.scrollLeft,
+          deltaLeft: 0,
+        });
         return;
       }
 
@@ -436,19 +479,27 @@ export const GanttChart: React.FC<GanttChartProps> = ({
       const stepLeft = Math.trunc(combinedDeltaX);
       if (stepLeft === 0) {
         wheelRemainderXRef.current = combinedDeltaX;
-        if (e.cancelable) e.preventDefault();
-        if (result.verticalDeltaPx !== 0) {
-          container.scrollTop += result.verticalDeltaPx;
-        }
+        recordTrace(e, {
+          handled: true,
+          reason: 'akumulacja ułamkowa',
+          beforeScrollLeft: beforeLeft,
+          afterScrollLeft: container.scrollLeft,
+          deltaLeft: 0,
+        });
         return;
       }
 
       wheelRemainderXRef.current = combinedDeltaX - stepLeft;
-      const maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
-      const beforeLeft = container.scrollLeft;
       const targetLeft = Math.max(0, Math.min(maxScrollLeft, beforeLeft + stepLeft));
       if (targetLeft === beforeLeft) {
         wheelRemainderXRef.current = 0;
+        recordTrace(e, {
+          handled: false,
+          reason: 'na krawędzi osi czasu',
+          beforeScrollLeft: beforeLeft,
+          afterScrollLeft: container.scrollLeft,
+          deltaLeft: 0,
+        });
         return;
       }
 
@@ -457,14 +508,21 @@ export const GanttChart: React.FC<GanttChartProps> = ({
       if (result.verticalDeltaPx !== 0) {
         container.scrollTop += result.verticalDeltaPx;
       }
+      recordTrace(e, {
+        handled: true,
+        reason: e.shiftKey && e.deltaX === 0 ? 'Shift+deltaY' : 'poziome deltaX',
+        beforeScrollLeft: beforeLeft,
+        afterScrollLeft: container.scrollLeft,
+        deltaLeft: targetLeft - beforeLeft,
+      });
     };
 
-    container.addEventListener('wheel', handleWheel, { passive: false });
+    rootEl.addEventListener('wheel', handleWheel, { passive: false });
     return () => {
       wheelRemainderXRef.current = 0;
-      container.removeEventListener('wheel', handleWheel);
+      rootEl.removeEventListener('wheel', handleWheel);
     };
-  }, []);
+  }, [debugWheelEnabled]);
 
   const handleBarPointerDown = useCallback(
     (e: React.PointerEvent<HTMLElement>, task: Task, mode: GanttDragMode) => {
@@ -713,6 +771,8 @@ export const GanttChart: React.FC<GanttChartProps> = ({
 
   return (
     <ViewShell
+      rootRef={ganttRootRef}
+      testId="gantt-root"
       label="Harmonogram Gantta"
       contentMode="custom"
       activeFiltersCount={(priorityFilter !== 'all' ? 1 : 0) + (!effectiveShowCancelled ? 1 : 0)}
@@ -1585,6 +1645,14 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         onCancel={() => setPendingReschedule(null)}
         onAccept={handleAcceptReschedule}
       />
+
+      {debugWheelEnabled && (
+        <GanttWheelDebugOverlay
+          rootRef={ganttRootRef}
+          scrollContainerRef={scrollContainerRef}
+          handlerTracesRef={wheelHandlerTracesRef}
+        />
+      )}
     </ViewShell>
   );
 };
