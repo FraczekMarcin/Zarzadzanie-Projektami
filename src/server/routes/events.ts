@@ -1,4 +1,6 @@
+import { performance } from 'node:perf_hooks';
 import express from 'express';
+import { logger } from '../logger.js';
 import { StateStore } from '../state.js';
 import { SessionStore } from '../sessions.js';
 
@@ -25,11 +27,23 @@ export function registerEventRoutes(
   const clientsByUser = new Map<string, Set<SseClient>>();
   const clientsByTokenHash = new Map<string, Set<SseClient>>();
 
-  const isClientActiveAndValid = (client: SseClient): boolean => {
+  const buildUsersByIdMap = (): Map<string, any> => {
+    const map = new Map<string, any>();
+    for (const u of stateStore.getUsers() || []) {
+      if (u && typeof u.id === 'string') {
+        map.set(u.id, u);
+      }
+    }
+    return map;
+  };
+
+  const isClientActiveAndValid = (client: SseClient, usersById?: Map<string, any>): boolean => {
     if (!sessionStore.isSessionValid(client.tokenHash)) {
       return false;
     }
-    const user = (stateStore.getUsers() || []).find((u) => u.id === client.userId);
+    const user = usersById
+      ? usersById.get(client.userId)
+      : (stateStore.getUsers() || []).find((u) => u.id === client.userId);
     if (!user || user.isApproved === false) {
       return false;
     }
@@ -37,10 +51,12 @@ export function registerEventRoutes(
   };
 
   const unsubscribeRevision = stateStore.onRevisionChange((revision) => {
+    const startedAt = performance.now();
     const payload = `event: revision\ndata: ${JSON.stringify({ revision })}\n\n`;
     const allClients = Array.from(clientsByUser.values()).flatMap((set) => Array.from(set));
+    const usersById = allClients.length > 0 ? buildUsersByIdMap() : new Map<string, any>();
     for (const client of allClients) {
-      if (!isClientActiveAndValid(client)) {
+      if (!isClientActiveAndValid(client, usersById)) {
         client.close();
         continue;
       }
@@ -51,6 +67,13 @@ export function registerEventRoutes(
       } catch {
         client.close();
       }
+    }
+    if (allClients.length > 0) {
+      logger.debug('[Perf] SSE revision broadcast', {
+        revision,
+        clients: allClients.length,
+        durationMs: +(performance.now() - startedAt).toFixed(2),
+      });
     }
   });
 
@@ -225,9 +248,10 @@ export function registerEventRoutes(
       ? Array.from(targetIds).flatMap((uid) => Array.from(clientsByUser.get(uid) || []))
       : Array.from(clientsByUser.values()).flatMap((set) => Array.from(set));
 
+    const usersById = targets.length > 0 ? buildUsersByIdMap() : new Map<string, any>();
     const ts = new Date().toISOString();
     for (const client of targets) {
-      if (!isClientActiveAndValid(client)) {
+      if (!isClientActiveAndValid(client, usersById)) {
         client.close();
         continue;
       }

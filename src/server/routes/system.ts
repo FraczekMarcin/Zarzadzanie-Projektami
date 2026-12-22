@@ -1,3 +1,4 @@
+import { performance } from 'node:perf_hooks';
 import express from 'express';
 import { filterStateForUser } from '../../utils/access.js';
 import { SecurityEventType } from '../../utils/securityLog.js';
@@ -16,6 +17,7 @@ import { SessionStore } from '../sessions.js';
 import { SettingsService } from '../settings.js';
 import { logger } from '../logger.js';
 import { getClientIp } from '../security.js';
+import { buildStateCacheKey, StateResponseCache } from '../stateResponseCache.js';
 import { validateImportedState } from '../../utils/stateImportValidation.js';
 import { sanitizeImportedCompanies } from './companies.js';
 import {
@@ -68,6 +70,10 @@ export function registerSystemRoutes(
 
   let backupStatusCache: { data: any; cachedAt: number } | null = null;
   let serverUpdateCache: UpdateCheckCache | null = null;
+  const stateResponseCache = new StateResponseCache();
+  stateStore.onRevisionChange(() => {
+    stateResponseCache.clear();
+  });
 
   // API Healthcheck endpoint (Public)
   app.get('/api/health', (_req, res) => {
@@ -80,26 +86,88 @@ export function registerSystemRoutes(
     res.json({ revision: appState?.revision || 0 });
   });
 
-  // GET /api/state: Zwraca dane z polem revision oraz nagłówkiem ETag (przefiltrowane wg uprawnień)
+  // GET /api/state: Zwraca dane z polem revision oraz nagłówkiem ETag (przefiltrowane wg uprawnień, z LRU cache per użytkownik/rewizja)
   app.get('/api/state', requireAuth, (req, res) => {
+    const startedAt = performance.now();
     const appState = stateStore.ensureStateStructure();
     const caller = (req as any).user;
     const currentRevision = appState?.revision || 0;
     res.setHeader('ETag', `W/"rev-${currentRevision}"`);
 
-    const filtered = filterStateForUser(appState, caller);
-    const sanitized = {
-      ...filtered,
+    const progressWeighting = settingsService
+      ? settingsService.getEffectiveProgressWeighting()
+      : DEFAULT_PROGRESS_WEIGHTING;
+    const appTimezone = settingsService
+      ? settingsService.getEffectiveReminderSettings().timezone
+      : 'Europe/Warsaw';
+    const sanitizedUsers = (Array.isArray(appState.users) ? appState.users : []).map(sanitizeUser);
+
+    const cacheKey = buildStateCacheKey({
+      caller,
       revision: currentRevision,
-      users: (filtered.users || []).map(sanitizeUser),
-      progressWeighting: settingsService
-        ? settingsService.getEffectiveProgressWeighting()
-        : DEFAULT_PROGRESS_WEIGHTING,
-      appTimezone: settingsService
-        ? settingsService.getEffectiveReminderSettings().timezone
-        : 'Europe/Warsaw',
-    };
-    return res.json({ initialized: true, state: sanitized });
+      sanitizedUsers,
+      permissionConfig: appState.permissionConfig,
+      progressWeighting,
+      appTimezone,
+    });
+
+    const cachedEntry = cacheKey ? stateResponseCache.get(cacheKey) : undefined;
+    let entry = cachedEntry;
+    const cacheHit = Boolean(cachedEntry);
+
+    if (!entry) {
+      const filtered = filterStateForUser(appState, caller);
+      const sanitized = {
+        ...filtered,
+        revision: currentRevision,
+        users: sanitizedUsers,
+        progressWeighting,
+        appTimezone,
+      };
+      const json = JSON.stringify({ initialized: true, state: sanitized });
+      if (cacheKey) {
+        entry = stateResponseCache.set(cacheKey, json) ?? {
+          key: cacheKey,
+          json,
+          rawBuffer: Buffer.from(json, 'utf-8'),
+          gzipBuffer: null,
+          byteSize: Buffer.byteLength(json, 'utf-8'),
+        };
+      } else {
+        const rawBuffer = Buffer.from(json, 'utf-8');
+        entry = {
+          key: '',
+          json,
+          rawBuffer,
+          gzipBuffer: null,
+          byteSize: rawBuffer.length,
+        };
+      }
+    }
+
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    const clientAcceptsGzip =
+      !config.isReverseProxyHandlingCompression &&
+      !req.headers['x-no-compression'] &&
+      /\bgzip\b/i.test(acceptEncoding);
+
+    const gzipBuffer = clientAcceptsGzip ? stateResponseCache.ensureGzip(entry) : null;
+    const durationMs = +(performance.now() - startedAt).toFixed(2);
+    logger.debug('[Perf] GET /api/state', {
+      cacheHit,
+      revision: currentRevision,
+      durationMs,
+      rawBytes: entry.rawBuffer.length,
+      gzipBytes: gzipBuffer ? gzipBuffer.length : null,
+    });
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (gzipBuffer) {
+      res.setHeader('Content-Encoding', 'gzip');
+      return res.end(gzipBuffer);
+    }
+    return res.end(entry.rawBuffer);
   });
 
   // POST /api/state: WYŁĄCZNIE dla Administratora (import/przywracanie kopii z walidacją If-Match)
