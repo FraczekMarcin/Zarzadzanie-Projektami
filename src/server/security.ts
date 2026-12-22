@@ -4,7 +4,11 @@ import crypto from 'crypto';
 import { isSameOrigin } from '../utils/access.js';
 import { createRateLimiter, RateLimiter } from '../utils/rateLimit.js';
 import { SecurityLog } from '../utils/securityLog.js';
-import { ServerConfig } from './config.js';
+import {
+  DEV_EMBED_FRAME_ANCESTORS,
+  isOriginAllowedByEmbedList,
+  ServerConfig,
+} from './config.js';
 import { StateStore } from './state.js';
 import { logger } from './logger.js';
 
@@ -84,7 +88,28 @@ export function isRequestHttps(req: express.Request): boolean {
   return Boolean(req.secure);
 }
 
-export function isCrossSiteHttpsRequest(req: express.Request): boolean {
+function extractRequestSourceOrigin(req: express.Request): string {
+  const originHeader = req.headers.origin;
+  const rawOrigin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
+  if (typeof rawOrigin === 'string' && rawOrigin.trim() && rawOrigin.trim() !== 'null') {
+    return rawOrigin.trim();
+  }
+  const refererHeader = req.headers.referer;
+  const rawReferer = Array.isArray(refererHeader) ? refererHeader[0] : refererHeader;
+  if (typeof rawReferer === 'string' && rawReferer.trim()) {
+    try {
+      return new URL(rawReferer.trim()).origin;
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+export function isCrossSiteHttpsRequest(
+  req: express.Request,
+  config?: Pick<ServerConfig, 'isProduction' | 'embedAllowedOrigins'>
+): boolean {
   const xfp = req.headers['x-forwarded-proto'];
   const proto = Array.isArray(xfp)
     ? xfp[0]?.toLowerCase().trim()
@@ -94,7 +119,22 @@ export function isCrossSiteHttpsRequest(req: express.Request): boolean {
   const isHttpsOrForwarded = Boolean(isRequestHttps(req) || proto === 'https');
   const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase().trim();
   const secFetchDest = String(req.headers['sec-fetch-dest'] || '').toLowerCase().trim();
-  return isHttpsOrForwarded && (secFetchSite === 'cross-site' || secFetchDest === 'iframe');
+  const looksCrossSiteOrIframe =
+    isHttpsOrForwarded && (secFetchSite === 'cross-site' || secFetchDest === 'iframe');
+  if (!looksCrossSiteOrIframe) {
+    return false;
+  }
+
+  // W trybie deweloperskim zachowujemy dotychczasowe działanie podglądu w AI Studio bez konfiguracji.
+  if (config && !config.isProduction && config.embedAllowedOrigins.length === 0) {
+    return true;
+  }
+  if (!config || config.embedAllowedOrigins.length === 0) {
+    return false;
+  }
+
+  const sourceOrigin = extractRequestSourceOrigin(req);
+  return isOriginAllowedByEmbedList(sourceOrigin, config.embedAllowedOrigins);
 }
 
 export function getClientIp(req: express.Request): string {
@@ -455,6 +495,16 @@ export function applyCoreMiddleware(
   const connectSrc = config.isProduction
     ? "connect-src 'self' https://api.github.com"
     : "connect-src 'self' ws: wss: https://api.github.com";
+  const frameAncestorsList =
+    config.embedAllowedOrigins.length > 0
+      ? config.embedAllowedOrigins
+      : config.isProduction
+      ? []
+      : DEV_EMBED_FRAME_ANCESTORS;
+  const frameAncestorsDirective =
+    frameAncestorsList.length > 0
+      ? `frame-ancestors 'self' ${frameAncestorsList.join(' ')}`
+      : "frame-ancestors 'self'";
   const cspHeader = [
     "default-src 'self'",
     scriptSrc,
@@ -464,7 +514,7 @@ export function applyCoreMiddleware(
     connectSrc,
     "object-src 'none'",
     "base-uri 'self'",
-    "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com",
+    frameAncestorsDirective,
     "form-action 'self'",
   ].join('; ') + ';';
 
@@ -500,16 +550,9 @@ export function applyCoreMiddleware(
     return json100kb(req, res, next);
   });
 
-  // Ochrona CSRF oparta na nagłówku Origin dla metod zmieniających stan
+  // Ochrona CSRF oparta na nagłówkach Sec-Fetch-Site i Origin dla metod zmieniających stan
   app.use('/api', (req, res, next) => {
     if (!CSRF_MUTATING_METHODS.has(req.method.toUpperCase())) {
-      return next();
-    }
-
-    const originHeader = req.headers.origin;
-    const rawOrigin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
-
-    if (!rawOrigin || typeof rawOrigin !== 'string' || !rawOrigin.trim()) {
       return next();
     }
 
@@ -549,11 +592,38 @@ export function applyCoreMiddleware(
       }
     }
 
-    if (!isSameOrigin(rawOrigin, effectiveHost)) {
+    const originHeader = req.headers.origin;
+    const rawOrigin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
+    const hasOrigin = typeof rawOrigin === 'string' && rawOrigin.trim().length > 0;
+    const originMatchesHost = hasOrigin ? isSameOrigin(rawOrigin, effectiveHost) : false;
+
+    const sourceOrigin = extractRequestSourceOrigin(req);
+    const isAllowedEmbedOrigin = Boolean(
+      sourceOrigin &&
+      config.embedAllowedOrigins.length > 0 &&
+      isOriginAllowedByEmbedList(sourceOrigin, config.embedAllowedOrigins)
+    );
+
+    const rawSecFetchSite = req.headers['sec-fetch-site'];
+    const secFetchSite = (
+      Array.isArray(rawSecFetchSite) ? rawSecFetchSite[0] : rawSecFetchSite || ''
+    )
+      .toLowerCase()
+      .trim();
+
+    const blockedBySecFetchSite =
+      secFetchSite === 'cross-site' || (secFetchSite === 'same-site' && !originMatchesHost);
+
+    if ((blockedBySecFetchSite || (hasOrigin && !originMatchesHost)) && !isAllowedEmbedOrigin) {
       securityLogger.record('origin_blocked', {
         ip: getClientIp(req),
         userAgent: (req.headers['user-agent'] || '').slice(0, 100),
-        details: { origin: String(rawOrigin).slice(0, 150), host: effectiveHost, path: req.path },
+        details: {
+          origin: hasOrigin ? String(rawOrigin).slice(0, 150) : '',
+          host: effectiveHost,
+          path: req.path,
+          ...(secFetchSite ? { secFetchSite } : {}),
+        },
       }).catch(() => {});
       return res.status(403).json({ error: 'Niedozwolone źródło żądania' });
     }

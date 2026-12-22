@@ -571,7 +571,7 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
           companyMemberPermissions: loginCompanyMemberPermissions,
         },
         trustDevice: trustDeviceStatus,
-        ...(isCrossSiteHttpsRequest(req) ? { sessionToken: rawToken } : {}),
+        ...(isCrossSiteHttpsRequest(req, config) ? { sessionToken: rawToken } : {}),
       });
     } catch (err: any) {
       if (isDiskFullError(err)) {
@@ -666,7 +666,7 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
           effectivePermissions: devEffectivePermissions,
           companyMemberPermissions: devCompanyMemberPermissions,
         },
-        ...(isCrossSiteHttpsRequest(req) ? { sessionToken: rawSessionToken } : {}),
+        ...(isCrossSiteHttpsRequest(req, config) ? { sessionToken: rawSessionToken } : {}),
       });
     } catch (err: any) {
       if (isDiskFullError(err)) {
@@ -1079,7 +1079,7 @@ export function registerAuthRoutes(app: express.Express, deps: AuthRoutesDeps): 
           effectivePermissions: getEffectivePermissions(adminUser, permCfgSetup),
           companyMemberPermissions: [...permCfgSetup.companyMemberPermissions],
         },
-        ...(isCrossSiteHttpsRequest(req) ? { sessionToken: rawToken } : {}),
+        ...(isCrossSiteHttpsRequest(req, config) ? { sessionToken: rawToken } : {}),
       });
     } catch (err: any) {
       if (isDiskFullError(err)) {

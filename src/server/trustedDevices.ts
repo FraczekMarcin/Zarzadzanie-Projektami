@@ -123,7 +123,7 @@ export function createTrustedDevicesService(deps: {
   }
 
   function getDeviceCookieName(req: express.Request): string {
-    return (isRequestHttps(req) || isCrossSiteHttpsRequest(req)) ? '__Host-zp_device' : 'zp_device';
+    return (isRequestHttps(req) || isCrossSiteHttpsRequest(req, config)) ? '__Host-zp_device' : 'zp_device';
   }
 
   function getDeviceTokenFromReq(req: express.Request): string | undefined {
@@ -137,7 +137,7 @@ export function createTrustedDevicesService(deps: {
     rawToken: string,
     days: number
   ): void {
-    const isCrossSiteHttps = isCrossSiteHttpsRequest(req);
+    const isCrossSiteHttps = isCrossSiteHttpsRequest(req, config);
     const isHttps = isRequestHttps(req) || isCrossSiteHttps;
     const cookieName = isHttps ? '__Host-zp_device' : 'zp_device';
     const maxAgeSec = Math.max(1, Math.round(days * 86400));
@@ -158,7 +158,7 @@ export function createTrustedDevicesService(deps: {
   }
 
   function clearDeviceCookie(req: express.Request, res: express.Response): void {
-    const isCrossSiteHttps = isCrossSiteHttpsRequest(req);
+    const isCrossSiteHttps = isCrossSiteHttpsRequest(req, config);
     const isHttps = isRequestHttps(req) || isCrossSiteHttps;
     const sameSite = isCrossSiteHttps ? 'SameSite=None' : 'SameSite=Lax';
     const extra = isCrossSiteHttps ? '; Partitioned' : '';

@@ -151,7 +151,7 @@ export function createSessionStore(
     rawToken: string,
     maxAgeSec = resolvePolicy().maxHours * 3600
   ) {
-    const isCrossSiteHttps = isCrossSiteHttpsRequest(req);
+    const isCrossSiteHttps = isCrossSiteHttpsRequest(req, config);
     const isHttps = isRequestHttps(req) || isCrossSiteHttps;
     const cookieName = isHttps ? '__Host-zp_session' : 'zp_session';
     const cookieParts = [
@@ -171,7 +171,7 @@ export function createSessionStore(
   }
 
   function clearSessionCookie(req: express.Request, res: express.Response) {
-    const isCrossSiteHttps = isCrossSiteHttpsRequest(req);
+    const isCrossSiteHttps = isCrossSiteHttpsRequest(req, config);
     const isHttps = isRequestHttps(req) || isCrossSiteHttps;
     const sameSite = isCrossSiteHttps ? 'SameSite=None' : 'SameSite=Lax';
     const extra = isCrossSiteHttps ? '; Partitioned' : '';

@@ -21,6 +21,124 @@ export const SESSION_DISK_FLUSH_INTERVAL_MS = 5 * 60 * 1000; // 5 minut
 export const BACKUP_STATUS_CACHE_TTL_MS = 60 * 1000; // 60 sekund
 export const UPDATE_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 godzin cache
 
+export const DEV_EMBED_FRAME_ANCESTORS: readonly string[] = [
+  'https://aistudio.google.com',
+  'https://*.google.com',
+  'https://*.googleusercontent.com',
+];
+
+const SINGLE_SUBDOMAIN_WILDCARD_RE =
+  /^https:\/\/\*\.([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)(?::([1-9]\d{0,4}))?$/i;
+
+export function parseEmbedAllowedOrigins(raw: string | string[] | undefined): string[] {
+  const rawList = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+    ? raw.split(',')
+    : [];
+  const result: string[] = [];
+  const seen = new Set<string>();
+
+  for (const item of rawList) {
+    const trimmed = String(item ?? '').trim();
+    if (!trimmed) continue;
+
+    let normalized: string | null = null;
+    if (trimmed.includes('*')) {
+      const match = SINGLE_SUBDOMAIN_WILDCARD_RE.exec(trimmed);
+      if (match) {
+        const domain = match[1].toLowerCase();
+        const portStr = match[2];
+        if (portStr) {
+          const port = Number(portStr);
+          if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+            normalized = port === 443 ? `https://*.${domain}` : `https://*.${domain}:${port}`;
+          }
+        } else {
+          normalized = `https://*.${domain}`;
+        }
+      }
+    } else if (/^https:\/\//i.test(trimmed) && !/\s/.test(trimmed)) {
+      try {
+        const parsed = new URL(trimmed);
+        if (
+          parsed.protocol === 'https:' &&
+          parsed.username === '' &&
+          parsed.password === '' &&
+          parsed.pathname === '/' &&
+          parsed.search === '' &&
+          parsed.hash === '' &&
+          parsed.hostname.length > 0 &&
+          !parsed.hostname.includes('*')
+        ) {
+          normalized = parsed.origin.toLowerCase();
+        }
+      } catch {
+        normalized = null;
+      }
+    }
+
+    if (!normalized) {
+      logger.warn(
+        `[Server Config] Zignorowano niepoprawny wpis w EMBED_ALLOWED_ORIGINS: "${trimmed}". Wymagany jest poprawny origin https:// (ew. z pojedynczym poziomem subdomeny https://*.domena.pl).`
+      );
+      continue;
+    }
+
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      result.push(normalized);
+    }
+  }
+
+  return result;
+}
+
+export function isOriginAllowedByEmbedList(
+  origin: string | undefined | null,
+  allowedOrigins: readonly string[]
+): boolean {
+  if (!origin || !allowedOrigins || allowedOrigins.length === 0) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(String(origin).trim());
+  } catch {
+    return false;
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    !parsed.hostname
+  ) {
+    return false;
+  }
+
+  const candidateOrigin = parsed.origin.toLowerCase();
+  const candidateHost = parsed.hostname.toLowerCase();
+  const candidatePort = parsed.port || '';
+
+  for (const entry of allowedOrigins) {
+    if (entry.startsWith('https://*.')) {
+      const match = SINGLE_SUBDOMAIN_WILDCARD_RE.exec(entry);
+      if (!match) continue;
+      const baseDomain = match[1].toLowerCase();
+      const entryPort = match[2] && Number(match[2]) !== 443 ? match[2] : '';
+      if (candidatePort !== entryPort) continue;
+      const suffix = `.${baseDomain}`;
+      if (!candidateHost.endsWith(suffix)) continue;
+      const subLabel = candidateHost.slice(0, -suffix.length);
+      if (subLabel.length > 0 && !subLabel.includes('.')) {
+        return true;
+      }
+    } else if (candidateOrigin === entry.toLowerCase()) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export interface CreateAppOptions {
   dataDir?: string;
   appSecret?: string;
@@ -56,6 +174,7 @@ export interface CreateAppOptions {
   diskWatchDisableTimers?: boolean;
   diskStatusCheckOverride?: () => Promise<DiskStatus | null>;
   diskAlertMailer?: (mail: { to: string[]; subject: string; text: string; html?: string }) => Promise<void>;
+  embedAllowedOrigins?: string | string[];
 }
 
 export interface ServerConfig {
@@ -93,6 +212,7 @@ export interface ServerConfig {
   getSetupToken: () => string;
   isSetupTokenRequired: () => boolean;
   isSmtpConfigured: () => boolean;
+  embedAllowedOrigins: string[];
 }
 
 export function isDirectRunEntry(moduleFilename: string, moduleUrl: string): boolean {
@@ -301,6 +421,12 @@ export function resolveServerConfig(options: CreateAppOptions = {}): ServerConfi
   const isSmtpConfigured = (): boolean =>
     Boolean(process.env.SMTP_HOST && process.env.SMTP_HOST.trim().length > 0);
 
+  const rawEmbedAllowedOrigins =
+    options.embedAllowedOrigins !== undefined
+      ? options.embedAllowedOrigins
+      : process.env.EMBED_ALLOWED_ORIGINS;
+  const embedAllowedOrigins = parseEmbedAllowedOrigins(rawEmbedAllowedOrigins);
+
   return {
     isProduction,
     rawAppSecret,
@@ -339,6 +465,7 @@ export function resolveServerConfig(options: CreateAppOptions = {}): ServerConfi
     getSetupToken,
     isSetupTokenRequired,
     isSmtpConfigured,
+    embedAllowedOrigins,
   };
 }
 

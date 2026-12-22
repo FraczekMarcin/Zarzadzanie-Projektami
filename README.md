@@ -487,10 +487,11 @@ Wszystkie poniższe zmienne można skonfigurować w pliku `.env` (wzór wdrożen
 | `DISK_ALERT_PERCENT` | `10` | Opcjonalna | Próg procentowy wolnego miejsca na dysku (`DATA_DIR`), poniżej którego wysyłane jest powiadomienie e-mail do administratorów. |
 | `DISK_ALERT_MIN_MB` | `500` | Opcjonalna | Minimalna ilość wolnego miejsca na dysku w MB, poniżej której wysyłane jest powiadomienie e-mail do administratorów. |
 | `APP_SECRET` | losowy klucz w `<DATA_DIR>/.dev_app_secret` (dev); brak w prod | **Wymagana w prod** | Klucz szyfrowania sekretów 2FA i haseł SMTP (AES-256-GCM) oraz hashowania kodów zapasowych (co najmniej 64 znaki hex / 32 bajty entropii). |
-| `APP_VERSION` | zawartość pliku `VERSION` | Opcjonalna | Ręczne nadpisanie wersji zgłaszanej przez `/api/health` i `/api/system-info`. |
+| `APP_VERSION` | zawartość pliku `VERSION` | Opcjonalna | Ręczne nadpisanie wersji zgłaszanej przez `/api/system-info` (wymaga zalogowania; publiczny `/api/health` zwraca wyłącznie `{"status":"ok"}`). |
 | `LOG_LEVEL` | `info` | Opcjonalna | Poziom logowania serwera (`debug`, `info`, `warn`, `error`). |
 | `LOG_FORMAT` | `text` | Opcjonalna | Format wpisów logu (`text` z prefiksem czasu ISO i poziomu lub `json` – jedna linia JSON na wpis). |
 | `TRUST_PROXY` | `false` (`1` w `docker-compose.https.yml`) | Opcjonalna | Zaufanie nagłówkom proxy (`X-Forwarded-Proto`, `X-Forwarded-For`); akceptuje `true`, `false`, liczbę przeskoków lub adres IP. |
+| `EMBED_ALLOWED_ORIGINS` | `""` | Opcjonalna | Lista źródeł HTTPS (rozdzielona przecinkami) uprawnionych do osadzania aplikacji w `iframe` (`frame-ancestors`), ciasteczek `SameSite=None; Partitioned` oraz pola `sessionToken` w odpowiedzi logowania. Akceptuje dokładne originy `https://` lub pojedynczy poziom subdomeny (`https://*.domena.pl`). Gdy pusta w produkcji: `frame-ancestors 'self'`, `SameSite=Lax`, bez `sessionToken`. **Uwaga: włączać wyłącznie świadomie dla zaufanych witryn.** (W trybie deweloperskim podgląd AI Studio działa bez konfiguracji.) |
 | `PUBLIC_BASE_URL` | `""` | Opcjonalna | Publiczny adres bazowy HTTPS używany przy generowaniu linków subskrypcji iCal / Kalendarza Google. |
 | `ALLOW_SELF_REGISTRATION` | `true` | Opcjonalna | Czy zezwalać na samodzielne składanie wniosków rejestracyjnych na ekranie logowania (`true`/`false`). Nadpisuje ustawienie w UI. |
 | `SETUP_TOKEN` | `""` | Opcjonalna | Jeśli ustawiony, wymaga podania tego samego tokenu przy rejestracji pierwszego administratora (`POST /api/auth/setup-admin`). |

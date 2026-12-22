@@ -69,13 +69,7 @@ export function registerSystemRoutes(
 
   // API Healthcheck endpoint (Public)
   app.get('/api/health', (_req, res) => {
-    res.json({
-      status: 'ok',
-      version: getLocalInstalledVersion(),
-      timestamp: new Date().toISOString(),
-      storage: 'JSON Database (app_state.json)',
-      persistedState: !!stateStore.getAppState(),
-    });
+    res.json({ status: 'ok' });
   });
 
   // Lekki endpoint sprawdzania rewizji stanu (co 15s przez klienta, wymaga uwierzytelnienia)

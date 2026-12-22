@@ -113,23 +113,43 @@ describe('Spójność wersji aplikacji (Single Source of Truth)', () => {
       process.env.APP_VERSION = overrideVal;
       expect(getLocalInstalledVersion()).toBe(overrideVal);
 
-      // Sprawdzenie /api/health z domyślnym odczytem VERSION
+      // Sprawdzenie /api/health (minimalna odpowiedź bez wersji) oraz /api/system-info (po zalogowaniu)
       delete process.env.APP_VERSION;
       const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zp-ver-test-'));
       const instance = await createApp({
         dataDir,
         appSecret: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
         isProduction: true,
+        setupToken: '',
       });
       const srv = http.createServer(instance.app);
       await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
       try {
         const addr = srv.address();
         if (!addr || typeof addr === 'string') throw new Error('Brak portu');
-        const res = await fetch(`http://127.0.0.1:${addr.port}/api/health`);
-        expect(res.status).toBe(200);
-        const json = await res.json();
-        expect(json.version).toBe(expectedVersion);
+        const baseUrl = `http://127.0.0.1:${addr.port}`;
+        const healthRes = await fetch(`${baseUrl}/api/health`);
+        expect(healthRes.status).toBe(200);
+        const healthJson = await healthRes.json();
+        expect(healthJson).toEqual({ status: 'ok' });
+
+        const setupRes = await fetch(`${baseUrl}/api/auth/setup-admin`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: 'Admin Wersja',
+            email: 'admin.ver@pracownia.pl',
+            password: 'Silne-Haslo-Krakow-2026!',
+          }),
+        });
+        expect(setupRes.status).toBe(200);
+        const rawCookie = (setupRes.headers.get('set-cookie') || '').split(';')[0];
+        const infoRes = await fetch(`${baseUrl}/api/system-info`, {
+          headers: { Cookie: rawCookie },
+        });
+        expect(infoRes.status).toBe(200);
+        const infoJson = await infoRes.json();
+        expect(infoJson.version).toBe(expectedVersion);
       } finally {
         await new Promise<void>((resolve) => srv.close(() => resolve()));
         await instance.close();
