@@ -3,6 +3,17 @@
 Wszystkie istotne zmiany w projekcie są dokumentowane w tym pliku.
 Format oparty na [Keep a Changelog](https://keepachangelog.com/pl/1.0.0/), wersjonowanie zgodne z [Semantic Versioning](https://semver.org/lang/pl/).
 
+## [0.18.1] - 2026-12-23
+
+### Bezpieczeństwo
+- **Wyłącznie hashe `scrypt` przy weryfikacji haseł (`src/server/security.ts`, `src/server/app.ts`, `src/server/routes/auth.ts`, `src/__tests__/p156ScryptOnlyPasswords.test.ts`)**: `verifyAndMigratePassword` akceptuje wyłącznie formaty `scrypt` (z dotychczasowym podnoszeniem parametrów); usunięto porównania z hasłem jawnym oraz `SHA-256`. Starsze konta dostają przy logowaniu identyczne `401` z użyciem atrapy `scrypt`, nie są automatycznie modyfikowane, są sygnalizowane ostrzeżeniem startowym i można je naprawić resetem hasła.
+- **Maskowanie tokenu kalendarza `.ics` w logach, limit zapytań i ograniczenie `?token=` w SSE (`src/server/security.ts`, `src/server/routes/calendar.ts`, `src/server/sessions.ts`, `src/__tests__/p157CalendarMaskingAndLimits.test.ts`)**: dodano funkcję `maskCalendarTokenInPath` maskującą tokeny w ścieżkach `/api/calendar/:token/...` we wszystkich logach i dzienniku bezpieczeństwa (przy `200`, `404` i `429`), limit `60` żądań / `15` min na IP dla publicznych subskrypcji `.ics` (`429` z `Retry-After`) oraz ograniczenie przekazywania tokenu sesji przez `?token=` w `/api/events` wyłącznie do trybu deweloperskiego lub gdy ustawiono `EMBED_ALLOWED_ORIGINS`.
+- **Autoryzacja administratora przed parsowaniem 10 MB dla `POST /api/state` i limity per użytkownik (`src/server/security.ts`, `src/server/routes/system.ts`, `src/server/routes/clients.ts`, `src/server/routes/contractors.ts`, `src/__tests__/p158BodyParseAndRateLimits.test.ts`)**: sprawdzanie sesji (`401`) i roli `admin` (`403`) wykonywane jest przed parsowaniem treści do `10 MB`; dodano limity per użytkownik (`10/h` dla `POST /api/state`, łącznie `30/h` dla operacji importu i scalania klientów oraz kontrahentów) bez globalnego limitu na API, SSE i `/api/state/revision`.
+- **Audyt i poprawki autoryzacji IDOR/BOLA (`src/server/routes/projects.ts`, `src/server/routes/tenders.ts`, `src/server/routes/contractors.ts`, `src/server/routes/contractorReminders.ts`, `src/server/contractorReminders.ts`, `src/server/routes/vatLimits.ts`, `src/utils/contractors.ts`, `src/__tests__/p159IdorBola.test.ts`)**: zablokowano tworzenie projektów w cudzej firmie i symulowanie limitu VAT cudzej firmy przez użytkowników z przypisanymi `companyIds` bez uprawnień globalnych, wymuszono `finance.edit` przy zmianie/odpięciu `companyId` projektu i ponowne sprawdzenie `tenders.edit` po walidacji, zablokowano podpinanie niedostępnych kontrahentów w projektach, przetargach i edycji zamówień, ograniczono podglądy i ręczne przebiegi przypomnień dla kontrahentów do dostępnych projektów i kontrahentów oraz wyłączono zliczanie ofert z niedostępnych przetargów innych firm w `tenderOffersCount` bez globalnego `contractors.view`.
+
+### Zmieniono
+- **Dokumentacja i wersjonowanie wydania (`VERSION`, `package.json`, `CHANGELOG.md`, `README.md`)**: podniesiono wersję aplikacji do `2026-12-23 v0.18.1` (`0.18.1`) oraz zaktualizowano odznakę wersji w `README.md`.
+
 ## [0.18.0] - 2026-12-22
 
 ### Dodano
