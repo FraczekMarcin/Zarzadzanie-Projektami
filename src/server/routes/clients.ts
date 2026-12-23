@@ -15,7 +15,7 @@ import {
   syncClientCopiesInState,
   validateClientPayload,
 } from '../../utils/clients.js';
-import { getClientIp } from '../security.js';
+import { getClientIp, SecurityContext } from '../security.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
 import { SessionStore } from '../sessions.js';
 import { logger } from '../logger.js';
@@ -24,11 +24,25 @@ const MAX_CSV_IMPORT_LENGTH = 2 * 1024 * 1024;
 
 export function registerClientRoutes(
   app: express.Express,
-  deps: { stateStore: StateStore; sessionStore: SessionStore }
+  deps: { stateStore: StateStore; sessionStore: SessionStore; security: SecurityContext }
 ): void {
-  const { stateStore, sessionStore } = deps;
+  const { stateStore, sessionStore, security } = deps;
   const { requireAuth } = sessionStore;
   const { securityLogger } = stateStore;
+  const { directoryBulkOpLimiter } = security;
+
+  const checkDirectoryBulkLimit = (callerId: string, res: express.Response): boolean => {
+    const limitCheck = directoryBulkOpLimiter.hit(callerId);
+    if (!limitCheck.allowed) {
+      res.setHeader('Retry-After', limitCheck.retryAfterSeconds.toString());
+      res.status(429).json({
+        error: 'Przekroczono limit operacji importu i scalania zamawiających oraz kontrahentów (maks. 30 łącznie na godzinę). Spróbuj ponownie później.',
+        retryAfter: limitCheck.retryAfterSeconds,
+      });
+      return false;
+    }
+    return true;
+  };
 
   // GET /api/clients
   app.get('/api/clients', requireAuth, (req, res) => {
@@ -178,6 +192,9 @@ export function registerClientRoutes(
           error: 'Brak uprawnień do scalania zamawiających.',
         });
       }
+      if (!checkDirectoryBulkLimit(caller.id, res)) {
+        return;
+      }
       if (hasForbiddenKeys(req.body)) {
         return res.status(400).json({ error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).' });
       }
@@ -260,6 +277,9 @@ export function registerClientRoutes(
         return res.status(403).json({
           error: 'Brak uprawnień do importu zamawiających.',
         });
+      }
+      if (!checkDirectoryBulkLimit(caller.id, res)) {
+        return;
       }
       if (hasForbiddenKeys(req.body)) {
         return res.status(400).json({ error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).' });

@@ -256,7 +256,8 @@ export function createSessionStore(
     if (!rawToken && req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
       rawToken = req.headers.authorization.slice(7).trim();
     }
-    if (!rawToken && req.path === '/api/events' && typeof req.query?.token === 'string') {
+    const allowQueryToken = !config.isProduction || config.embedAllowedOrigins.length > 0;
+    if (!rawToken && allowQueryToken && req.path === '/api/events' && typeof req.query?.token === 'string') {
       rawToken = req.query.token.trim();
     }
     if (!rawToken) return null;

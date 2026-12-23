@@ -8,6 +8,7 @@ import { logger } from '../logger.js';
 import {
   SecurityContext,
   getClientIp,
+  maskCalendarTokenInPath,
   verifyAndMigratePassword,
 } from '../security.js';
 import { SessionStore } from '../sessions.js';
@@ -60,7 +61,7 @@ async function enforceSameOriginIfPresent(
         details: {
           origin: String(rawOrigin).slice(0, 150),
           host: effectiveHost,
-          path: req.path,
+          path: maskCalendarTokenInPath(req.originalUrl || req.path),
         },
       })
       .catch(() => {});

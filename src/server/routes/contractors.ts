@@ -22,7 +22,7 @@ import { extractOrderEditableValues } from '../../utils/projectWriteQueue.js';
 import { can } from '../../utils/permissions.js';
 import type { ContractorReminderService } from '../contractorReminders.js';
 import { logger } from '../logger.js';
-import { getClientIp } from '../security.js';
+import { getClientIp, SecurityContext } from '../security.js';
 import { SessionStore } from '../sessions.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
 import { buildFinanceAuditDetails } from './projects.js';
@@ -55,12 +55,27 @@ export function registerContractorRoutes(
   deps: {
     stateStore: StateStore;
     sessionStore: SessionStore;
+    security: SecurityContext;
     contractorReminderService?: ContractorReminderService;
   }
 ): void {
-  const { stateStore, sessionStore, contractorReminderService } = deps;
+  const { stateStore, sessionStore, security, contractorReminderService } = deps;
   const { requireAuth } = sessionStore;
   const { securityLogger } = stateStore;
+  const { directoryBulkOpLimiter } = security;
+
+  const checkDirectoryBulkLimit = (callerId: string, res: express.Response): boolean => {
+    const limitCheck = directoryBulkOpLimiter.hit(callerId);
+    if (!limitCheck.allowed) {
+      res.setHeader('Retry-After', limitCheck.retryAfterSeconds.toString());
+      res.status(429).json({
+        error: 'Przekroczono limit operacji importu i scalania zamawiających oraz kontrahentów (maks. 30 łącznie na godzinę). Spróbuj ponownie później.',
+        retryAfter: limitCheck.retryAfterSeconds,
+      });
+      return false;
+    }
+    return true;
+  };
 
   // GET /api/contractors
   app.get('/api/contractors', requireAuth, (req, res) => {
@@ -128,6 +143,9 @@ export function registerContractorRoutes(
         return res.status(403).json({
           error: 'Brak uprawnień do importu kontrahentów.',
         });
+      }
+      if (!checkDirectoryBulkLimit(caller.id, res)) {
+        return;
       }
       if (hasForbiddenKeys(req.body)) {
         return res
@@ -247,6 +265,9 @@ export function registerContractorRoutes(
         return res.status(403).json({
           error: 'Brak uprawnień do scalania kontrahentów.',
         });
+      }
+      if (!checkDirectoryBulkLimit(caller.id, res)) {
+        return;
       }
       if (hasForbiddenKeys(req.body)) {
         return res

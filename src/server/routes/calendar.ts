@@ -6,6 +6,7 @@ import { can } from '../../utils/permissions.js';
 import { ServerConfig } from '../config.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
 import { SessionStore } from '../sessions.js';
+import { getClientIp, SecurityContext } from '../security.js';
 import { logger } from '../logger.js';
 
 function computeLastModifiedMs(tasks: IcsTask[], stateUpdatedAt?: string): number {
@@ -69,10 +70,24 @@ function sendIcsWithCaching(
 
 export function registerCalendarRoutes(
   app: express.Express,
-  deps: { config: ServerConfig; stateStore: StateStore; sessionStore: SessionStore }
+  deps: { config: ServerConfig; stateStore: StateStore; sessionStore: SessionStore; security: SecurityContext }
 ): void {
-  const { config, stateStore, sessionStore } = deps;
+  const { config, stateStore, sessionStore, security } = deps;
   const { requireAuth } = sessionStore;
+  const { calendarFeedIpLimiter } = security;
+
+  const limitCalendarFeed: express.RequestHandler = (req, res, next) => {
+    const clientIp = getClientIp(req);
+    const ipCheck = calendarFeedIpLimiter.hit(clientIp);
+    if (!ipCheck.allowed) {
+      res.setHeader('Retry-After', ipCheck.retryAfterSeconds.toString());
+      return res.status(429).json({
+        error: 'Zbyt wiele żądań do kalendarza z tego adresu IP. Spróbuj ponownie później.',
+        retryAfter: ipCheck.retryAfterSeconds,
+      });
+    }
+    return next();
+  };
 
   function getUserByCalendarToken(token: string) {
     if (!token || typeof token !== 'string') return null;
@@ -165,16 +180,16 @@ export function registerCalendarRoutes(
   });
 
   // Stare publiczne adresy bez tokenu zwracają 404 Not Found
-  app.get('/api/calendar/all.ics', (_req, res) => {
+  app.get('/api/calendar/all.ics', limitCalendarFeed, (_req, res) => {
     res.status(404).type('text/plain; charset=utf-8').send('Not Found: Dostęp do kalendarza wymaga prywatnego tokenu subskrypcji.');
   });
 
-  app.get('/api/calendar/user/:userId.ics', (_req, res) => {
+  app.get('/api/calendar/user/:userId.ics', limitCalendarFeed, (_req, res) => {
     res.status(404).type('text/plain; charset=utf-8').send('Not Found: Dostęp do kalendarza wymaga prywatnego tokenu subskrypcji.');
   });
 
   // RFC 5545 iCalendar feed dla wszystkich zadań (z tokenem w URL, przefiltrowany wg uprawnień właściciela tokenu)
-  app.get('/api/calendar/:token/all.ics', (req, res) => {
+  app.get('/api/calendar/:token/all.ics', limitCalendarFeed, (req, res) => {
     const appState = stateStore.ensureStateStructure();
     const { token } = req.params;
     const user = getUserByCalendarToken(token);
@@ -213,7 +228,7 @@ export function registerCalendarRoutes(
   });
 
   // RFC 5545 iCalendar feed dla konkretnego użytkownika (z tokenem w URL)
-  app.get('/api/calendar/:token/user/:userId.ics', (req, res) => {
+  app.get('/api/calendar/:token/user/:userId.ics', limitCalendarFeed, (req, res) => {
     const appState = stateStore.ensureStateStructure();
     const { token, userId } = req.params;
     const authUser = getUserByCalendarToken(token);

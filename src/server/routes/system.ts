@@ -16,7 +16,7 @@ import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore, sanitizeUser } fr
 import { SessionStore } from '../sessions.js';
 import { SettingsService } from '../settings.js';
 import { logger } from '../logger.js';
-import { getClientIp } from '../security.js';
+import { getClientIp, SecurityContext } from '../security.js';
 import { buildStateCacheKey, StateResponseCache } from '../stateResponseCache.js';
 import { validateImportedState } from '../../utils/stateImportValidation.js';
 import { sanitizeImportedCompanies } from './companies.js';
@@ -53,6 +53,7 @@ export function registerSystemRoutes(
     config: ServerConfig;
     stateStore: StateStore;
     sessionStore: SessionStore;
+    security: SecurityContext;
     settingsService?: SettingsService;
     diskStatusCheckOverride?: () => Promise<DiskStatus | null>;
     getBackupTargetStatuses?: () => BackupTargetHealthSummary[];
@@ -62,11 +63,14 @@ export function registerSystemRoutes(
     config,
     stateStore,
     sessionStore,
+    security,
     settingsService,
     diskStatusCheckOverride,
     getBackupTargetStatuses,
   } = deps;
   const { requireAuth, requireAdmin } = sessionStore;
+  const { stateImportLimiter } = security;
+  const stateImportJsonParser = express.json({ limit: '10mb' });
 
   let backupStatusCache: { data: any; cachedAt: number } | null = null;
   let serverUpdateCache: UpdateCheckCache | null = null;
@@ -170,18 +174,33 @@ export function registerSystemRoutes(
     return res.end(entry.rawBuffer);
   });
 
-  // POST /api/state: WYŁĄCZNIE dla Administratora (import/przywracanie kopii z walidacją If-Match)
-  app.post('/api/state', requireAuth, async (req, res) => {
-    try {
-      const appState = stateStore.ensureStateStructure();
+  // POST /api/state: WYŁĄCZNIE dla Administratora (autoryzacja, rola i limit PRZED parsowaniem treści do 10 MB)
+  app.post(
+    '/api/state',
+    requireAuth,
+    (req, res, next) => {
       const caller = (req as any).user;
-      const incoming = req.body;
-
-      if (caller.role !== 'admin') {
+      if (caller?.role !== 'admin') {
         return res.status(403).json({
           error: 'Modyfikacja całego stanu aplikacji jest dozwolona wyłącznie dla Administratora (import/przywracanie kopii).',
         });
       }
+      const limitCheck = stateImportLimiter.hit(caller.id);
+      if (!limitCheck.allowed) {
+        res.setHeader('Retry-After', limitCheck.retryAfterSeconds.toString());
+        return res.status(429).json({
+          error: 'Przekroczono limit operacji importu/przywracania stanu aplikacji (maks. 10 na godzinę). Spróbuj ponownie później.',
+          retryAfter: limitCheck.retryAfterSeconds,
+        });
+      }
+      return next();
+    },
+    stateImportJsonParser,
+    async (req, res) => {
+    try {
+      const appState = stateStore.ensureStateStructure();
+      const caller = (req as any).user;
+      const incoming = req.body;
 
       const incomingObj =
         incoming && typeof incoming === 'object' && !Array.isArray(incoming)

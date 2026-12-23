@@ -22,6 +22,7 @@ import { formatSmtpErrorPolish, MailerService } from '../mailer.js';
 import {
   SecurityContext,
   getClientIp,
+  maskCalendarTokenInPath,
   verifyAndMigratePassword,
 } from '../security.js';
 import { SessionStore } from '../sessions.js';
@@ -271,7 +272,7 @@ export function registerAdminSettingsRoutes(
             .record('origin_blocked', {
               ip: getClientIp(req),
               userAgent: (req.headers['user-agent'] || '').slice(0, 100),
-              details: { origin: String(rawOrigin).slice(0, 150), host: effectiveHost, path: req.path },
+              details: { origin: String(rawOrigin).slice(0, 150), host: effectiveHost, path: maskCalendarTokenInPath(req.originalUrl || req.path) },
             })
             .catch(() => {});
           return res.status(403).json({ error: 'Niedozwolone źródło żądania' });

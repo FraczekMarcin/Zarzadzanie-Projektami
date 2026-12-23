@@ -276,7 +276,7 @@ describe('P148 – wyrównanie czasu logowania, enumeracja kont i porównania st
     expect(lockedRes.status).toBe(429);
   });
 
-  it('wykonuje porównania stałoczasowe dla timingSafeEqualStrings, starych haseł i SETUP_TOKEN', async () => {
+  it('wykonuje porównania stałoczasowe dla timingSafeEqualStrings i SETUP_TOKEN oraz odrzuca stare formaty haseł', async () => {
     const tseSpy = vi.spyOn(crypto, 'timingSafeEqual');
 
     expect(timingSafeEqualStrings('abc', 'abc')).toBe(true);
@@ -284,41 +284,30 @@ describe('P148 – wyrównanie czasu logowania, enumeracja kont i porównania st
     expect(timingSafeEqualStrings('krotki', 'duzo-dluzszy-ciag-znakow')).toBe(false);
     expect(tseSpy).toHaveBeenCalledTimes(3);
 
-    // verifyAndMigratePassword: sha256:, surowy hex oraz hasło jawne (z migracją do scrypt)
+    // P156: verifyAndMigratePassword odrzuca sha256:, surowy hex oraz hasło jawne (bez migracji)
+    const saveMock = vi.fn(async () => {});
     const mockStateStore = {
-      saveStateAtomicAsync: vi.fn(async () => {}),
+      saveStateAtomicAsync: saveMock,
     } as unknown as StateStore;
 
-    const shaUser: any = {
-      id: 'u-sha',
-      passwordHash: `sha256:${legacySha256('StareHasloSha2026!')}`,
-    };
-    tseSpy.mockClear();
+    const shaHash = `sha256:${legacySha256('StareHasloSha2026!')}`;
+    const shaUser: any = { id: 'u-sha', passwordHash: shaHash };
     expect(await verifyAndMigratePassword(shaUser, 'ZleHaslo', mockStateStore)).toBe(false);
-    expect(tseSpy).toHaveBeenCalled();
-    expect(shaUser.passwordHash.startsWith('sha256:')).toBe(true);
+    expect(await verifyAndMigratePassword(shaUser, 'StareHasloSha2026!', mockStateStore)).toBe(false);
+    expect(await verifyAndMigratePassword(shaUser, shaHash, mockStateStore)).toBe(false);
+    expect(shaUser.passwordHash).toBe(shaHash);
 
-    tseSpy.mockClear();
-    expect(await verifyAndMigratePassword(shaUser, 'StareHasloSha2026!', mockStateStore)).toBe(true);
-    expect(tseSpy).toHaveBeenCalled();
-    expect(shaUser.passwordHash.startsWith('scrypt$')).toBe(true);
+    const rawHex = legacySha256('StareHasloHex2026!');
+    const rawHexUser: any = { id: 'u-hex', passwordHash: rawHex };
+    expect(await verifyAndMigratePassword(rawHexUser, 'StareHasloHex2026!', mockStateStore)).toBe(false);
+    expect(await verifyAndMigratePassword(rawHexUser, rawHex, mockStateStore)).toBe(false);
+    expect(rawHexUser.passwordHash).toBe(rawHex);
 
-    const rawHexUser: any = {
-      id: 'u-hex',
-      passwordHash: legacySha256('StareHasloHex2026!'),
-    };
-    expect(await verifyAndMigratePassword(rawHexUser, 'StareHasloHex2026!', mockStateStore)).toBe(true);
-    expect(rawHexUser.passwordHash.startsWith('scrypt$')).toBe(true);
-
-    const plainUser: any = {
-      id: 'u-plain',
-      password: 'JawneHasloLegacy2026!',
-    };
-    tseSpy.mockClear();
-    expect(await verifyAndMigratePassword(plainUser, 'JawneHasloLegacy2026!', mockStateStore)).toBe(true);
-    expect(tseSpy).toHaveBeenCalled();
-    expect(plainUser.passwordHash.startsWith('scrypt$')).toBe(true);
-    expect(plainUser.password).toBeUndefined();
+    const plainUser: any = { id: 'u-plain', password: 'JawneHasloLegacy2026!' };
+    expect(await verifyAndMigratePassword(plainUser, 'JawneHasloLegacy2026!', mockStateStore)).toBe(false);
+    expect(plainUser.password).toBe('JawneHasloLegacy2026!');
+    expect(plainUser.passwordHash).toBeUndefined();
+    expect(saveMock).not.toHaveBeenCalled();
 
     // SETUP_TOKEN porównywany przez crypto.timingSafeEqual (także przy różnej długości)
     ctx = await startTestServer({ setupToken: 'bardzo-tajny-token-p148' });
@@ -364,7 +353,7 @@ describe('P148 – wyrównanie czasu logowania, enumeracja kont i porównania st
     expect(tseSpy).toHaveBeenCalled();
   });
 
-  it('przelicza konta ze starym formatem hasła i loguje jedno ostrzeżenie bez wrażliwych danych przy starcie, nie blokując logowania', async () => {
+  it('przelicza konta ze starym formatem hasła i loguje jedno ostrzeżenie bez wrażliwych danych przy starcie, odrzucając stare logowanie', async () => {
     const scryptHash = await hashPasswordScrypt('Haslo-Scrypt-2026!');
     const legacyPlainPassword = 'Tajne-Jawne-Haslo-Nie-Loguj!';
     const legacyShaPassword = 'Tajne-Sha-Haslo-Nie-Loguj!';
@@ -392,7 +381,7 @@ describe('P148 – wyrównanie czasu logowania, enumeracja kont i porównania st
     expect(legacyWarnings).toHaveLength(1);
     const warningText = String(legacyWarnings[0][0]);
     expect(warningText).toContain('2');
-    expect(warningText).toMatch(/zalogować|zresetować/i);
+    expect(warningText).toMatch(/resetu|zresetować/i);
     expect(warningText).not.toContain('usr-sha-secret');
     expect(warningText).not.toContain('usr-plain-secret');
     expect(warningText).not.toContain('sha.secret@pracownia.pl');
@@ -400,7 +389,7 @@ describe('P148 – wyrównanie czasu logowania, enumeracja kont i porównania st
     expect(warningText).not.toContain(legacyPlainPassword);
     expect(warningText).not.toContain(legacyShaValue);
 
-    // Logowanie konta ze starym hasłem nie jest zablokowane i migruje je do scrypt
+    // Logowanie konta ze starym hasłem jest odrzucane z odpowiedzią 401 i bez zmiany konta w pliku
     const loginRes = await fetch(`${ctx.baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -409,13 +398,15 @@ describe('P148 – wyrównanie czasu logowania, enumeracja kont i porównania st
         password: legacyShaPassword,
       }),
     });
-    expect(loginRes.status).toBe(200);
+    expect(loginRes.status).toBe(401);
+    const loginBody = await loginRes.json();
+    expect(loginBody).toEqual({ error: 'Nieprawidłowy adres e-mail lub hasło' });
     await new Promise((r) => setTimeout(r, 80));
     const savedState = JSON.parse(
       fs.readFileSync(path.join(ctx.dataDir, 'app_state.json'), 'utf8')
     );
-    const migratedUser = savedState.users.find((u: any) => u.id === 'usr-sha-secret');
-    expect(migratedUser.passwordHash.startsWith('scrypt$')).toBe(true);
+    const unchangedUser = savedState.users.find((u: any) => u.id === 'usr-sha-secret');
+    expect(unchangedUser.passwordHash).toBe(legacyShaValue);
 
     // Restart gdy wszystkie konta są w scrypt -> brak ostrzeżenia
     await ctx.close();

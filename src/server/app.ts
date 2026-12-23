@@ -76,7 +76,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     const legacyPasswordCount = countLegacyPasswordUsers(ensuredBootState.users);
     if (legacyPasswordCount > 0) {
       logger.warn(
-        `[Server Auth] Wykryto konta ze starym formatem hasła (SHA-256 lub jawne): ${legacyPasswordCount}. Zalecenie: użytkownicy powinni się zalogować lub zresetować hasło, aby zmigrować hasła do formatu scrypt.`
+        `[Server Auth] Wykryto konta ze starym formatem hasła (SHA-256 lub jawne): ${legacyPasswordCount}. Logowanie tymi hasłami nie jest już obsługiwane — konta wymagają resetu hasła (przez e-mail lub administratora) do formatu scrypt.`
       );
     }
     const bootTaskStatuses = ensuredBootState.variables?.taskStatuses;
@@ -278,6 +278,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
       config,
       stateStore,
       sessionStore,
+      security,
       settingsService,
       diskStatusCheckOverride: options.diskStatusCheckOverride,
       getBackupTargetStatuses: () => backupService.getTargetHealthSummaries(),
@@ -299,12 +300,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CreateA
     registerCompanyRoutes(app, { stateStore, sessionStore });
     registerVatLimitRoutes(app, { stateStore, sessionStore, security });
     registerEconomyRoutes(app, { stateStore, sessionStore });
-    registerClientRoutes(app, { stateStore, sessionStore });
-    registerContractorRoutes(app, { stateStore, sessionStore, contractorReminderService });
+    registerClientRoutes(app, { stateStore, sessionStore, security });
+    registerContractorRoutes(app, { stateStore, sessionStore, security, contractorReminderService });
     registerTrashRoutes(app, { stateStore, sessionStore, settingsService });
     registerCommentRoutes(app, { stateStore, sessionStore });
     registerUserRoutes(app, { config, stateStore, sessionStore, security, trustedDevicesService });
-    registerCalendarRoutes(app, { config, stateStore, sessionStore });
+    registerCalendarRoutes(app, { config, stateStore, sessionStore, security });
     registerGoogleSyncRoutes(app, { googleSync, sessionStore });
     registerAdminSettingsRoutes(app, {
       stateStore,

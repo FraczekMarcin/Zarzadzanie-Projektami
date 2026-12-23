@@ -6,6 +6,7 @@ import { createRateLimiter, RateLimiter } from '../utils/rateLimit.js';
 import { SecurityLog } from '../utils/securityLog.js';
 import {
   DEV_EMBED_FRAME_ANCESTORS,
+  DUMMY_SCRYPT_HASH,
   isOriginAllowedByEmbedList,
   ServerConfig,
 } from './config.js';
@@ -45,6 +46,9 @@ export interface SecurityContext {
   weeklySummaryPreviewLimiter: RateLimiter;
   deviceLoginIpLimiter: RateLimiter;
   tenderWriteLimiter: RateLimiter;
+  calendarFeedIpLimiter: RateLimiter;
+  stateImportLimiter: RateLimiter;
+  directoryBulkOpLimiter: RateLimiter;
   passwordResetTokens: Map<string, PasswordResetToken>;
   passwordResetEmailAttempts: Map<string, EmailResetAttempts>;
   isRateLimited: (account: string, clientIp: string) => boolean;
@@ -392,50 +396,35 @@ export async function verifyAndMigratePassword(
 ): Promise<boolean> {
   if (!user) return false;
   const stored = user.passwordHash || user.password;
-  if (typeof stored !== 'string' || !stored) return false;
-
-  if (stored.startsWith('scrypt$')) {
-    const isValid = await verifyPasswordScrypt(password, stored);
-    if (!isValid) return false;
-    if (!isScryptHashCurrent(stored)) {
-      try {
-        const newHash = await hashPasswordScrypt(password);
-        user.passwordHash = newHash;
-        delete user.password;
-        stateStore.saveStateAtomicAsync();
-        logger.info(`[Server Auth] Podniesiono parametry hasha hasła użytkownika (${user.id}) do bieżącego scrypt.`);
-      } catch (migErr) {
-        logger.error('[Server Auth] Błąd podnoszenia parametrów hasha scrypt:', migErr);
-      }
-    }
-    return true;
+  if (typeof stored !== 'string' || !stored || !parseScryptHash(stored)) {
+    await verifyPasswordScrypt(password, DUMMY_SCRYPT_HASH);
+    return false;
   }
 
-  const trimmedPassword = password.trim();
-  const LEGACY_SALT = 'zarzadzanie_projektami_salt_2026';
-  const salted = `${LEGACY_SALT}:${trimmedPassword}:${LEGACY_SALT}`;
-  const sha256Hex = crypto.createHash('sha256').update(salted).digest('hex');
-  const expectedSha = 'sha256:' + sha256Hex;
-
-  const matchExpectedSha = timingSafeEqualStrings(stored, expectedSha);
-  const matchShaHex = timingSafeEqualStrings(stored, sha256Hex);
-  const matchPlain = timingSafeEqualStrings(stored, trimmedPassword);
-  const isMatch = matchExpectedSha || matchShaHex || matchPlain;
-
-  if (isMatch) {
+  const isValid = await verifyPasswordScrypt(password, stored);
+  if (!isValid) return false;
+  if (!isScryptHashCurrent(stored)) {
     try {
-      const newHash = await hashPasswordScrypt(trimmedPassword);
+      const newHash = await hashPasswordScrypt(password);
       user.passwordHash = newHash;
       delete user.password;
       stateStore.saveStateAtomicAsync();
-      logger.info(`[Server Auth] Zmigrowano hasło użytkownika (${user.id}) z SHA-256 do scrypt.`);
+      logger.info(`[Server Auth] Podniesiono parametry hasha hasła użytkownika (${user.id}) do bieżącego scrypt.`);
     } catch (migErr) {
-      logger.error('[Server Auth] Błąd migracji hasła do scrypt:', migErr);
+      logger.error('[Server Auth] Błąd podnoszenia parametrów hasha scrypt:', migErr);
     }
-    return true;
   }
+  return true;
+}
 
-  return false;
+export function maskCalendarTokenInPath(rawPath: string): string {
+  if (!rawPath || typeof rawPath !== 'string') return '';
+  const queryIdx = rawPath.indexOf('?');
+  const pathPart = queryIdx === -1 ? rawPath : rawPath.slice(0, queryIdx);
+  return pathPart.replace(
+    /^(\/api\/calendar\/)(?!token(?:\/|$)|all\.ics$|user\/)[^/]+(\/.*|$)/i,
+    (_match, prefix: string, rest: string) => `${prefix}***${rest}`
+  );
 }
 
 export function applyCoreMiddleware(
@@ -462,7 +451,7 @@ export function applyCoreMiddleware(
       const durationMs = Date.now() - startTime;
       const status = res.statusCode;
       if (status >= 400 || durationMs > 500) {
-        logger.info(`[API] ${req.method} ${reqPath} ${status} ${durationMs}ms`);
+        logger.info(`[API] ${req.method} ${maskCalendarTokenInPath(reqPath)} ${status} ${durationMs}ms`);
       }
     });
 
@@ -539,13 +528,12 @@ export function applyCoreMiddleware(
     next();
   });
 
-  // Ograniczenie rozmiaru JSON: domyślnie 100kb, dla POST /api/state 10mb
+  // Ograniczenie rozmiaru JSON: domyślnie 100kb; dla POST /api/state parser 10mb uruchamiany jest dopiero po autoryzacji admina
   const json100kb = express.json({ limit: '100kb' });
-  const json10mb = express.json({ limit: '10mb' });
 
   app.use((req, res, next) => {
     if (req.method === 'POST' && req.path === '/api/state') {
-      return json10mb(req, res, next);
+      return next();
     }
     return json100kb(req, res, next);
   });
@@ -621,7 +609,7 @@ export function applyCoreMiddleware(
         details: {
           origin: hasOrigin ? String(rawOrigin).slice(0, 150) : '',
           host: effectiveHost,
-          path: req.path,
+          path: maskCalendarTokenInPath(req.originalUrl || `${req.baseUrl}${req.path}`),
           ...(secFetchSite ? { secFetchSite } : {}),
         },
       }).catch(() => {});
@@ -645,6 +633,9 @@ export function createSecurityContext(): SecurityContext {
   const weeklySummaryPreviewLimiter = createRateLimiter({ max: 3, windowMs: 60 * 60 * 1000 });
   const deviceLoginIpLimiter = createRateLimiter({ max: 20, windowMs: 15 * 60 * 1000 });
   const tenderWriteLimiter = createRateLimiter({ max: 60, windowMs: 60 * 60 * 1000 });
+  const calendarFeedIpLimiter = createRateLimiter({ max: 60, windowMs: 15 * 60 * 1000 });
+  const stateImportLimiter = createRateLimiter({ max: 10, windowMs: 60 * 60 * 1000 });
+  const directoryBulkOpLimiter = createRateLimiter({ max: 30, windowMs: 60 * 60 * 1000 });
 
   const failedLogins = new Map<string, FailedLoginRec>();
   const passwordResetTokens = new Map<string, PasswordResetToken>();
@@ -747,6 +738,9 @@ export function createSecurityContext(): SecurityContext {
     weeklySummaryPreviewLimiter.destroy();
     deviceLoginIpLimiter.destroy();
     tenderWriteLimiter.destroy();
+    calendarFeedIpLimiter.destroy();
+    stateImportLimiter.destroy();
+    directoryBulkOpLimiter.destroy();
   }
 
   return {
@@ -762,6 +756,9 @@ export function createSecurityContext(): SecurityContext {
     weeklySummaryPreviewLimiter,
     deviceLoginIpLimiter,
     tenderWriteLimiter,
+    calendarFeedIpLimiter,
+    stateImportLimiter,
+    directoryBulkOpLimiter,
     passwordResetTokens,
     passwordResetEmailAttempts,
     isRateLimited,
