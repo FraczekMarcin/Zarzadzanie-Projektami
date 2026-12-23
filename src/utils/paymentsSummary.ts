@@ -82,6 +82,7 @@ export interface BuildPaymentsSummaryParams {
 export interface BuildPaymentsSummaryResult {
   payments: PaymentEntry[];
   summary: PaymentsSummary;
+  availableYears: number[];
 }
 
 function isRealCalendarDate(year: number, month: number, day: number): boolean {
@@ -339,6 +340,18 @@ export function buildPaymentsSummary(
     typeof firmaId === 'string' && firmaId.trim() ? firmaId.trim() : null;
 
   const payments: PaymentEntry[] = [];
+  const availableYearsSet = new Set<number>();
+  const todayYear = Number(resolvedToday.slice(0, 4));
+  if (Number.isInteger(todayYear) && todayYear >= 1900 && todayYear <= 2999) {
+    availableYearsSet.add(todayYear);
+  }
+
+  const recordEntryYear = (isoDate: string) => {
+    const yr = Number(isoDate.slice(0, 4));
+    if (Number.isInteger(yr) && yr >= 1900 && yr <= 2999) {
+      availableYearsSet.add(yr);
+    }
+  };
 
   if (Array.isArray(projects)) {
     for (const project of projects) {
@@ -353,10 +366,11 @@ export function buildPaymentsSummary(
           ? project.companyId.trim()
           : null;
 
+      let matchesCompanyFilter = true;
       if (normalizedCompanyFilter === 'none') {
-        if (rawCompanyId !== null) continue;
+        matchesCompanyFilter = rawCompanyId === null;
       } else if (normalizedCompanyFilter !== null) {
-        if (rawCompanyId !== normalizedCompanyFilter) continue;
+        matchesCompanyFilter = rawCompanyId === normalizedCompanyFilter;
       }
 
       const company = rawCompanyId ? companiesById.get(rawCompanyId) : undefined;
@@ -383,6 +397,8 @@ export function buildPaymentsSummary(
             projectNumber
           );
           if (!entry) continue;
+          recordEntryYear(entry.data);
+          if (!matchesCompanyFilter) continue;
           if (entry.data < od || entry.data > doDate) continue;
           if (kierunek && entry.kierunek !== kierunek) continue;
           if (status && entry.status !== status) continue;
@@ -402,6 +418,8 @@ export function buildPaymentsSummary(
             projectNumber
           );
           if (!entry) continue;
+          recordEntryYear(entry.data);
+          if (!matchesCompanyFilter) continue;
           if (entry.data < od || entry.data > doDate) continue;
           if (kierunek && entry.kierunek !== kierunek) continue;
           if (status && entry.status !== status) continue;
@@ -410,6 +428,8 @@ export function buildPaymentsSummary(
       }
     }
   }
+
+  const availableYears = Array.from(availableYearsSet).sort((a, b) => b - a);
 
   payments.sort((a, b) => {
     const dateCmp = a.data.localeCompare(b.data);
@@ -476,5 +496,5 @@ export function buildPaymentsSummary(
     wgFirm,
   };
 
-  return { payments, summary };
+  return { payments, summary, availableYears };
 }

@@ -165,11 +165,28 @@ test.describe.serial('P141: Ekonomia — płatności i zestawienie (E2E)', () =>
             paidAt: `${currentYear}-01-12`,
           },
           {
+            id: 'tr-paid-later',
+            title: 'Druga Potwierdzona',
+            amountNet: 3_000,
+            amountGross: 3_690,
+            dueDate: `${currentYear}-02-10`,
+            isPaid: true,
+            paidAt: `${currentYear}-02-10`,
+          },
+          {
             id: 'tr-overdue',
             title: 'Rata Zaległa Alfa',
             amountNet: 4_000,
             amountGross: 4_920,
             dueDate: `${currentYear}-01-02`,
+            isPaid: false,
+          },
+          {
+            id: 'tr-overdue-later',
+            title: 'Rata Zaległa Nowsza',
+            amountNet: 1_500,
+            amountGross: 1_845,
+            dueDate: `${currentYear}-01-10`,
             isPaid: false,
           },
           {
@@ -179,6 +196,15 @@ test.describe.serial('P141: Ekonomia — płatności i zestawienie (E2E)', () =>
             amountGross: 7_380,
             dueDate: `${currentYear}-12-30`,
             isPaid: false,
+          },
+          {
+            id: 'tr-prev-year',
+            title: 'Płatność Zeszły Rok',
+            amountNet: 5_000,
+            amountGross: 6_150,
+            dueDate: `${currentYear - 1}-05-15`,
+            isPaid: true,
+            paidAt: `${currentYear - 1}-05-15`,
           },
         ],
       }),
@@ -190,7 +216,7 @@ test.describe.serial('P141: Ekonomia — płatności i zestawienie (E2E)', () =>
       body: JSON.stringify({
         name: 'Projekt Beta E2E',
         companyId: compBId,
-        startDate: `${currentYear}-01-01`,
+        startDate: `${currentYear - 2}-01-01`,
         dueDate: `${currentYear}-12-31`,
         projectValue: 10_000,
         costs: [
@@ -205,9 +231,51 @@ test.describe.serial('P141: Ekonomia — płatności i zestawienie (E2E)', () =>
             status: 'planned',
             isPaid: false,
           },
+          {
+            id: 'cost-b-old-year',
+            title: 'Archiwalny Koszt Beta',
+            category: 'mapa',
+            amountNet: 1_000,
+            amountGross: 1_230,
+            date: `${currentYear - 2}-08-20`,
+            dueDate: `${currentYear - 2}-08-20`,
+            status: 'planned',
+            isPaid: false,
+          },
         ],
       }),
     });
+
+    // Uprawnienia do economy.view wyłącznie dla przypisanej firmy (do testu izolacji lat)
+    const permRes = await fetch(`${baseUrl}/api/admin/permissions`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        companyMemberPermissions: ['economy.view'],
+        currentPassword: ADMIN_PASS,
+      }),
+    });
+    if (!permRes.ok) throw new Error(`permissions update failed: ${permRes.status}`);
+
+    const userRes = await fetch(`${baseUrl}/api/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Scoped Alfa P162',
+        email: 'scoped.p162.e2e@example.pl',
+        password: ADMIN_PASS,
+        role: 'viewer',
+      }),
+    });
+    if (!userRes.ok) throw new Error(`create scoped user failed: ${userRes.status}`);
+    const scopedUserId = (await userRes.json()).user.id as string;
+
+    const accessRes = await fetch(`${baseUrl}/api/admin/users/${scopedUserId}/access`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ companyIds: [compAId] }),
+    });
+    if (!accessRes.ok) throw new Error(`assign scoped user company failed: ${accessRes.status}`);
   });
 
   test.afterAll(async () => {
@@ -323,5 +391,145 @@ test.describe.serial('P141: Ekonomia — płatności i zestawienie (E2E)', () =>
           .analyze()
       ).violations
     ).toEqual([]);
+  });
+
+  test('P162: sortuje listy domyślnie od najnowszej, przełącza kierunek na desktopie i wąskim ekranie, obsługuje wyszukiwalny wybór roku i „Niestandardowy” oraz izoluje lata firm', async ({
+    page,
+  }) => {
+    const getRowIds = async (tableTestId: string): Promise<string[]> => {
+      return page
+        .getByTestId(tableTestId)
+        .locator('button[data-payment-id]')
+        .evaluateAll((els) => els.map((el) => el.getAttribute('data-payment-id') || ''));
+    };
+
+    await loginThroughUi(page, baseUrl);
+    await page.getByRole('button', { name: 'Ekonomia' }).click();
+    await expect(page.getByTestId('economy-payments-section')).toBeVisible();
+
+    // 1. Domyślne sortowanie od najnowszej (Zaległe i Zaplanowane)
+    expect(await getRowIds('economy-payments-overdue-table')).toEqual([
+      'tr-overdue-later',
+      'tr-overdue',
+    ]);
+    expect(await getRowIds('economy-payments-planned-table')).toEqual([
+      'tr-plan',
+      'cost-b-plan',
+    ]);
+
+    const overdueSortBtn = page.getByTestId('economy-payments-overdue-table-sort-date');
+    await expect(overdueSortBtn).toHaveAttribute('data-sort-direction', 'desc');
+    await expect(overdueSortBtn).toHaveAttribute(
+      'aria-label',
+      'Sortowanie według daty: od najnowszych. Przełącz na od najstarszych.'
+    );
+
+    // 2. Przełączenie na od najstarszych na desktopie
+    await overdueSortBtn.click();
+    await expect(overdueSortBtn).toHaveAttribute('data-sort-direction', 'asc');
+    await expect(overdueSortBtn).toHaveAttribute(
+      'aria-label',
+      'Sortowanie według daty: od najstarszych. Przełącz na od najnowszych.'
+    );
+    expect(await getRowIds('economy-payments-overdue-table')).toEqual([
+      'tr-overdue',
+      'tr-overdue-later',
+    ]);
+    expect(await getRowIds('economy-payments-planned-table')).toEqual([
+      'cost-b-plan',
+      'tr-plan',
+    ]);
+
+    // 3. Zakładka Wykonane (potwierdzone) — ten sam przełącznik kierunku i powrót na desc
+    await page.getByTestId('economy-payments-tab-confirmed').click();
+    expect(await getRowIds('economy-payments-confirmed-table')).toEqual([
+      'tr-paid',
+      'tr-paid-later',
+    ]);
+    const confirmedSortBtn = page.getByTestId('economy-payments-confirmed-table-sort-date');
+    await confirmedSortBtn.click();
+    await expect(confirmedSortBtn).toHaveAttribute('data-sort-direction', 'desc');
+    expect(await getRowIds('economy-payments-confirmed-table')).toEqual([
+      'tr-paid-later',
+      'tr-paid',
+    ]);
+
+    // 4. Wybór roku z wyszukiwaniem (SearchableSelect)
+    const yearInput = page.getByTestId('economy-payments-filter-year');
+    await expect(yearInput).toHaveValue(String(currentYear));
+    await yearInput.click();
+    const listbox = page.getByRole('listbox', { name: 'Opcje wyboru' });
+    await expect(listbox).toBeVisible();
+    const optionValues = await listbox
+      .getByRole('option')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-value') || ''));
+    expect(optionValues).toEqual([
+      String(currentYear),
+      String(currentYear - 1),
+      String(currentYear - 2),
+    ]);
+
+    await yearInput.fill(String(currentYear - 1));
+    await listbox.getByRole('option', { name: String(currentYear - 1) }).dispatchEvent('mousedown');
+    await expect(page.getByTestId('economy-payments-filter-from')).toHaveValue(
+      `${currentYear - 1}-01-01`
+    );
+    await expect(page.getByTestId('economy-payments-filter-to')).toHaveValue(
+      `${currentYear - 1}-12-31`
+    );
+    await expect(page.getByTestId('economy-payments-confirmed-table')).toContainText(
+      'Płatność Zeszły Rok'
+    );
+
+    // 5. Ręczna zmiana dat -> „Niestandardowy”
+    await page.getByTestId('economy-payments-filter-from').fill(`${currentYear}-01-01`);
+    await page.getByTestId('economy-payments-filter-to').fill(`${currentYear}-06-30`);
+    await expect(yearInput).toHaveValue('Niestandardowy');
+
+    // Przywróć bieżący rok przez listę Rok i sprawdź przycisk sortowania na wąskim ekranie
+    await yearInput.click();
+    await page
+      .getByRole('listbox', { name: 'Opcje wyboru' })
+      .getByRole('option', { name: String(currentYear) })
+      .dispatchEvent('mousedown');
+    await expect(page.getByTestId('economy-payments-filter-from')).toHaveValue(
+      `${currentYear}-01-01`
+    );
+    await expect(page.getByTestId('economy-payments-filter-to')).toHaveValue(
+      `${currentYear}-12-31`
+    );
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByTestId('economy-payments-tab-upcoming').click();
+    await expect(page.getByTestId('economy-payments-planned-table-sort-date')).toBeHidden();
+    const mobileSortBtn = page.getByTestId('economy-payments-planned-table-sort-date-mobile');
+    await expect(mobileSortBtn).toBeVisible();
+    await expect(mobileSortBtn).toHaveAttribute('data-sort-direction', 'desc');
+    expect(await getRowIds('economy-payments-planned-table')).toEqual([
+      'tr-plan',
+      'cost-b-plan',
+    ]);
+    await mobileSortBtn.click();
+    await expect(mobileSortBtn).toHaveAttribute('data-sort-direction', 'asc');
+    expect(await getRowIds('economy-payments-planned-table')).toEqual([
+      'cost-b-plan',
+      'tr-plan',
+    ]);
+
+    // 6. Izolacja lat dla użytkownika z dostępem tylko do Firmy A (brak currentYear - 2 z Firmy B)
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'scoped.p162.e2e@example.pl', password: ADMIN_PASS }),
+    });
+    expect(loginRes.ok).toBe(true);
+    const scopedCookie = extractCookie(loginRes);
+    const scopedRes = await fetch(`${baseUrl}/api/economy/payments`, {
+      headers: { Cookie: scopedCookie },
+    });
+    expect(scopedRes.status).toBe(200);
+    const scopedJson = await scopedRes.json();
+    expect(scopedJson.availableYears).toEqual([currentYear, currentYear - 1]);
+    expect(scopedJson.availableYears).not.toContain(currentYear - 2);
   });
 });

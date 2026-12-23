@@ -2,6 +2,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownLeft,
+  ArrowUpDown,
   ArrowUpRight,
   Building2,
   CalendarClock,
@@ -21,14 +22,22 @@ import {
   formatPaymentMonthLabel,
   formatPaymentSignedAmount,
   getConfirmedPayments,
+  getYearDateRange,
+  normalizePaymentYears,
+  PAYMENTS_CUSTOM_YEAR_LABEL,
+  PAYMENTS_CUSTOM_YEAR_VALUE,
   PAYMENTS_EMPTY_TEXT,
   resolvePaymentCompanyLabel,
+  resolveSelectedYearValue,
+  sortPaymentsByDate,
   splitUpcomingPayments,
   type PaymentsCompanyFilter,
+  type PaymentsDateSortDirection,
   type PaymentsDirectionFilter,
   type PaymentsViewTab,
 } from '../utils/paymentsUi';
 import { ScrollRegion } from './ScrollRegion';
+import { SearchableSelect, type SearchableSelectOption } from './SearchableSelect';
 
 export interface EconomyPaymentsSectionProps {
   companies: readonly Company[];
@@ -48,6 +57,8 @@ interface PaymentsTableProps {
   isDark: boolean;
   scrollLabel: string;
   testId: string;
+  sortDirection?: PaymentsDateSortDirection;
+  onToggleSort?: () => void;
   onSelectPayment?: (payment: PaymentEntry) => void;
 }
 
@@ -58,41 +69,80 @@ export const PaymentsTable: React.FC<PaymentsTableProps> = ({
   isDark,
   scrollLabel,
   testId,
+  sortDirection,
+  onToggleSort,
   onSelectPayment,
-}) => (
-  <ScrollRegion
-    label={scrollLabel}
-    className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900"
-  >
-    <div data-testid={testId} className="w-full min-w-0">
-      <div
-        aria-hidden="true"
-        className="hidden md:grid md:grid-cols-[6.25rem_minmax(0,1.25fr)_minmax(0,1fr)_6.5rem_minmax(0,1.35fr)_7.5rem] md:items-center md:gap-3 px-3 py-2 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700 text-xs font-semibold"
-      >
-        <span className="whitespace-nowrap">Data</span>
-        <span>Projekt</span>
-        <span>Firma</span>
-        <span className="whitespace-nowrap">Kierunek</span>
-        <span>Opis</span>
-        <span className="text-right whitespace-nowrap">Kwota</span>
-      </div>
-      <ul className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
-        {items.map((item) => {
-          const companyObj = item.firmaId ? companiesById.get(item.firmaId) : undefined;
-          const projectObj = projectsById.get(item.projectId);
-          const isInflow = item.kierunek === 'wplyw';
-          const directionLabel = formatPaymentDirectionLabel(item.kierunek);
+}) => {
+  const effectiveSort: PaymentsDateSortDirection = sortDirection ?? 'desc';
+  const sortAriaLabel =
+    effectiveSort === 'desc'
+      ? 'Sortowanie według daty: od najnowszych. Przełącz na od najstarszych.'
+      : 'Sortowanie według daty: od najstarszych. Przełącz na od najnowszych.';
+  const sortShortLabel =
+    effectiveSort === 'desc' ? 'Data: od najnowszych' : 'Data: od najstarszych';
 
-          return (
-            <li key={`${item.zrodlo}-${item.projectId}-${item.itemId}`}>
-              <button
-                type="button"
-                data-testid={`economy-payment-row-${item.itemId}`}
-                data-payment-id={item.paymentId}
-                data-source-type={item.sourceType}
-                onClick={() => onSelectPayment?.(item)}
-                className="w-full text-left px-3 py-2.5 flex flex-col gap-1.5 md:grid md:grid-cols-[6.25rem_minmax(0,1.25fr)_minmax(0,1fr)_6.5rem_minmax(0,1.35fr)_7.5rem] md:items-center md:gap-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 active:bg-slate-100 dark:active:bg-slate-800 focus-visible:outline-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400 focus-visible:-outline-offset-2 motion-safe:transition-colors motion-reduce:transition-none"
-              >
+  return (
+    <ScrollRegion
+      label={scrollLabel}
+      className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900"
+    >
+      <div data-testid={testId} className="w-full min-w-0">
+        {onToggleSort && (
+          <div className="md:hidden flex items-center justify-between px-3 py-2 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              data-testid={`${testId}-sort-date-mobile`}
+              data-sort-direction={effectiveSort}
+              aria-label={sortAriaLabel}
+              onClick={onToggleSort}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 rounded px-1.5 py-0.5 -mx-1.5 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 focus-visible:outline-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400"
+            >
+              <span>{sortShortLabel}</span>
+              <ArrowUpDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+        <div
+          className="hidden md:grid md:grid-cols-[6.75rem_minmax(0,1.25fr)_minmax(0,1fr)_6.5rem_minmax(0,1.35fr)_7.5rem] md:items-center md:gap-3 px-3 py-2 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700 text-xs font-semibold"
+        >
+          {onToggleSort ? (
+            <button
+              type="button"
+              data-testid={`${testId}-sort-date`}
+              data-sort-direction={effectiveSort}
+              aria-label={sortAriaLabel}
+              onClick={onToggleSort}
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1 -mx-1 py-0.5 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 text-left font-semibold text-slate-800 dark:text-slate-100 focus-visible:outline-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400 w-fit"
+            >
+              <span>Data</span>
+              <ArrowUpDown className="w-3 h-3 shrink-0" aria-hidden="true" />
+            </button>
+          ) : (
+            <span className="whitespace-nowrap">Data</span>
+          )}
+          <span>Projekt</span>
+          <span>Firma</span>
+          <span className="whitespace-nowrap">Kierunek</span>
+          <span>Opis</span>
+          <span className="text-right whitespace-nowrap">Kwota</span>
+        </div>
+        <ul className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+          {items.map((item) => {
+            const companyObj = item.firmaId ? companiesById.get(item.firmaId) : undefined;
+            const projectObj = projectsById.get(item.projectId);
+            const isInflow = item.kierunek === 'wplyw';
+            const directionLabel = formatPaymentDirectionLabel(item.kierunek);
+
+            return (
+              <li key={`${item.zrodlo}-${item.projectId}-${item.itemId}`}>
+                <button
+                  type="button"
+                  data-testid={`economy-payment-row-${item.itemId}`}
+                  data-payment-id={item.paymentId}
+                  data-source-type={item.sourceType}
+                  onClick={() => onSelectPayment?.(item)}
+                  className="w-full text-left px-3 py-2.5 flex flex-col gap-1.5 md:grid md:grid-cols-[6.75rem_minmax(0,1.25fr)_minmax(0,1fr)_6.5rem_minmax(0,1.35fr)_7.5rem] md:items-center md:gap-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 active:bg-slate-100 dark:active:bg-slate-800 focus-visible:outline-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400 focus-visible:-outline-offset-2 motion-safe:transition-colors motion-reduce:transition-none"
+                >
                 <span className="flex items-center justify-between gap-2 md:contents">
                   <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
                     {item.data}
@@ -163,9 +213,10 @@ export const PaymentsTable: React.FC<PaymentsTableProps> = ({
           );
         })}
       </ul>
-    </div>
-  </ScrollRegion>
-);
+      </div>
+    </ScrollRegion>
+  );
+};
 
 export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
   companies,
@@ -187,11 +238,13 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
   const [activeTab, setActiveTab] = useState<PaymentsViewTab>('upcoming');
   const [dateFrom, setDateFrom] = useState<string>(() => `${currentYear}-01-01`);
   const [dateTo, setDateTo] = useState<string>(() => `${currentYear}-12-31`);
+  const [dateSortDirection, setDateSortDirection] = useState<PaymentsDateSortDirection>('desc');
   const [companyFilter, setCompanyFilter] = useState<PaymentsCompanyFilter>('all');
   const [directionFilter, setDirectionFilter] = useState<PaymentsDirectionFilter>('all');
 
   const [payments, setPayments] = useState<PaymentEntry[]>([]);
   const [summary, setSummary] = useState<PaymentsSummary | null>(null);
+  const [availableYears, setAvailableYears] = useState<number[]>(() => [currentYear]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isForbidden, setIsForbidden] = useState<boolean>(false);
@@ -253,6 +306,7 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
           setIsForbidden(true);
           setPayments([]);
           setSummary(null);
+          setAvailableYears([currentYear]);
           return;
         }
         const data = await res.json().catch(() => null);
@@ -266,6 +320,7 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
         setIsForbidden(false);
         setPayments(Array.isArray(data?.payments) ? (data.payments as PaymentEntry[]) : []);
         setSummary((data?.summary as PaymentsSummary) || null);
+        setAvailableYears(normalizePaymentYears(data?.availableYears, currentYear));
       })
       .catch((err: any) => {
         if (controller.signal.aborted || err?.name === 'AbortError') return;
@@ -280,13 +335,56 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
       });
 
     return () => controller.abort();
-  }, [dateFrom, dateTo, companyFilter, directionFilter, refreshSignature, isInvalidRange]);
+  }, [dateFrom, dateTo, companyFilter, directionFilter, refreshSignature, isInvalidRange, currentYear]);
 
-  const { overdue: overdueItems, planned: plannedItems } = useMemo(
-    () => splitUpcomingPayments(payments),
-    [payments]
+  const yearNumbers = useMemo(
+    () => normalizePaymentYears(availableYears, currentYear),
+    [availableYears, currentYear]
   );
-  const confirmedItems = useMemo(() => getConfirmedPayments(payments), [payments]);
+
+  const selectedYearValue = useMemo(
+    () => resolveSelectedYearValue(dateFrom, dateTo, yearNumbers),
+    [dateFrom, dateTo, yearNumbers]
+  );
+
+  const yearOptions = useMemo<SearchableSelectOption[]>(() => {
+    const opts: SearchableSelectOption[] = yearNumbers.map((y) => ({
+      value: String(y),
+      label: String(y),
+    }));
+    if (selectedYearValue === PAYMENTS_CUSTOM_YEAR_VALUE) {
+      opts.push({
+        value: PAYMENTS_CUSTOM_YEAR_VALUE,
+        label: PAYMENTS_CUSTOM_YEAR_LABEL,
+      });
+    }
+    return opts;
+  }, [yearNumbers, selectedYearValue]);
+
+  const handleYearChange = (nextVal: string) => {
+    if (!nextVal || nextVal === PAYMENTS_CUSTOM_YEAR_VALUE) return;
+    const yr = Number(nextVal);
+    if (!Number.isInteger(yr) || yr < 1900 || yr > 2999) return;
+    const range = getYearDateRange(yr);
+    setDateFrom(range.od);
+    setDateTo(range.do);
+  };
+
+  const handleToggleDateSort = () => {
+    setDateSortDirection((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+  };
+
+  const { overdue: overdueItems, planned: plannedItems } = useMemo(() => {
+    const split = splitUpcomingPayments(payments);
+    return {
+      overdue: sortPaymentsByDate(split.overdue, dateSortDirection),
+      planned: sortPaymentsByDate(split.planned, dateSortDirection),
+    };
+  }, [payments, dateSortDirection]);
+  const confirmedItems = useMemo(
+    () => sortPaymentsByDate(getConfirmedPayments(payments), dateSortDirection),
+    [payments, dateSortDirection]
+  );
 
   if (isForbidden) {
     return null;
@@ -310,6 +408,7 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
       summary,
       companiesById,
       projectsById,
+      sortDirection: dateSortDirection,
     });
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -540,6 +639,26 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
             />
           </div>
 
+          <div className="flex flex-col gap-1 w-36">
+            <label
+              htmlFor={`${uidPrefix}-filter-year`}
+              className="text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+            >
+              Rok
+            </label>
+            <SearchableSelect
+              id={`${uidPrefix}-filter-year`}
+              options={yearOptions}
+              value={selectedYearValue}
+              onChange={handleYearChange}
+              allowEmptyOption={false}
+              showClearButton={false}
+              placeholder="Wybierz rok…"
+              noResultsText="Brak pasującego roku."
+              testId="economy-payments-filter-year"
+            />
+          </div>
+
           <div className="flex flex-col gap-1">
             <label
               htmlFor={`${uidPrefix}-filter-direction`}
@@ -625,6 +744,8 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
                       isDark={isDark}
                       scrollLabel="Lista zaległych płatności"
                       testId="economy-payments-overdue-table"
+                      sortDirection={dateSortDirection}
+                      onToggleSort={handleToggleDateSort}
                       onSelectPayment={onSelectPayment}
                     />
                   </div>
@@ -654,6 +775,8 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
                     isDark={isDark}
                     scrollLabel="Lista zaplanowanych płatności"
                     testId="economy-payments-planned-table"
+                    sortDirection={dateSortDirection}
+                    onToggleSort={handleToggleDateSort}
                     onSelectPayment={onSelectPayment}
                   />
                 )}
@@ -686,6 +809,8 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
               isDark={isDark}
               scrollLabel="Lista wykonanych (potwierdzonych) płatności"
               testId="economy-payments-confirmed-table"
+              sortDirection={dateSortDirection}
+              onToggleSort={handleToggleDateSort}
               onSelectPayment={onSelectPayment}
             />
           )}

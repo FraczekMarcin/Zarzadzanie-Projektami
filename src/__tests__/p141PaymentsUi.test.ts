@@ -13,7 +13,13 @@ import {
   formatPaymentSignedAmount,
   formatPaymentStatusLabel,
   getConfirmedPayments,
+  getYearDateRange,
+  normalizePaymentYears,
+  PAYMENTS_CUSTOM_YEAR_LABEL,
+  PAYMENTS_CUSTOM_YEAR_VALUE,
   PAYMENTS_EMPTY_TEXT,
+  resolveSelectedYearValue,
+  sortPaymentsByDate,
   splitUpcomingPayments,
 } from '../utils/paymentsUi.js';
 import { EconomyPaymentsSection, PaymentsTable } from '../components/EconomyPaymentsSection.js';
@@ -250,5 +256,99 @@ describe('P141: interfejs sekcji Płatności w Ekonomii', () => {
     expect(html).toContain('data-source-type="tranza"');
     expect(html).toContain('data-payment-id="co-1"');
     expect(html).toContain('data-source-type="koszt"');
+  });
+
+  it('P162: sortuje płatności domyślnie od najnowszej oraz przełącza na od najstarszej i eksportuje CSV w wybranej kolejności', () => {
+    const items: PaymentEntry[] = [
+      { ...samplePayments[0], itemId: 'p-old', paymentId: 'p-old', data: '2026-01-10', status: 'zaplanowana' },
+      { ...samplePayments[0], itemId: 'p-new', paymentId: 'p-new', data: '2026-09-20', status: 'zaplanowana' },
+      { ...samplePayments[0], itemId: 'p-mid', paymentId: 'p-mid', data: '2026-05-15', status: 'zaplanowana' },
+    ];
+
+    expect(sortPaymentsByDate(items).map((i) => i.itemId)).toEqual(['p-new', 'p-mid', 'p-old']);
+    expect(sortPaymentsByDate(items, 'asc').map((i) => i.itemId)).toEqual(['p-old', 'p-mid', 'p-new']);
+
+    const companiesById = new Map<string, Company>([[compVat.id, compVat]]);
+    const projectsById = new Map<string, Project>([[projA.id, projA]]);
+    const csvDesc = exportPaymentsCsv({
+      tab: 'upcoming',
+      payments: items,
+      summary: sampleSummary,
+      companiesById,
+      projectsById,
+    });
+    expect(csvDesc.indexOf('2026-09-20')).toBeLessThan(csvDesc.indexOf('2026-01-10'));
+
+    const csvAsc = exportPaymentsCsv({
+      tab: 'upcoming',
+      payments: items,
+      summary: sampleSummary,
+      companiesById,
+      projectsById,
+      sortDirection: 'asc',
+    });
+    expect(csvAsc.indexOf('2026-01-10')).toBeLessThan(csvAsc.indexOf('2026-09-20'));
+  });
+
+  it('P162: pomocniki wyboru roku zwracają pełny zakres roku lub „Niestandardowy”', () => {
+    expect(getYearDateRange(2025)).toEqual({ od: '2025-01-01', do: '2025-12-31' });
+    expect(normalizePaymentYears([2024, 2027, 2024, 0, NaN], 2026)).toEqual([2027, 2026, 2024]);
+    expect(resolveSelectedYearValue('2025-01-01', '2025-12-31', [2026, 2025])).toBe('2025');
+    expect(resolveSelectedYearValue('2025-02-01', '2025-12-31', [2026, 2025])).toBe(
+      PAYMENTS_CUSTOM_YEAR_VALUE
+    );
+    expect(resolveSelectedYearValue('2023-01-01', '2023-12-31', [2026, 2025])).toBe(
+      PAYMENTS_CUSTOM_YEAR_VALUE
+    );
+    expect(PAYMENTS_CUSTOM_YEAR_LABEL).toBe('Niestandardowy');
+  });
+
+  it('P162: SSR EconomyPaymentsSection i PaymentsTable renderują wybór roku oraz przyciski sortowania na desktopie i mobile', () => {
+    const sectionHtml = renderToStaticMarkup(
+      React.createElement(EconomyPaymentsSection, {
+        companies: [compVat],
+        projects: [projA],
+        todayIso: '2026-06-15',
+        canViewUnassignedCompany: false,
+      })
+    );
+    expect(sectionHtml).toContain('data-testid="economy-payments-filter-year"');
+    expect(sectionHtml).toContain('>Rok<');
+    expect(sectionHtml).toContain('value="2026"');
+
+    const tableDescHtml = renderToStaticMarkup(
+      React.createElement(PaymentsTable, {
+        items: samplePayments,
+        companiesById: new Map<string, Company>([[compVat.id, compVat]]),
+        projectsById: new Map<string, Project>([[projA.id, projA]]),
+        isDark: false,
+        scrollLabel: 'Lista płatności',
+        testId: 'economy-payments-planned-table',
+        sortDirection: 'desc',
+        onToggleSort: () => {},
+      })
+    );
+    expect(tableDescHtml).toContain('data-testid="economy-payments-planned-table-sort-date"');
+    expect(tableDescHtml).toContain('data-testid="economy-payments-planned-table-sort-date-mobile"');
+    expect(tableDescHtml).toContain('data-sort-direction="desc"');
+    expect(tableDescHtml).toContain('Sortowanie według daty: od najnowszych. Przełącz na od najstarszych.');
+    const headerMatch = tableDescHtml.match(/<div[^>]*hidden md:grid[^>]*>/);
+    expect(headerMatch).toBeTruthy();
+    expect(headerMatch?.[0]).not.toContain('aria-hidden="true"');
+
+    const tableAscHtml = renderToStaticMarkup(
+      React.createElement(PaymentsTable, {
+        items: samplePayments,
+        companiesById: new Map<string, Company>([[compVat.id, compVat]]),
+        projectsById: new Map<string, Project>([[projA.id, projA]]),
+        isDark: false,
+        scrollLabel: 'Lista płatności',
+        testId: 'economy-payments-planned-table',
+        sortDirection: 'asc',
+        onToggleSort: () => {},
+      })
+    );
+    expect(tableAscHtml).toContain('data-sort-direction="asc"');
+    expect(tableAscHtml).toContain('Sortowanie według daty: od najstarszych. Przełącz na od najnowszych.');
   });
 });

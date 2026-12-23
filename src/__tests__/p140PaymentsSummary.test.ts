@@ -656,4 +656,230 @@ describe('P140: płatności planowane, potwierdzone i zaległe oraz GET /api/eco
     );
     expect(deniedNoneRes.status).toBe(403);
   });
+
+  it('P162: availableYears zwraca lata malejąco, zawsze z bieżącym rokiem, z wykluczeniem wpisów pominiętych/demo/kosz oraz bez lat z cudzych firm', async () => {
+    const todayIso = '2026-06-15';
+    const compA: Company = { id: 'c-a', name: 'Alfa', letter: 'A', isActive: true, vatPayer: true };
+    const compB: Company = { id: 'c-b', name: 'Beta', letter: 'B', isActive: true, vatPayer: true };
+
+    const projects: Project[] = [
+      {
+        id: 'p-a',
+        key: 'A-1',
+        name: 'Alfa Proj',
+        companyId: 'c-a',
+        status: 'active',
+        dueDate: '2026-12-01',
+        paymentTranches: [
+          {
+            id: 'tr-2024',
+            title: 'Stara',
+            amountNet: 1000,
+            dueDate: '2024-03-10',
+            isPaid: true,
+            paidAt: '2024-03-12',
+          },
+          {
+            id: 'tr-skip-2021',
+            title: 'Pominięta',
+            amountNet: 1000,
+            dueDate: '2021-01-10',
+            isPaid: false,
+            isSkipped: true,
+          },
+          {
+            id: 'tr-zero-2020',
+            title: 'Zerowa',
+            amountNet: 0,
+            dueDate: '2020-05-05',
+            isPaid: false,
+          },
+        ],
+        costs: [
+          {
+            id: 'c-2028',
+            title: 'Przyszły koszt',
+            category: 'inne',
+            amountNet: 500,
+            date: '2028-02-01',
+            dueDate: '2028-02-15',
+            status: 'planned',
+            isPaid: false,
+          },
+        ],
+      } as Project,
+      {
+        id: 'p-b',
+        key: 'B-1',
+        name: 'Beta Proj',
+        companyId: 'c-b',
+        status: 'active',
+        dueDate: '2026-12-01',
+        costs: [
+          {
+            id: 'c-2023',
+            title: 'Koszt Beta 2023',
+            category: 'inne',
+            amountNet: 800,
+            date: '2023-07-01',
+            dueDate: '2023-07-10',
+            status: 'planned',
+            isPaid: false,
+          },
+        ],
+      } as Project,
+      {
+        id: 'p-demo',
+        key: 'DEMO',
+        name: 'Demo',
+        isDemo: true,
+        companyId: 'c-a',
+        status: 'active',
+        dueDate: '2019-01-01',
+        paymentTranches: [
+          { id: 'tr-demo', title: 'Demo', amountNet: 100, dueDate: '2019-06-01', isPaid: false },
+        ],
+      } as Project,
+      {
+        id: 'p-trash',
+        key: 'TRASH',
+        name: 'Kosz',
+        inTrash: true,
+        companyId: 'c-a',
+        status: 'active',
+        dueDate: '2018-01-01',
+        paymentTranches: [
+          { id: 'tr-trash', title: 'Kosz', amountNet: 100, dueDate: '2018-06-01', isPaid: false },
+        ],
+      } as unknown as Project,
+    ];
+
+    // Nawet dla wąskiego zakresu od/do oraz filtra firmaId=c-a lata pochodzą ze wszystkich przekazanych (widocznych) projektów
+    const unitRes = buildPaymentsSummary({
+      projects,
+      companies: [compA, compB],
+      od: '2026-01-01',
+      do: '2026-12-31',
+      firmaId: 'c-a',
+      todayIso,
+    });
+    expect(unitRes.availableYears).toEqual([2028, 2026, 2024, 2023]);
+
+    // Pusta lista projektów -> nadal bieżący rok
+    const emptyRes = buildPaymentsSummary({
+      projects: [],
+      companies: [],
+      todayIso,
+    });
+    expect(emptyRes.availableYears).toEqual([2026]);
+
+    // Test API: użytkownik z dostępem wyłącznie do Firmy A nie widzi roku z Firmy B
+    const ctx = await startServer();
+    servers.push(ctx);
+    const adminCookie = await setupAdmin(ctx.baseUrl);
+    const currentYear = Number(
+      new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw', year: 'numeric' }).format(
+        new Date()
+      )
+    );
+
+    const compARes = await fetch(`${ctx.baseUrl}/api/companies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ name: 'Firma A Lata', letter: 'A', vatPayer: true }),
+    });
+    const compAId = (await compARes.json()).company.id as string;
+
+    const compBRes = await fetch(`${ctx.baseUrl}/api/companies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ name: 'Firma B Lata', letter: 'B', vatPayer: true }),
+    });
+    const compBId = (await compBRes.json()).company.id as string;
+
+    const yearA = currentYear - 1;
+    const yearBOnly = currentYear - 3;
+
+    const projARes = await fetch(`${ctx.baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Projekt A',
+        companyId: compAId,
+        startDate: `${yearA}-01-01`,
+        dueDate: `${yearA}-12-31`,
+        projectValue: 5000,
+        paymentTranches: [
+          {
+            id: 'tr-a-y1',
+            title: 'Wpłata A',
+            amountNet: 5000,
+            amountGross: 6150,
+            dueDate: `${yearA}-04-10`,
+            isPaid: true,
+            paidAt: `${yearA}-04-12`,
+          },
+        ],
+      }),
+    });
+    expect(projARes.status).toBe(201);
+
+    const projBRes = await fetch(`${ctx.baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        name: 'Projekt B',
+        companyId: compBId,
+        startDate: `${yearBOnly}-01-01`,
+        dueDate: `${yearBOnly}-12-31`,
+        projectValue: 3000,
+        costs: [
+          {
+            id: 'cost-b-y3',
+            title: 'Wydatek B',
+            category: 'inne',
+            amountNet: 3000,
+            amountGross: 3690,
+            date: `${yearBOnly}-06-01`,
+            dueDate: `${yearBOnly}-06-15`,
+            status: 'planned',
+            isPaid: false,
+          },
+        ],
+      }),
+    });
+    expect(projBRes.status).toBe(201);
+
+    const permRes = await fetch(`${ctx.baseUrl}/api/admin/permissions`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        companyMemberPermissions: ['economy.view'],
+        currentPassword: ADMIN_PASS,
+      }),
+    });
+    expect(permRes.status).toBe(200);
+
+    const userA = await createAndLoginUser(ctx.baseUrl, adminCookie, {
+      name: 'User A Lata',
+      email: 'usera.p162@pracownia.pl',
+      role: 'viewer',
+      companyIds: [compAId],
+    });
+
+    const adminYearsRes = await fetch(`${ctx.baseUrl}/api/economy/payments`, {
+      headers: { Cookie: adminCookie },
+    });
+    expect(adminYearsRes.status).toBe(200);
+    const adminYearsJson = await adminYearsRes.json();
+    expect(adminYearsJson.availableYears).toEqual([currentYear, yearA, yearBOnly]);
+
+    const userAYearsRes = await fetch(`${ctx.baseUrl}/api/economy/payments`, {
+      headers: { Cookie: userA.cookie },
+    });
+    expect(userAYearsRes.status).toBe(200);
+    const userAYearsJson = await userAYearsRes.json();
+    expect(userAYearsJson.availableYears).toEqual([currentYear, yearA]);
+    expect(userAYearsJson.availableYears).not.toContain(yearBOnly);
+  });
 });

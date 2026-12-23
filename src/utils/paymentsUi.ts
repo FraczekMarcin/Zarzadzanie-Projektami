@@ -11,8 +11,11 @@ import type {
 export type PaymentsViewTab = 'upcoming' | 'confirmed' | 'summary';
 export type PaymentsCompanyFilter = 'all' | 'none' | string;
 export type PaymentsDirectionFilter = 'all' | PaymentDirection;
+export type PaymentsDateSortDirection = 'desc' | 'asc';
 
 export const PAYMENTS_EMPTY_TEXT = 'Brak płatności';
+export const PAYMENTS_CUSTOM_YEAR_VALUE = 'custom';
+export const PAYMENTS_CUSTOM_YEAR_LABEL = 'Niestandardowy';
 
 const POLISH_MONTH_NAMES = [
   'Styczeń',
@@ -84,6 +87,62 @@ export function resolvePaymentProjectLabel(
   return entry.numer || name || entry.projectId;
 }
 
+export function sortPaymentsByDate(
+  payments: readonly PaymentEntry[],
+  direction: PaymentsDateSortDirection = 'desc'
+): PaymentEntry[] {
+  const mult = direction === 'desc' ? -1 : 1;
+  return [...payments].sort((a, b) => {
+    const dateCmp = a.data.localeCompare(b.data);
+    if (dateCmp !== 0) return dateCmp * mult;
+    if (a.kierunek !== b.kierunek) return a.kierunek === 'wplyw' ? -1 : 1;
+    const numCmp = a.numer.localeCompare(b.numer, 'pl');
+    if (numCmp !== 0) return numCmp;
+    const descCmp = a.opis.localeCompare(b.opis, 'pl');
+    if (descCmp !== 0) return descCmp;
+    return a.itemId.localeCompare(b.itemId);
+  });
+}
+
+export function getYearDateRange(year: number): { od: string; do: string } {
+  return { od: `${year}-01-01`, do: `${year}-12-31` };
+}
+
+export function normalizePaymentYears(
+  years: readonly number[] | null | undefined,
+  currentYear: number
+): number[] {
+  const set = new Set<number>();
+  if (Number.isInteger(currentYear) && currentYear >= 1900 && currentYear <= 2999) {
+    set.add(currentYear);
+  }
+  if (Array.isArray(years)) {
+    for (const y of years) {
+      if (Number.isInteger(y) && y >= 1900 && y <= 2999) {
+        set.add(y);
+      }
+    }
+  }
+  return Array.from(set).sort((a, b) => b - a);
+}
+
+export function resolveSelectedYearValue(
+  dateFrom: string,
+  dateTo: string,
+  availableYears?: readonly number[]
+): string {
+  const fromMatch = /^(\d{4})-01-01$/.exec((dateFrom || '').trim());
+  const toMatch = /^(\d{4})-12-31$/.exec((dateTo || '').trim());
+  if (!fromMatch || !toMatch || fromMatch[1] !== toMatch[1]) {
+    return PAYMENTS_CUSTOM_YEAR_VALUE;
+  }
+  const yearNum = Number(fromMatch[1]);
+  if (Array.isArray(availableYears) && !availableYears.includes(yearNum)) {
+    return PAYMENTS_CUSTOM_YEAR_VALUE;
+  }
+  return fromMatch[1];
+}
+
 export function splitUpcomingPayments(payments: readonly PaymentEntry[]): {
   overdue: PaymentEntry[];
   planned: PaymentEntry[];
@@ -113,8 +172,9 @@ export function exportPaymentsCsv(params: {
   summary: PaymentsSummary;
   companiesById: ReadonlyMap<string, Company>;
   projectsById: ReadonlyMap<string, Project>;
+  sortDirection?: PaymentsDateSortDirection;
 }): string {
-  const { tab, payments, summary, companiesById, projectsById } = params;
+  const { tab, payments, summary, companiesById, projectsById, sortDirection = 'desc' } = params;
   const lines: string[] = [];
 
   if (tab === 'summary') {
@@ -222,10 +282,13 @@ export function exportPaymentsCsv(params: {
   } else {
     const rows =
       tab === 'confirmed'
-        ? getConfirmedPayments(payments)
+        ? sortPaymentsByDate(getConfirmedPayments(payments), sortDirection)
         : (() => {
             const { overdue, planned } = splitUpcomingPayments(payments);
-            return [...overdue, ...planned];
+            return [
+              ...sortPaymentsByDate(overdue, sortDirection),
+              ...sortPaymentsByDate(planned, sortDirection),
+            ];
           })();
 
     lines.push(

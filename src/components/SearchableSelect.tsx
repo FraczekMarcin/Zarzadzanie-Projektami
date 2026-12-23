@@ -27,6 +27,8 @@ export interface SearchableSelectProps {
   errorId?: string;
   ariaInvalid?: boolean;
   ariaDescribedBy?: string;
+  allowEmptyOption?: boolean;
+  showClearButton?: boolean;
   className?: string;
 }
 
@@ -55,6 +57,8 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
   errorId,
   ariaInvalid,
   ariaDescribedBy,
+  allowEmptyOption = true,
+  showClearButton = true,
   className = '',
 }) => {
   const generatedId = useId();
@@ -80,10 +84,10 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
     };
     const needle = hasTyped ? normalizeSearchText(query) : '';
     if (!needle) {
-      return [emptyOption, ...options];
+      return allowEmptyOption ? [emptyOption, ...options] : [...options];
     }
     const matches: SearchableSelectOption[] = [];
-    if (normalizeSearchText(emptyLabel).includes(needle)) {
+    if (allowEmptyOption && normalizeSearchText(emptyLabel).includes(needle)) {
       matches.push(emptyOption);
     }
     for (const opt of options) {
@@ -95,7 +99,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
       }
     }
     return matches;
-  }, [options, emptyLabel, query, hasTyped]);
+  }, [options, emptyLabel, allowEmptyOption, query, hasTyped]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -277,7 +281,9 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
             if (!isOpen) setIsOpen(true);
           }}
           onKeyDown={handleKeyDown}
-          className={`w-full rounded-lg border bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 pl-8 pr-12 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500 disabled:opacity-50 disabled:cursor-not-allowed ${
+          className={`w-full rounded-lg border bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 pl-8 ${
+            showClearButton ? 'pr-12' : 'pr-8'
+          } py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500 disabled:opacity-50 disabled:cursor-not-allowed ${
             error || ariaInvalid
               ? 'border-rose-500 dark:border-rose-400'
               : 'border-slate-300 dark:border-slate-700'
@@ -285,7 +291,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
         />
 
         <div className="absolute right-1.5 flex items-center gap-0.5">
-          {value && !disabled && (
+          {showClearButton && value && !disabled && (
             <button
               type="button"
               tabIndex={-1}
