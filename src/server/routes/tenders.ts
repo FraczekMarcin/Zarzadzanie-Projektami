@@ -1,6 +1,7 @@
 import express from 'express';
 import { filterProjectForUser, hasForbiddenKeys } from '../../utils/access.js';
 import { can, canUserUseCompanyPermission } from '../../utils/permissions.js';
+import { canViewContractor } from '../../utils/contractors.js';
 import {
   buildProjectFromTender,
   computeTenderSummary,
@@ -38,6 +39,26 @@ import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.j
 import { SessionStore } from '../sessions.js';
 import type { SettingsService } from '../settings.js';
 import { logger } from '../logger.js';
+
+function collectTenderContractorIds(tender: Partial<Tender> | null | undefined): Set<string> {
+  const ids = new Set<string>();
+  if (!tender || typeof tender !== 'object') return ids;
+  for (const b of Array.isArray(tender.bidders) ? tender.bidders : []) {
+    for (const c of Array.isArray(b?.components) ? b.components : []) {
+      if (c && typeof c.contractorId === 'string' && c.contractorId.trim()) {
+        ids.add(c.contractorId.trim());
+      }
+    }
+  }
+  for (const sq of Array.isArray(tender.scopeQuotes) ? tender.scopeQuotes : []) {
+    for (const o of Array.isArray(sq?.offers) ? sq.offers : []) {
+      if (o && typeof o.contractorId === 'string' && o.contractorId.trim()) {
+        ids.add(o.contractorId.trim());
+      }
+    }
+  }
+  return ids;
+}
 
 function parseOptionalPriceFilter(raw: unknown, fieldName: string): { ok: true; value?: number } | { ok: false; error: string } {
   if (raw === undefined || raw === null) return { ok: true };
@@ -344,6 +365,20 @@ export function registerTenderRoutes(
         });
       }
 
+      if (caller.role !== 'admin' && Array.isArray(appState.contractors) && appState.contractors.length > 0) {
+        const existingContractorIds = new Set(
+          appState.contractors.map((c: any) => c?.id).filter((id: unknown): id is string => typeof id === 'string')
+        );
+        for (const cid of collectTenderContractorIds(validation.tender)) {
+          if (existingContractorIds.has(cid) && !canViewContractor(caller, appState, cid, permConfig)) {
+            return res.status(403).json({
+              error: 'Brak uprawnień do przypisania wybranego kontrahenta do przetargu.',
+              field: 'contractorId',
+            });
+          }
+        }
+      }
+
       // Jeśli przetarg został przesłany z contractingAuthority bez clientId (zgodność API),
       // utwórz rekord zamawiającego publicznego (o ile nie osiągnięto limitu 2000).
       if (!validation.tender.clientId && validation.tender.contractingAuthority) {
@@ -475,6 +510,31 @@ export function registerTenderRoutes(
           error: validation.error || 'Nieprawidłowe dane aktualizacji przetargu.',
           ...(validation.field ? { field: validation.field } : {}),
         });
+      }
+
+      if (!can(caller, 'tenders.edit', { type: 'tender', tender: validation.tender }, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do przeniesienia przetargu do wybranych firm.',
+        });
+      }
+
+      if (caller.role !== 'admin' && Array.isArray(appState.contractors) && appState.contractors.length > 0) {
+        const existingContractorIds = new Set(
+          appState.contractors.map((c: any) => c?.id).filter((id: unknown): id is string => typeof id === 'string')
+        );
+        const alreadyLinkedIds = collectTenderContractorIds(existing);
+        for (const cid of collectTenderContractorIds(validation.tender)) {
+          if (
+            !alreadyLinkedIds.has(cid) &&
+            existingContractorIds.has(cid) &&
+            !canViewContractor(caller, appState, cid, permConfig)
+          ) {
+            return res.status(403).json({
+              error: 'Brak uprawnień do przypisania wybranego kontrahenta do przetargu.',
+              field: 'contractorId',
+            });
+          }
+        }
       }
 
       if (

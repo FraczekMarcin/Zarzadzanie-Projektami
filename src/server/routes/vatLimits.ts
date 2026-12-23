@@ -232,6 +232,17 @@ export function registerVatLimitRoutes(
       const companyId = body.companyId.trim();
 
       if (!hasRoleBypass) {
+        const callerCompanyIds = Array.isArray(caller.companyIds)
+          ? caller.companyIds.filter((cid: unknown): cid is string => typeof cid === 'string' && cid.trim().length > 0)
+          : [];
+        const hasGlobalScopedPerm = (['projects.edit', 'tenders.edit', 'finance.view'] as const).some((p) =>
+          can(caller, p, undefined, permConfig)
+        );
+        if (!hasGlobalScopedPerm && callerCompanyIds.length > 0 && !callerCompanyIds.includes(companyId)) {
+          return res.status(403).json({
+            error: 'Brak uprawnień do symulacji limitu zwolnienia z VAT dla wskazanej firmy.',
+          });
+        }
         const hasAccessForCompany = simPerms.some((p) =>
           can(caller, p, { companyId }, permConfig)
         );

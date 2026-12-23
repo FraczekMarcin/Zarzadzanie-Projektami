@@ -1842,6 +1842,9 @@ export function buildContractorDetailWithOrders(
   const tenderOffers: ContractorTenderOfferView[] = [];
   let tenderOffersCount = 0;
 
+  const hasGlobalContractorsView = Boolean(
+    user && can(user, 'contractors.view', undefined, permConfig)
+  );
   for (const t of Array.isArray(appState.tenders) ? appState.tenders : []) {
     if (!t || typeof t !== 'object') continue;
     const bidders = Array.isArray(t.bidders) ? t.bidders : [];
@@ -1851,6 +1854,7 @@ export function buildContractorDetailWithOrders(
         bidders.some((b) => b && b.id === t.winnerBidderId && b.isOurs === true)
     );
     const canViewTender = Boolean(user && can(user, 'tenders.view', { type: 'tender', tender: t }, permConfig));
+    const shouldCountOffer = canViewTender || hasGlobalContractorsView;
     const matchedOfferKeys = new Set<string>();
 
     for (const sq of Array.isArray(t.scopeQuotes) ? t.scopeQuotes : []) {
@@ -1862,7 +1866,9 @@ export function buildContractorDetailWithOrders(
         continue;
       }
       matchedOfferKeys.add(`${sq.id}::${selectedOffer.id}`);
-      tenderOffersCount += 1;
+      if (shouldCountOffer) {
+        tenderOffersCount += 1;
+      }
       if (canViewTender) {
         tenderOffers.push({
           tenderId: t.id,
@@ -1892,7 +1898,9 @@ export function buildContractorDetailWithOrders(
         ) {
           continue;
         }
-        tenderOffersCount += 1;
+        if (shouldCountOffer) {
+          tenderOffersCount += 1;
+        }
         if (canViewTender) {
           tenderOffers.push({
             tenderId: t.id,

@@ -40,7 +40,7 @@ import {
 } from '../../utils/projectMeta.js';
 import type { Client, Contractor, ProjectDeliverable, ProjectTemplate, Task } from '../../types/index.js';
 import { applyClientCopyToProject } from '../../utils/clients.js';
-import { applyCostOrderTransitions } from '../../utils/contractors.js';
+import { applyCostOrderTransitions, canViewContractor } from '../../utils/contractors.js';
 import { getTodayIso } from '../../utils/today.js';
 import {
   addDaysUtc,
@@ -451,6 +451,18 @@ export function registerProjectRoutes(
       if (!can(caller, 'projects.create', selectedCompany ? { companyId: selectedCompany.id } : undefined, permConfig)) {
         return res.status(403).json({ error: 'Brak uprawnień do tworzenia projektów dla tej firmy.' });
       }
+      const callerCompanyIds = Array.isArray(caller.companyIds)
+        ? caller.companyIds.filter((cid: unknown): cid is string => typeof cid === 'string' && cid.trim().length > 0)
+        : [];
+      if (
+        selectedCompany &&
+        caller.role !== 'admin' &&
+        !can(caller, 'projects.edit', undefined, permConfig) &&
+        callerCompanyIds.length > 0 &&
+        !callerCompanyIds.includes(selectedCompany.id)
+      ) {
+        return res.status(403).json({ error: 'Brak uprawnień do tworzenia projektów dla tej firmy.' });
+      }
 
       const configuredStatuses = normalizeProjectStatuses(appState.variables?.projectStatuses);
       const configuredPriorities = normalizeProjectPriorities(appState.variables?.projectPriorities);
@@ -538,6 +550,31 @@ export function registerProjectRoutes(
           itemId: financeValidation.itemId,
           field: financeValidation.field,
         });
+      }
+
+      if (caller.role !== 'admin' && contractorsList.length > 0) {
+        const existingContractorIdSet = new Set(
+          contractorsList.map((ctr) => ctr?.id).filter((id): id is string => typeof id === 'string')
+        );
+        const referencedIds = new Set<string>();
+        for (const c of Array.isArray(allowed.costs) ? allowed.costs : []) {
+          if (c && typeof c.contractorId === 'string' && c.contractorId.trim()) {
+            referencedIds.add(c.contractorId.trim());
+          }
+        }
+        for (const q of Array.isArray(allowed.quotations) ? allowed.quotations : []) {
+          if (q && typeof q.contractorId === 'string' && q.contractorId.trim()) {
+            referencedIds.add(q.contractorId.trim());
+          }
+        }
+        for (const cid of referencedIds) {
+          if (existingContractorIdSet.has(cid) && !canViewContractor(caller, appState, cid, permConfig)) {
+            return res.status(403).json({
+              error: 'Brak uprawnień do przypisania wybranego kontrahenta.',
+              field: 'contractorId',
+            });
+          }
+        }
       }
 
       const canManageGlobalProject = can(caller, 'projects.edit', undefined, permConfig);
@@ -1071,7 +1108,20 @@ export function registerProjectRoutes(
 
       if (hasCompanyIdPatch) {
         const rawCid = patch.companyId;
+        const currentCid =
+          typeof project.companyId === 'string' && project.companyId.trim()
+            ? project.companyId.trim()
+            : '';
         if (rawCid === null || rawCid === '') {
+          if (
+            currentCid &&
+            caller.role !== 'admin' &&
+            !can(caller, 'finance.edit', undefined, permConfig)
+          ) {
+            return res.status(403).json({
+              error: 'Brak uprawnień do usunięcia przypisania firmy z tego projektu.',
+            });
+          }
           allowedUpdates.companyId = undefined;
           targetCompany = undefined;
         } else if (typeof rawCid === 'string') {
@@ -1079,6 +1129,15 @@ export function registerProjectRoutes(
           const foundCompany = companies.find((c: any) => c && c.id === trimmedCid);
           if (!foundCompany) {
             return res.status(400).json({ error: 'Wybrana firma nie istnieje.' });
+          }
+          if (
+            trimmedCid !== currentCid &&
+            caller.role !== 'admin' &&
+            !can(caller, 'finance.edit', { companyId: trimmedCid }, permConfig)
+          ) {
+            return res.status(403).json({
+              error: 'Brak uprawnień do przeniesienia projektu do wskazanej firmy.',
+            });
           }
           allowedUpdates.companyId = trimmedCid;
           targetCompany = foundCompany;
@@ -1193,6 +1252,53 @@ export function registerProjectRoutes(
           itemId: financeValidation.itemId,
           field: financeValidation.field,
         });
+      }
+
+      if (caller.role !== 'admin' && contractorsList.length > 0) {
+        const existingContractorIdSet = new Set(
+          contractorsList.map((ctr) => ctr?.id).filter((id): id is string => typeof id === 'string')
+        );
+        const alreadyLinkedIds = new Set<string>();
+        for (const c of Array.isArray(project.costs) ? project.costs : []) {
+          if (c && typeof c.contractorId === 'string' && c.contractorId.trim()) {
+            alreadyLinkedIds.add(c.contractorId.trim());
+          }
+        }
+        for (const q of Array.isArray(project.quotations) ? project.quotations : []) {
+          if (q && typeof q.contractorId === 'string' && q.contractorId.trim()) {
+            alreadyLinkedIds.add(q.contractorId.trim());
+          }
+        }
+        const incomingIds = new Set<string>();
+        if (Object.prototype.hasOwnProperty.call(allowedUpdates, 'costs') && Array.isArray(allowedUpdates.costs)) {
+          for (const c of allowedUpdates.costs) {
+            if (c && typeof c.contractorId === 'string' && c.contractorId.trim()) {
+              incomingIds.add(c.contractorId.trim());
+            }
+          }
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(allowedUpdates, 'quotations') &&
+          Array.isArray(allowedUpdates.quotations)
+        ) {
+          for (const q of allowedUpdates.quotations) {
+            if (q && typeof q.contractorId === 'string' && q.contractorId.trim()) {
+              incomingIds.add(q.contractorId.trim());
+            }
+          }
+        }
+        for (const cid of incomingIds) {
+          if (
+            !alreadyLinkedIds.has(cid) &&
+            existingContractorIdSet.has(cid) &&
+            !canViewContractor(caller, appState, cid, permConfig)
+          ) {
+            return res.status(403).json({
+              error: 'Brak uprawnień do przypisania wybranego kontrahenta.',
+              field: 'contractorId',
+            });
+          }
+        }
       }
 
       const effectiveTrancheIds = Object.prototype.hasOwnProperty.call(allowedUpdates, 'paymentTranches')

@@ -72,21 +72,31 @@ export interface ContractorReminderService {
   stop: () => void;
   getStatus: () => ContractorReminderStatusPayload;
   tick: () => Promise<ContractorReminderRunResult | null>;
-  runNow: (options?: { force?: boolean }) => Promise<ContractorReminderRunResult>;
-  sendPreview: (caller: {
-    id: string;
-    name?: string;
-    email?: string;
-    role?: string;
-  }) => Promise<ContractorReminderPreviewResult>;
+  runNow: (options?: {
+    force?: boolean;
+    projects?: any[];
+    contractors?: any[];
+    scoped?: boolean;
+  }) => Promise<ContractorReminderRunResult>;
+  sendPreview: (
+    caller: {
+      id: string;
+      name?: string;
+      email?: string;
+      role?: string;
+    },
+    scope?: { projects?: any[]; contractors?: any[] }
+  ) => Promise<ContractorReminderPreviewResult>;
   previewManualReminder: (
-    contractorId: string
+    contractorId: string,
+    scope?: { projects?: any[] }
   ) =>
     | { ok: true; preview: ManualContractorReminderPreviewPayload }
     | { ok: false; status: number; error: string };
   sendManualReminder: (
     contractorId: string,
-    callerId?: string
+    callerId?: string,
+    scope?: { projects?: any[] }
   ) => Promise<
     | { ok: true; result: ManualContractorReminderSendResult }
     | { ok: false; status: number; error: string }
@@ -199,6 +209,9 @@ export function createContractorReminderService(deps: {
   async function executeRun(options: {
     force: boolean;
     isManual: boolean;
+    projects?: any[];
+    contractors?: any[];
+    scoped?: boolean;
   }): Promise<ContractorReminderRunResult> {
     if (activeRunPromise) {
       return await activeRunPromise;
@@ -268,9 +281,17 @@ export function createContractorReminderService(deps: {
         };
       }
 
-      const alreadyRanToday = !options.force && persisted.lastRunDate === todayStr;
-      const contractors = Array.isArray(appState.contractors) ? appState.contractors : [];
-      const projects = Array.isArray(appState.projects) ? appState.projects : [];
+      const alreadyRanToday = !options.force && !options.scoped && persisted.lastRunDate === todayStr;
+      const contractors = Array.isArray(options.contractors)
+        ? options.contractors
+        : Array.isArray(appState.contractors)
+          ? appState.contractors
+          : [];
+      const projects = Array.isArray(options.projects)
+        ? options.projects
+        : Array.isArray(appState.projects)
+          ? appState.projects
+          : [];
       const users = Array.isArray(appState.users) ? appState.users : [];
 
       const sentRecordKeys = new Set(persisted.sentRecords.map((r) => r.key));
@@ -361,12 +382,14 @@ export function createContractorReminderService(deps: {
         }
       }
 
-      persisted.lastRunDate = todayStr;
-      persisted.lastRunAt = currentIso;
-      persisted.sentCount = sentCount;
-      persisted.skippedCount = skippedCount;
-      persisted.errorCount = errorCount;
-      persisted.lastError = lastError;
+      if (!options.scoped) {
+        persisted.lastRunDate = todayStr;
+        persisted.lastRunAt = currentIso;
+        persisted.sentCount = sentCount;
+        persisted.skippedCount = skippedCount;
+        persisted.errorCount = errorCount;
+        persisted.lastError = lastError;
+      }
       await persistState(persisted);
 
       const logDetails = { sentCount, skippedCount, errorCount };
@@ -418,19 +441,27 @@ export function createContractorReminderService(deps: {
     return await executeRun({ force: false, isManual: false });
   }
 
-  async function runNow(options: { force?: boolean } = {}): Promise<ContractorReminderRunResult> {
+  async function runNow(
+    options: { force?: boolean; projects?: any[]; contractors?: any[]; scoped?: boolean } = {}
+  ): Promise<ContractorReminderRunResult> {
     return await executeRun({
       force: Boolean(options.force),
       isManual: true,
+      projects: options.projects,
+      contractors: options.contractors,
+      scoped: options.scoped,
     });
   }
 
-  async function sendPreview(caller: {
-    id: string;
-    name?: string;
-    email?: string;
-    role?: string;
-  }): Promise<ContractorReminderPreviewResult> {
+  async function sendPreview(
+    caller: {
+      id: string;
+      name?: string;
+      email?: string;
+      role?: string;
+    },
+    scope?: { projects?: any[]; contractors?: any[] }
+  ): Promise<ContractorReminderPreviewResult> {
     if (!mailer.isMailConfigured()) {
       throw new Error('Serwer SMTP nie jest skonfigurowany. Uzupełnij i zapisz ustawienia SMTP.');
     }
@@ -442,8 +473,16 @@ export function createContractorReminderService(deps: {
     const currentMs = now();
     const settings = settingsService.getEffectiveContractorReminderSettings();
     const appState = stateStore.ensureStateStructure();
-    const contractors = Array.isArray(appState.contractors) ? appState.contractors : [];
-    const projects = Array.isArray(appState.projects) ? appState.projects : [];
+    const contractors = Array.isArray(scope?.contractors)
+      ? scope!.contractors
+      : Array.isArray(appState.contractors)
+        ? appState.contractors
+        : [];
+    const projects = Array.isArray(scope?.projects)
+      ? scope!.projects
+      : Array.isArray(appState.projects)
+        ? appState.projects
+        : [];
     const users = Array.isArray(appState.users) ? appState.users : [];
     const todayStr = localDateString(currentMs, settings.timezone);
 
@@ -508,7 +547,8 @@ export function createContractorReminderService(deps: {
   }
 
   function previewManualReminder(
-    contractorId: string
+    contractorId: string,
+    scope?: { projects?: any[] }
   ):
     | { ok: true; preview: ManualContractorReminderPreviewPayload }
     | { ok: false; status: number; error: string } {
@@ -522,7 +562,11 @@ export function createContractorReminderService(deps: {
     const settings = settingsService.getEffectiveContractorReminderSettings();
     const built = buildManualContractorReminderDigest({
       contractor,
-      projects: Array.isArray(appState.projects) ? appState.projects : [],
+      projects: Array.isArray(scope?.projects)
+        ? scope!.projects
+        : Array.isArray(appState.projects)
+          ? appState.projects
+          : [],
       users: Array.isArray(appState.users) ? appState.users : [],
       now: now(),
       settings,
@@ -550,7 +594,8 @@ export function createContractorReminderService(deps: {
 
   async function sendManualReminder(
     contractorId: string,
-    callerId?: string
+    callerId?: string,
+    scope?: { projects?: any[] }
   ): Promise<
     | { ok: true; result: ManualContractorReminderSendResult }
     | { ok: false; status: number; error: string }
@@ -575,7 +620,11 @@ export function createContractorReminderService(deps: {
     const settings = settingsService.getEffectiveContractorReminderSettings();
     const built = buildManualContractorReminderDigest({
       contractor,
-      projects: Array.isArray(appState.projects) ? appState.projects : [],
+      projects: Array.isArray(scope?.projects)
+        ? scope!.projects
+        : Array.isArray(appState.projects)
+          ? appState.projects
+          : [],
       users: Array.isArray(appState.users) ? appState.users : [],
       now: currentMs,
       settings,

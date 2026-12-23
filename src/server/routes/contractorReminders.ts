@@ -1,4 +1,6 @@
 import express from 'express';
+import { canAccessProject } from '../../utils/access.js';
+import { filterContractorsForUser } from '../../utils/contractors.js';
 import { can, canUserUseCompanyPermission } from '../../utils/permissions.js';
 import { ContractorReminderService } from '../contractorReminders.js';
 import { logger } from '../logger.js';
@@ -85,7 +87,24 @@ export function registerContractorReminderRoutes(
     }
 
     try {
-      const result = await contractorReminderService.sendPreview(caller);
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+      const hasGlobalEdit =
+        caller.role === 'admin' || can(caller, 'contractors.edit', undefined, permConfig);
+      const scope = hasGlobalEdit
+        ? undefined
+        : {
+            projects: (Array.isArray(appState.projects) ? appState.projects : []).filter(
+              (p: any) => p && canAccessProject(caller, p, permConfig)
+            ),
+            contractors: filterContractorsForUser(
+              appState.contractors,
+              caller,
+              appState,
+              permConfig
+            ),
+          };
+      const result = await contractorReminderService.sendPreview(caller, scope);
       return res.json({
         success: true,
         message: `Wysłano wiadomość podglądu przypomnienia dla kontrahenta na adres ${result.to}.`,
@@ -100,6 +119,7 @@ export function registerContractorReminderRoutes(
   };
 
   const handleRunNow: express.RequestHandler = async (req, res) => {
+    const caller = (req as any).user;
     if (!mailer.isMailConfigured()) {
       return res.status(400).json({
         error:
@@ -109,7 +129,25 @@ export function registerContractorReminderRoutes(
 
     const force = Boolean(req.body?.force);
     try {
-      const result = await contractorReminderService.runNow({ force });
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+      const hasGlobalEdit =
+        caller?.role === 'admin' || can(caller, 'contractors.edit', undefined, permConfig);
+      const result = hasGlobalEdit
+        ? await contractorReminderService.runNow({ force })
+        : await contractorReminderService.runNow({
+            force,
+            scoped: true,
+            projects: (Array.isArray(appState.projects) ? appState.projects : []).filter(
+              (p: any) => p && canAccessProject(caller, p, permConfig)
+            ),
+            contractors: filterContractorsForUser(
+              appState.contractors,
+              caller,
+              appState,
+              permConfig
+            ),
+          });
       return res.json({
         success: true,
         ...result,

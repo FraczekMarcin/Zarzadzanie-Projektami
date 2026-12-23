@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import express from 'express';
 import type { Contractor } from '../../types/index.js';
-import { hasForbiddenKeys } from '../../utils/access.js';
+import { canAccessProject, hasForbiddenKeys } from '../../utils/access.js';
 import {
   CONTRACTOR_LIMITS,
   buildContractorDetailWithOrders,
@@ -451,6 +451,19 @@ export function registerContractorRoutes(
         });
       }
 
+      const nextContractorId = validation.updatedCost.contractorId;
+      if (
+        nextContractorId &&
+        nextContractorId !== existingCost.contractorId &&
+        caller.role !== 'admin' &&
+        !canViewContractor(caller, appState, nextContractorId, permConfig)
+      ) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do przypisania tego kontrahenta.',
+          field: 'contractorId',
+        });
+      }
+
       const beforeFinanceSnapshot = {
         id: project.id,
         key: project.key,
@@ -602,7 +615,12 @@ export function registerContractorRoutes(
         return res.status(503).json({ error: 'Serwis przypomnień do kontrahentów jest niedostępny.' });
       }
 
-      const previewRes = contractorReminderService.previewManualReminder(contractor.id);
+      const accessibleProjects = (Array.isArray(appState.projects) ? appState.projects : []).filter(
+        (p: any) => p && canAccessProject(caller, p, permConfig)
+      );
+      const previewRes = contractorReminderService.previewManualReminder(contractor.id, {
+        projects: accessibleProjects,
+      });
       if (!previewRes.ok) {
         return res.status(previewRes.status).json({ error: previewRes.error });
       }
@@ -643,7 +661,12 @@ export function registerContractorRoutes(
         return res.status(503).json({ error: 'Serwis przypomnień do kontrahentów jest niedostępny.' });
       }
 
-      const sendRes = await contractorReminderService.sendManualReminder(contractor.id, caller.id);
+      const accessibleProjects = (Array.isArray(appState.projects) ? appState.projects : []).filter(
+        (p: any) => p && canAccessProject(caller, p, permConfig)
+      );
+      const sendRes = await contractorReminderService.sendManualReminder(contractor.id, caller.id, {
+        projects: accessibleProjects,
+      });
       if (!sendRes.ok) {
         return res.status(sendRes.status).json({ error: sendRes.error });
       }
