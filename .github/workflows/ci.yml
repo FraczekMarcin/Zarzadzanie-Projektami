@@ -38,12 +38,12 @@ jobs:
 
       - name: Weryfikacja typów TypeScript (lint)
         run: npm run lint
-
-      - name: Testy jednostkowe i integracyjne (vitest)
-        run: npm test
-
+        
       - name: Budowanie aplikacji produkcyjnej (build)
         run: npm run build
+            
+      - name: Testy jednostkowe i integracyjne (vitest)
+        run: npm test
 
       - name: Audyt bezpieczeństwa zależności produkcyjnych
         run: npm audit --omit=dev --audit-level=high
