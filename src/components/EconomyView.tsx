@@ -52,9 +52,13 @@ import {
   EconomyCompanyFilter,
   EconomySortDirection,
   EconomySortKey,
+  ExpectedPaymentBreakdownItem,
+  ExpectedPaymentSourceType,
+  ExpectedPaymentsTileKind,
   PaymentItemKind,
   PaymentScheduleCandidate,
   buildEconomyRows,
+  buildExpectedPaymentsBreakdown,
   buildPaymentTaskPayload,
   buildProjectPatchWithScheduledTask,
   computeEconomyTotals,
@@ -84,6 +88,7 @@ import {
   getVatLimitStatusLabel,
 } from '../utils/vatLimitUi';
 import { VatLimitBreakdownModal } from './VatLimitBreakdownModal';
+import { ExpectedPaymentsBreakdownModal } from './ExpectedPaymentsBreakdownModal';
 import { EconomyPaymentsSection } from './EconomyPaymentsSection';
 import type { PaymentEntry, PaymentSourceType } from '../utils/paymentsSummary';
 import {
@@ -121,7 +126,7 @@ const PAYMENT_HIGHLIGHT_DURATION_MS = 4000;
 interface PaymentNavTarget {
   projectId: string;
   paymentId: string;
-  sourceType: PaymentSourceType;
+  sourceType: PaymentSourceType | ExpectedPaymentSourceType;
 }
 
 const EconomyRowNameButton: React.FC<{
@@ -277,6 +282,9 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
     year: number;
   } | null>(null);
 
+  // Modal szczegółów kafli „Oczekiwane wpływy”, „Oczekiwane wydatki”, „Przewidywane płatności” (P163)
+  const [expectedModalKind, setExpectedModalKind] = useState<ExpectedPaymentsTileKind | null>(null);
+
   // Stan operacji asynchronicznych, blokady duplikatów i kolejka zapisów per projectId
   const inFlightKeysRef = useRef<Set<string>>(new Set());
   const projectWriteQueueRef = useRef(createKeyedWriteQueue());
@@ -409,6 +417,14 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   const typeByCompanyMatrix = useMemo(
     () => computeEconomyTypeByCompanyMatrix(filteredRows, companies, projectTypes),
     [filteredRows, companies, projectTypes]
+  );
+
+  const expectedPaymentsBreakdown = useMemo(
+    () =>
+      expectedModalKind
+        ? buildExpectedPaymentsBreakdown(filteredRows, expectedModalKind, amountMode)
+        : null,
+    [filteredRows, expectedModalKind, amountMode]
   );
 
   const [vatLimitUsageRows, setVatLimitUsageRows] = useState<VatLimitUsageWithTendersRow[]>([]);
@@ -551,7 +567,9 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
         const elementId =
           target.sourceType === 'tranza'
             ? `economy-tranche-${target.paymentId}`
-            : `economy-cost-${target.paymentId}`;
+            : target.sourceType === 'wycena'
+              ? `economy-quote-${target.paymentId}`
+              : `economy-cost-${target.paymentId}`;
         const el = document.getElementById(elementId);
 
         if (!el) {
@@ -594,7 +612,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
     };
   }, [pendingPaymentNav, selectedDetailProjectId, onNotify]);
 
-  const handleOpenPaymentInProject = (payment: PaymentEntry) => {
+  const handleOpenPaymentTarget = (target: PaymentNavTarget) => {
     if (paymentHighlightTimerRef.current !== null) {
       window.clearTimeout(paymentHighlightTimerRef.current);
       paymentHighlightTimerRef.current = null;
@@ -603,21 +621,33 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
     setHighlightedPaymentTarget(null);
     setPaymentNotFoundMessage(null);
 
-    const projectExists = baseRows.some((r) => r.project.id === payment.projectId);
+    const projectExists = baseRows.some((r) => r.project.id === target.projectId);
     if (!projectExists) {
       setPaymentNotFoundMessage(PAYMENT_NOT_FOUND_TEXT);
       onNotify?.(PAYMENT_NOT_FOUND_TEXT, 'info');
       return;
     }
 
-    const target: PaymentNavTarget = {
+    skipNextHeadingFocusRef.current = true;
+    setPendingPaymentNav(target);
+    setSelectedDetailProjectId(target.projectId);
+  };
+
+  const handleOpenPaymentInProject = (payment: PaymentEntry) => {
+    handleOpenPaymentTarget({
       projectId: payment.projectId,
       paymentId: payment.paymentId || payment.itemId,
       sourceType: payment.sourceType,
-    };
-    skipNextHeadingFocusRef.current = true;
-    setPendingPaymentNav(target);
-    setSelectedDetailProjectId(payment.projectId);
+    });
+  };
+
+  const handleOpenExpectedPaymentItem = (item: ExpectedPaymentBreakdownItem) => {
+    setExpectedModalKind(null);
+    handleOpenPaymentTarget({
+      projectId: item.projectId,
+      paymentId: item.itemId,
+      sourceType: item.sourceType,
+    });
   };
 
   const financialsModalProject = useMemo(
@@ -1912,11 +1942,26 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                         ? amountGross
                         : q.totalNet || 0;
                     const overdue = isPaymentOverdue(q.dueDate, q.isPaid, todayIso);
+                    const isPaymentHighlighted =
+                      highlightedPaymentTarget?.projectId === project.id &&
+                      highlightedPaymentTarget?.sourceType === 'wycena' &&
+                      highlightedPaymentTarget?.paymentId === q.id;
                     return (
                       <li
                         key={q.id}
-                        className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-2"
+                        id={`economy-quote-${q.id}`}
+                        data-testid={`economy-detail-quote-${q.id}`}
+                        data-selected-payment={isPaymentHighlighted ? 'true' : undefined}
+                        tabIndex={-1}
+                        className={`rounded-lg border p-3 space-y-2 focus:outline-none motion-safe:transition-colors motion-reduce:transition-none ${
+                          isPaymentHighlighted
+                            ? 'border-sky-600 dark:border-sky-400 ring-2 ring-sky-600 dark:ring-sky-400 bg-sky-50/70 dark:bg-sky-950/40'
+                            : 'border-slate-200 dark:border-slate-800'
+                        }`}
                       >
+                        {isPaymentHighlighted && (
+                          <span className="sr-only">Wybrana płatność</span>
+                        )}
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
                             <span className="text-xs font-bold text-slate-900 dark:text-white">
@@ -2198,11 +2243,26 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                         ? amountGross
                         : q.totalNet || 0;
                     const overdue = isPaymentOverdue(q.dueDate, q.isPaid, todayIso);
+                    const isPaymentHighlighted =
+                      highlightedPaymentTarget?.projectId === project.id &&
+                      highlightedPaymentTarget?.sourceType === 'wycena' &&
+                      highlightedPaymentTarget?.paymentId === q.id;
                     return (
                       <li
                         key={q.id}
-                        className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-2"
+                        id={`economy-quote-${q.id}`}
+                        data-testid={`economy-detail-quote-${q.id}`}
+                        data-selected-payment={isPaymentHighlighted ? 'true' : undefined}
+                        tabIndex={-1}
+                        className={`rounded-lg border p-3 space-y-2 focus:outline-none motion-safe:transition-colors motion-reduce:transition-none ${
+                          isPaymentHighlighted
+                            ? 'border-sky-600 dark:border-sky-400 ring-2 ring-sky-600 dark:ring-sky-400 bg-sky-50/70 dark:bg-sky-950/40'
+                            : 'border-slate-200 dark:border-slate-800'
+                        }`}
                       >
+                        {isPaymentHighlighted && (
+                          <span className="sr-only">Wybrana płatność</span>
+                        )}
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
@@ -2495,6 +2555,13 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
             />
           </Suspense>
         )}
+
+        {/* Modal szczegółów kafli „Oczekiwane wpływy”, „Oczekiwane wydatki”, „Przewidywane płatności” (P163) */}
+        <ExpectedPaymentsBreakdownModal
+          breakdown={expectedPaymentsBreakdown}
+          onClose={() => setExpectedModalKind(null)}
+          onSelectItem={handleOpenExpectedPaymentItem}
+        />
 
         {/* Modal pozycji składających się na wiersz limitu przychodu VAT (P139/P146) */}
         <VatLimitBreakdownModal
@@ -3379,9 +3446,16 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
               </div>
             </div>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-xs">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
-                Oczekiwane wpływy
+            <button
+              type="button"
+              data-testid="economy-kpi-expected-inflow"
+              onClick={() => setExpectedModalKind('inflow')}
+              className="w-full text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-xs hover:border-sky-400 dark:hover:border-sky-600 hover:bg-slate-50/80 dark:hover:bg-slate-800/60 focus-visible:outline-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400 motion-safe:transition-colors motion-reduce:transition-none cursor-pointer group"
+              aria-label={`Oczekiwane wpływy: ${formatPln(kpiInflow)}. Kliknij, aby zobaczyć listę pozycji.`}
+            >
+              <div className="flex items-center justify-between gap-1 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 group-hover:text-sky-700 dark:group-hover:text-sky-300">
+                <span>Oczekiwane wpływy</span>
+                <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-70" aria-hidden="true" />
               </div>
               <div className="text-base font-bold tabular-nums text-emerald-700 dark:text-emerald-400 mt-1">
                 {formatPln(kpiInflow)}
@@ -3389,11 +3463,18 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
               <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
                 Zaplanowane należności
               </div>
-            </div>
+            </button>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-xs">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
-                Oczekiwane wydatki
+            <button
+              type="button"
+              data-testid="economy-kpi-expected-outflow"
+              onClick={() => setExpectedModalKind('outflow')}
+              className="w-full text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-xs hover:border-sky-400 dark:hover:border-sky-600 hover:bg-slate-50/80 dark:hover:bg-slate-800/60 focus-visible:outline-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400 motion-safe:transition-colors motion-reduce:transition-none cursor-pointer group"
+              aria-label={`Oczekiwane wydatki: ${formatPln(kpiOutflow)}. Kliknij, aby zobaczyć listę pozycji.`}
+            >
+              <div className="flex items-center justify-between gap-1 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 group-hover:text-sky-700 dark:group-hover:text-sky-300">
+                <span>Oczekiwane wydatki</span>
+                <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-70" aria-hidden="true" />
               </div>
               <div className="text-base font-bold tabular-nums text-rose-700 dark:text-rose-400 mt-1">
                 {formatPln(kpiOutflow)}
@@ -3401,11 +3482,18 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
               <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
                 Nieopłacone zobowiązania
               </div>
-            </div>
+            </button>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-xs">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
-                Przewidywane płatności
+            <button
+              type="button"
+              data-testid="economy-kpi-expected-balance"
+              onClick={() => setExpectedModalKind('both')}
+              className="w-full text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-xs hover:border-sky-400 dark:hover:border-sky-600 hover:bg-slate-50/80 dark:hover:bg-slate-800/60 focus-visible:outline-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400 motion-safe:transition-colors motion-reduce:transition-none cursor-pointer group"
+              aria-label={`Przewidywane płatności: ${formatSignedPln(kpiExpBal)}. Kliknij, aby zobaczyć listę pozycji.`}
+            >
+              <div className="flex items-center justify-between gap-1 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 group-hover:text-sky-700 dark:group-hover:text-sky-300">
+                <span>Przewidywane płatności</span>
+                <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-70" aria-hidden="true" />
               </div>
               <div
                 className={`text-base font-bold tabular-nums mt-1 ${
@@ -3421,7 +3509,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
                   ? `Najbliższy termin: ${totalsByCompany.total.nextPaymentDate}`
                   : 'Brak zaplanowanych terminów'}
               </div>
-            </div>
+            </button>
           </section>
         );
       })()}

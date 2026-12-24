@@ -1629,3 +1629,329 @@ export function exportEconomyCsv(
 
   return `\uFEFF${lines.join('\r\n')}`;
 }
+
+export type ExpectedPaymentsTileKind = 'inflow' | 'outflow' | 'both';
+export type ExpectedPaymentSourceType = 'tranza' | 'koszt' | 'wycena';
+
+export interface ExpectedPaymentBreakdownItem {
+  key: string;
+  projectId: string;
+  projectKey: string;
+  projectName: string;
+  company: Company | null;
+  companyId: string | null;
+  companyLabel: string;
+  direction: 'wplyw' | 'wydatek';
+  sourceType: ExpectedPaymentSourceType;
+  itemId: string;
+  description: string;
+  dueDate: string | null;
+  hasDueDate: boolean;
+  amountNet: number;
+  amountGross: number;
+  displayAmount: number;
+  isVatExempt: boolean;
+}
+
+export interface ExpectedPaymentsBreakdownResult {
+  kind: ExpectedPaymentsTileKind;
+  amountMode: EconomyAmountMode;
+  items: ExpectedPaymentBreakdownItem[];
+  datedItems: ExpectedPaymentBreakdownItem[];
+  undatedItems: ExpectedPaymentBreakdownItem[];
+  datedTotalInflow: number;
+  datedTotalOutflow: number;
+  datedTotalBalance: number;
+  datedTotalAmount: number;
+  undatedTotalInflow: number;
+  undatedTotalOutflow: number;
+  undatedTotalBalance: number;
+  undatedTotalAmount: number;
+  totalCount: number;
+}
+
+function compareExpectedBreakdownItems(
+  a: ExpectedPaymentBreakdownItem,
+  b: ExpectedPaymentBreakdownItem
+): number {
+  if (a.hasDueDate && !b.hasDueDate) return -1;
+  if (!a.hasDueDate && b.hasDueDate) return 1;
+  if (a.hasDueDate && b.hasDueDate && a.dueDate && b.dueDate) {
+    const dateCmp = b.dueDate.localeCompare(a.dueDate);
+    if (dateCmp !== 0) return dateCmp;
+  }
+  if (a.direction !== b.direction) {
+    return a.direction === 'wplyw' ? -1 : 1;
+  }
+  const keyCmp = a.projectKey.localeCompare(b.projectKey, 'pl', { numeric: true });
+  if (keyCmp !== 0) return keyCmp;
+  const descCmp = a.description.localeCompare(b.description, 'pl');
+  if (descCmp !== 0) return descCmp;
+  return a.itemId.localeCompare(b.itemId);
+}
+
+/**
+ * Buduje listę pozycji składających się na kafle:
+ * „Oczekiwane wpływy”, „Oczekiwane wydatki” oraz „Przewidywane płatności”.
+ *
+ * Matematyka pozycji z terminem jest 1:1 zgodna z computeProjectFinance (src/utils/finance.ts),
+ * dzięki czemu suma pozycji z terminem dokładnie równa się kwocie na kaflu (netto/brutto, ZW).
+ * Nieopłacone pozycje bez terminu nie są pomijane — zwracane są na końcu listy w osobnej grupie
+ * `undatedItems`, aby zachować pełną przejrzystość bez rozbieżności względem sumy na kaflu.
+ */
+export function buildExpectedPaymentsBreakdown(
+  rows: readonly EconomyProjectRow[],
+  kind: ExpectedPaymentsTileKind,
+  amountMode: EconomyAmountMode
+): ExpectedPaymentsBreakdownResult {
+  const includeInflows = kind === 'inflow' || kind === 'both';
+  const includeOutflows = kind === 'outflow' || kind === 'both';
+  const datedItems: ExpectedPaymentBreakdownItem[] = [];
+  const undatedItems: ExpectedPaymentBreakdownItem[] = [];
+
+  const pushItem = (item: ExpectedPaymentBreakdownItem) => {
+    if (item.hasDueDate) {
+      datedItems.push(item);
+    } else {
+      undatedItems.push(item);
+    }
+  };
+
+  for (const row of rows) {
+    const project = row.project;
+    if (!project) continue;
+    const company = row.company || null;
+    const companyId = company ? company.id : project.companyId?.trim() || null;
+    const companyLabel = company ? `${company.letter} - ${company.name}` : 'Brak firmy';
+    const isVatExempt = row.isVatExempt;
+    const rawProjectVatRate =
+      project.projectVatRate !== undefined ? Number(project.projectVatRate) : 23;
+    const projectKey = typeof project.key === 'string' ? project.key : '';
+    const projectName = getProjectDisplayName(project);
+
+    const quotations: QuotationItem[] = Array.isArray(project.quotations) ? project.quotations : [];
+    const costs: CostItem[] = Array.isArray(project.costs) ? project.costs : [];
+    const tranches: PaymentTranche[] = Array.isArray(project.paymentTranches)
+      ? project.paymentTranches
+      : [];
+    const milestones: ProjectMilestone[] = Array.isArray(project.milestones)
+      ? project.milestones
+      : [];
+
+    const selectedQuotations = quotations.filter((q) => q && q.isSelected !== false);
+
+    if (includeInflows) {
+      const milestoneById = new Map<string, ProjectMilestone>();
+      for (const m of milestones) {
+        if (m && m.id) milestoneById.set(m.id, m);
+      }
+
+      const resolveTrancheDueDate = (t: PaymentTranche): string | null => {
+        const direct = typeof t.dueDate === 'string' ? t.dueDate.trim() : '';
+        if (direct) return direct;
+        if (t.milestoneId) {
+          const ms = milestoneById.get(t.milestoneId);
+          const msDate =
+            typeof ms?.plannedAcceptanceDate === 'string'
+              ? ms.plannedAcceptanceDate.trim()
+              : '';
+          if (msDate) return msDate;
+        }
+        return null;
+      };
+
+      for (const t of tranches) {
+        if (!t || t.isSkipped || t.isPaid) continue;
+        const dueDate = resolveTrancheDueDate(t);
+        const amountNet = Math.max(0, subtractMoney(t.amountNet || 0, t.paidAmount || 0));
+        const gross =
+          t.amountGross !== undefined
+            ? t.amountGross
+            : calcGrossFromNet(t.amountNet || 0, rawProjectVatRate);
+        const paidGross = t.paidAmount ? calcGrossFromNet(t.paidAmount, rawProjectVatRate) : 0;
+        const amountGross = isVatExempt
+          ? amountNet
+          : Math.max(0, subtractMoney(gross, paidGross));
+        const displayAmount = amountMode === 'gross' ? amountGross : amountNet;
+
+        pushItem({
+          key: `${project.id}:tranza:${t.id}`,
+          projectId: project.id,
+          projectKey,
+          projectName,
+          company,
+          companyId,
+          companyLabel,
+          direction: 'wplyw',
+          sourceType: 'tranza',
+          itemId: t.id,
+          description: t.title?.trim() || 'Transza płatności',
+          dueDate,
+          hasDueDate: Boolean(dueDate),
+          amountNet,
+          amountGross,
+          displayAmount,
+          isVatExempt,
+        });
+      }
+
+      const revenueQuotes = selectedQuotations.filter((q) => q.type !== 'koszt' && !q.isPaid);
+      for (const q of revenueQuotes) {
+        const rawDue = typeof q.dueDate === 'string' ? q.dueDate.trim() : '';
+        const dueDate = rawDue || null;
+        const amountNet = Math.max(0, subtractMoney(q.totalNet || 0, q.paidAmount || 0));
+        const gross =
+          q.totalGross !== undefined
+            ? q.totalGross
+            : calcGrossFromNet(q.totalNet || 0, q.vatRate ?? rawProjectVatRate);
+        const paidGross = q.paidAmount
+          ? calcGrossFromNet(q.paidAmount, q.vatRate ?? rawProjectVatRate)
+          : 0;
+        const amountGross = isVatExempt
+          ? amountNet
+          : Math.max(0, subtractMoney(gross, paidGross));
+        const displayAmount = amountMode === 'gross' ? amountGross : amountNet;
+
+        pushItem({
+          key: `${project.id}:wycena:${q.id}`,
+          projectId: project.id,
+          projectKey,
+          projectName,
+          company,
+          companyId,
+          companyLabel,
+          direction: 'wplyw',
+          sourceType: 'wycena',
+          itemId: q.id,
+          description: q.title?.trim() || 'Wycena przychodowa',
+          dueDate,
+          hasDueDate: Boolean(dueDate),
+          amountNet,
+          amountGross,
+          displayAmount,
+          isVatExempt,
+        });
+      }
+    }
+
+    if (includeOutflows) {
+      for (const c of costs) {
+        if (!c || c.isPaid || c.status === 'paid') continue;
+        const rawDue = typeof c.dueDate === 'string' ? c.dueDate.trim() : '';
+        const dueDate = rawDue || null;
+        const nominalNet = c.amountNet || 0;
+        const gross =
+          c.amountGross !== undefined
+            ? c.amountGross
+            : calcGrossFromNet(c.amountNet || 0, c.vatRate ?? rawProjectVatRate);
+        const economicNet = isVatExempt ? gross : nominalNet;
+        const displayAmount = amountMode === 'gross' ? gross : economicNet;
+
+        pushItem({
+          key: `${project.id}:koszt:${c.id}`,
+          projectId: project.id,
+          projectKey,
+          projectName,
+          company,
+          companyId,
+          companyLabel,
+          direction: 'wydatek',
+          sourceType: 'koszt',
+          itemId: c.id,
+          description: c.title?.trim() || 'Koszt',
+          dueDate,
+          hasDueDate: Boolean(dueDate),
+          amountNet: economicNet,
+          amountGross: gross,
+          displayAmount,
+          isVatExempt,
+        });
+      }
+
+      const costQuotesUnlinked = selectedQuotations.filter(
+        (q) => q.type === 'koszt' && !q.linkedCostId && !q.isPaid
+      );
+      for (const q of costQuotesUnlinked) {
+        const rawDue = typeof q.dueDate === 'string' ? q.dueDate.trim() : '';
+        const dueDate = rawDue || null;
+        const nominalNet = q.totalNet || 0;
+        const gross =
+          q.totalGross !== undefined
+            ? q.totalGross
+            : calcGrossFromNet(q.totalNet || 0, q.vatRate ?? rawProjectVatRate);
+        const economicNet = isVatExempt ? gross : nominalNet;
+        const displayAmount = amountMode === 'gross' ? gross : economicNet;
+
+        pushItem({
+          key: `${project.id}:wycena:${q.id}`,
+          projectId: project.id,
+          projectKey,
+          projectName,
+          company,
+          companyId,
+          companyLabel,
+          direction: 'wydatek',
+          sourceType: 'wycena',
+          itemId: q.id,
+          description: q.title?.trim() || 'Wycena kosztowa',
+          dueDate,
+          hasDueDate: Boolean(dueDate),
+          amountNet: economicNet,
+          amountGross: gross,
+          displayAmount,
+          isVatExempt,
+        });
+      }
+    }
+  }
+
+  datedItems.sort(compareExpectedBreakdownItems);
+  undatedItems.sort(compareExpectedBreakdownItems);
+
+  const datedTotalInflow = addMoney(
+    ...datedItems.filter((i) => i.direction === 'wplyw').map((i) => i.displayAmount)
+  );
+  const datedTotalOutflow = addMoney(
+    ...datedItems.filter((i) => i.direction === 'wydatek').map((i) => i.displayAmount)
+  );
+  const datedTotalBalance = subtractMoney(datedTotalInflow, datedTotalOutflow);
+  const datedTotalAmount =
+    kind === 'inflow'
+      ? datedTotalInflow
+      : kind === 'outflow'
+        ? datedTotalOutflow
+        : datedTotalBalance;
+
+  const undatedTotalInflow = addMoney(
+    ...undatedItems.filter((i) => i.direction === 'wplyw').map((i) => i.displayAmount)
+  );
+  const undatedTotalOutflow = addMoney(
+    ...undatedItems.filter((i) => i.direction === 'wydatek').map((i) => i.displayAmount)
+  );
+  const undatedTotalBalance = subtractMoney(undatedTotalInflow, undatedTotalOutflow);
+  const undatedTotalAmount =
+    kind === 'inflow'
+      ? undatedTotalInflow
+      : kind === 'outflow'
+        ? undatedTotalOutflow
+        : undatedTotalBalance;
+
+  const items = [...datedItems, ...undatedItems];
+
+  return {
+    kind,
+    amountMode,
+    items,
+    datedItems,
+    undatedItems,
+    datedTotalInflow,
+    datedTotalOutflow,
+    datedTotalBalance,
+    datedTotalAmount,
+    undatedTotalInflow,
+    undatedTotalOutflow,
+    undatedTotalBalance,
+    undatedTotalAmount,
+    totalCount: items.length,
+  };
+}
