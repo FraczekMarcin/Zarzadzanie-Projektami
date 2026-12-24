@@ -154,6 +154,7 @@ export interface CostItem {
   contractorId?: string; // ID powiązanego kontrahenta (podwykonawcy)
   contractorName?: string; // np. Geodeta, Rzeczoznawca PPOŻ (kopia wyświetlana)
   orderStatus?: ContractorOrderStatus;
+  previousOrderStatus?: ContractorOrderStatus; // Poprzedni status zamówienia sprzed automatycznego zakończenia po pełnej zapłacie
   orderedAt?: string; // Data złożenia zamówienia YYYY-MM-DD
   deliveryDueDate?: string; // Termin wykonania zamówienia YYYY-MM-DD
   deliveredAt?: string; // Data dostarczenia zamówienia YYYY-MM-DD
@@ -164,6 +165,7 @@ export interface CostItem {
   status: 'planned' | 'incurred' | 'paid';
   isPaid?: boolean; // Znacznik: Zapłacono
   paidAt?: string;
+  paidAmount?: number; // Rzeczywista kwota zapłacona netto (PLN)
   sourceQuotationId?: string; // ID wyceny kosztowej, z której przeniesiono pozycję
   scheduledTaskId?: string; // ID zadania w harmonogramie utworzonego z terminu płatności
   typeId?: string;

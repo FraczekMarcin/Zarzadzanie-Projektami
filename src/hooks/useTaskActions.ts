@@ -40,6 +40,7 @@ interface UseTaskActionsParams {
   tasks: Task[];
   setTasks: React.Dispatch<React.SetStateAction<Task[]>>;
   projects: Project[];
+  setProjects?: React.Dispatch<React.SetStateAction<Project[]>>;
   currentUser: User;
   progressWeighting?: ProgressWeighting;
   editingTask: Task | null;
@@ -75,6 +76,7 @@ export function useTaskActions({
   tasks,
   setTasks,
   projects,
+  setProjects,
   currentUser,
   progressWeighting = DEFAULT_PROGRESS_WEIGHTING,
   editingTask,
@@ -485,6 +487,15 @@ export function useTaskActions({
           });
         }
         applyServerDependencyEffects(data, capturedSnapshot);
+        if (setProjects && Array.isArray(data.affectedProjects) && data.affectedProjects.length > 0) {
+          const affectedProjMap = new Map<string, Project>();
+          for (const ap of data.affectedProjects) {
+            if (ap && ap.id) affectedProjMap.set(ap.id, ap);
+          }
+          if (affectedProjMap.size > 0) {
+            setProjects((prev) => prev.map((p) => affectedProjMap.get(p.id) || p));
+          }
+        }
         if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
           await fetchFreshState(false);
         }
@@ -2075,6 +2086,16 @@ export function useTaskActions({
       }
 
       applyServerDependencyEffects(data, capturedSnapshot);
+
+      if (setProjects && Array.isArray(data.affectedProjects) && data.affectedProjects.length > 0) {
+        const affectedProjMap = new Map<string, Project>();
+        for (const ap of data.affectedProjects) {
+          if (ap && ap.id) affectedProjMap.set(ap.id, ap);
+        }
+        if (affectedProjMap.size > 0) {
+          setProjects((prev) => prev.map((p) => affectedProjMap.get(p.id) || p));
+        }
+      }
 
       if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
         await fetchFreshState(false);

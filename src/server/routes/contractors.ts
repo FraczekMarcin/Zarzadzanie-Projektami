@@ -25,6 +25,7 @@ import { logger } from '../logger.js';
 import { getClientIp, SecurityContext } from '../security.js';
 import { SessionStore } from '../sessions.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
+import { synchronizeProjectPayments } from '../paymentSync.js';
 import { buildFinanceAuditDetails } from './projects.js';
 
 const MAX_CSV_IMPORT_LENGTH = 2 * 1024 * 1024;
@@ -482,14 +483,33 @@ export function registerContractorRoutes(
       };
 
       const prevCosts = structuredClone(project.costs || []);
+      const prevQuotes = Array.isArray(project.quotations)
+        ? structuredClone(project.quotations)
+        : project.quotations;
+      const prevTasks = Array.isArray(appState.tasks)
+        ? structuredClone(appState.tasks)
+        : appState.tasks;
       const prevProjectRev = project.revision;
       const prevRev = appState.revision || 0;
+      const explicitOrderStatusCostIds =
+        body && typeof body === 'object' && Object.prototype.hasOwnProperty.call(body, 'orderStatus')
+          ? new Set<string>([validation.updatedCost.id])
+          : undefined;
 
       let newRev: number;
+      let syncChangedTaskIds = new Set<string>();
+      let didChange = validation.changed;
       try {
         costs[costIndex] = validation.updatedCost;
         project.costs = costs;
-        if (validation.changed) {
+        const syncRes = synchronizeProjectPayments(appState, project, {
+          source: 'contractor_order',
+          prevProject: beforeFinanceSnapshot,
+          explicitOrderStatusCostIds,
+        });
+        syncChangedTaskIds = syncRes.changedTaskIds;
+        didChange = didChange || syncRes.projectChanged || syncChangedTaskIds.size > 0;
+        if (didChange) {
           project.revision = (project.revision || 1) + 1;
           newRev = stateStore.bumpStateRevision();
           await stateStore.saveStateAtomicAsync();
@@ -498,12 +518,14 @@ export function registerContractorRoutes(
         }
       } catch (saveErr) {
         project.costs = prevCosts;
+        project.quotations = prevQuotes;
+        appState.tasks = prevTasks;
         project.revision = prevProjectRev;
         appState.revision = prevRev;
         throw saveErr;
       }
 
-      if (validation.changed) {
+      if (didChange) {
         const auditDetails = buildFinanceAuditDetails(beforeFinanceSnapshot, project);
         if (auditDetails) {
           await securityLogger
@@ -522,10 +544,15 @@ export function registerContractorRoutes(
         }
       }
 
+      const affectedTasks =
+        syncChangedTaskIds.size > 0
+          ? (appState.tasks || []).filter((t: any) => t && syncChangedTaskIds.has(t.id))
+          : [];
       const canSeeFinance = can(caller, 'finance.view', project, permConfig);
       const nextProjectRevision = project.revision !== undefined ? project.revision : 1;
+      const latestCost = costs[costIndex] || validation.updatedCost;
       const responseOrder = redactOrderForCaller(
-        validation.updatedCost,
+        latestCost,
         project.id,
         nextProjectRevision,
         canSeeFinance
@@ -534,6 +561,7 @@ export function registerContractorRoutes(
       return res.json({
         success: true,
         order: responseOrder,
+        ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
         projectRevision: nextProjectRevision,
         revision: newRev,
       });

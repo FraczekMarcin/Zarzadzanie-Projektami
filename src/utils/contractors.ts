@@ -48,7 +48,7 @@ export const CONTRACTOR_ORDER_STATUS_LABELS: Record<ContractorOrderStatus, strin
   ordered: 'Zamówione',
   in_progress: 'W trakcie',
   delivered: 'Dostarczone',
-  accepted: 'Odebrane',
+  accepted: 'Zakończone',
 };
 
 export const ALLOWED_CONTRACTOR_REMINDER_DAYS: readonly number[] = [14, 7, 3, 1, 0] as const;
@@ -664,6 +664,7 @@ export function validateContractorOrderPatch(
     const rawStatus = input.orderStatus;
     if (rawStatus === null || rawStatus === '') {
       delete nextCost.orderStatus;
+      delete nextCost.previousOrderStatus;
     } else if (
       typeof rawStatus !== 'string' ||
       !CONTRACTOR_ORDER_STATUSES.includes(rawStatus as ContractorOrderStatus)
@@ -676,6 +677,7 @@ export function validateContractorOrderPatch(
       };
     } else {
       nextCost.orderStatus = rawStatus as ContractorOrderStatus;
+      delete nextCost.previousOrderStatus;
     }
   }
 

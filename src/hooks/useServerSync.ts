@@ -25,6 +25,7 @@ export interface FinancePatchSaveResult {
   itemId?: string;
   field?: string;
   currentProject?: Project;
+  affectedTasks?: Task[];
   warnings?: string[];
 }
 
@@ -582,11 +583,23 @@ export function useServerSync({
         if (data.project) {
           setProjects((prev) => prev.map((p) => (p.id === projectId ? data.project : p)));
         }
+        if (Array.isArray(data.affectedTasks) && data.affectedTasks.length > 0) {
+          const affectedMap = new Map<string, Task>();
+          for (const at of data.affectedTasks) {
+            if (at && at.id) affectedMap.set(at.id, at);
+          }
+          if (affectedMap.size > 0) {
+            setTasks((prev) => prev.map((t) => affectedMap.get(t.id) || t));
+          }
+        }
         return {
           ok: true,
           status: res.status,
           project: data.project,
           revision: data.revision,
+          ...(Array.isArray(data.affectedTasks) && data.affectedTasks.length > 0
+            ? { affectedTasks: data.affectedTasks }
+            : {}),
           ...(Array.isArray(data.warnings) && data.warnings.length > 0
             ? { warnings: data.warnings }
             : {}),

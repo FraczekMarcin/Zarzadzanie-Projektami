@@ -44,6 +44,7 @@ export interface EconomyPaymentsSectionProps {
   projects: readonly Project[];
   todayIso: string;
   canViewUnassignedCompany: boolean;
+  stateRevision?: number;
   onNotify?: (message: string, type?: 'success' | 'info' | 'error') => void;
   onSelectPayment?: (payment: PaymentEntry) => void;
 }
@@ -223,6 +224,7 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
   projects,
   todayIso,
   canViewUnassignedCompany,
+  stateRevision = 0,
   onNotify,
   onSelectPayment,
 }) => {
@@ -273,9 +275,18 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
     return map;
   }, [projects]);
 
+  const projectRevisionDigest = useMemo(
+    () =>
+      projects
+        .map((p) => `${p.id}:${p.revision ?? 0}`)
+        .sort()
+        .join(','),
+    [projects]
+  );
+
   const refreshSignature = useMemo(
-    () => `${projects.length}:${companies.length}:${todayIso}`,
-    [projects.length, companies.length, todayIso]
+    () => `${projects.length}:${companies.length}:${todayIso}:${stateRevision}:${projectRevisionDigest}`,
+    [projects.length, companies.length, todayIso, stateRevision, projectRevisionDigest]
   );
 
   const isInvalidRange = Boolean(dateFrom && dateTo && dateFrom > dateTo);

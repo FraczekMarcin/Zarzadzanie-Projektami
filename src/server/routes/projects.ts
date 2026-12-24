@@ -38,7 +38,7 @@ import {
   validateNewProjectRequiredFields,
   validateProjectDeliverables,
 } from '../../utils/projectMeta.js';
-import type { Client, Contractor, ProjectDeliverable, ProjectTemplate, Task } from '../../types/index.js';
+import type { Client, Contractor, Project, ProjectDeliverable, ProjectTemplate, Task } from '../../types/index.js';
 import { applyClientCopyToProject } from '../../utils/clients.js';
 import { applyCostOrderTransitions, canViewContractor } from '../../utils/contractors.js';
 import { getTodayIso } from '../../utils/today.js';
@@ -53,6 +53,7 @@ import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.j
 import { SessionStore } from '../sessions.js';
 import { SettingsService } from '../settings.js';
 import { moveProjectToTrash } from '../trash.js';
+import { synchronizeProjectPayments } from '../paymentSync.js';
 import { logger } from '../logger.js';
 
 const FINANCE_AUDIT_SCALAR_FIELDS = [
@@ -884,6 +885,11 @@ export function registerProjectRoutes(
 
         const timezone = settingsService.getEffectiveReminderSettings().timezone;
         const todayIsoForActivation = getTodayIsoInTimezone(timezone);
+        synchronizeProjectPayments(appState, newProject as Project, {
+          source: 'project_create',
+          todayIso: todayIsoForActivation,
+          nowIso: now,
+        });
         const postAutoAct = activateWaitingProject(newProject, todayIsoForActivation, {
           nowIso: now,
         });
@@ -1599,6 +1605,15 @@ export function registerProjectRoutes(
       }
 
       const patchNowIso = new Date().toISOString();
+      const timezone = settingsService.getEffectiveReminderSettings().timezone;
+      const todayIsoForActivation = getTodayIsoInTimezone(timezone);
+      const prevTasksBeforeSync = Array.isArray(appState.tasks) ? structuredClone(appState.tasks) : appState.tasks;
+      const prevProjectRevBeforeSync = project.revision;
+      const prevAppRevBeforeSync = appState.revision || 0;
+      const prevCostsBeforeSync = Array.isArray(project.costs) ? structuredClone(project.costs) : project.costs;
+      const prevQuotesBeforeSync = Array.isArray(project.quotations) ? structuredClone(project.quotations) : project.quotations;
+      const prevTranchesBeforeSync = Array.isArray(project.paymentTranches) ? structuredClone(project.paymentTranches) : project.paymentTranches;
+
       let patchWarnings: string[] = [];
       if (
         Object.prototype.hasOwnProperty.call(allowedUpdates, 'paymentTranches') &&
@@ -1645,13 +1660,26 @@ export function registerProjectRoutes(
         }
       }
 
+      let syncAffectedTaskIds = new Set<string>();
+      const financeArraysChanged =
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'costs') ||
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'quotations') ||
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'paymentTranches');
+      if (financeArraysChanged) {
+        const syncRes = synchronizeProjectPayments(appState, project, {
+          source: 'project_patch',
+          prevProject: beforeFinanceSnapshot,
+          todayIso: todayIsoForActivation,
+          nowIso: patchNowIso,
+        });
+        syncAffectedTaskIds = syncRes.changedTaskIds;
+      }
+
       recomputeProjectProgress(appState, project.id, {
         weighting: settingsService.getEffectiveProgressWeighting(),
         taskStatuses: appState.variables?.taskStatuses,
       });
 
-      const timezone = settingsService.getEffectiveReminderSettings().timezone;
-      const todayIsoForActivation = getTodayIsoInTimezone(timezone);
       if (prevStatus === 'waiting' && project.status === 'active') {
         const manualAct = activateWaitingProject(project, todayIsoForActivation, {
           nowIso: patchNowIso,
@@ -1696,9 +1724,25 @@ export function registerProjectRoutes(
         }
       }
 
-      project.revision = (project.revision || 1) + 1;
-      const newRev = stateStore.bumpStateRevision();
-      await stateStore.saveStateAtomicAsync();
+      let newRev: number;
+      try {
+        project.revision = (project.revision || 1) + 1;
+        newRev = stateStore.bumpStateRevision();
+        await stateStore.saveStateAtomicAsync();
+      } catch (saveErr) {
+        project.costs = prevCostsBeforeSync;
+        project.quotations = prevQuotesBeforeSync;
+        project.paymentTranches = prevTranchesBeforeSync;
+        project.revision = prevProjectRevBeforeSync;
+        appState.tasks = prevTasksBeforeSync;
+        appState.revision = prevAppRevBeforeSync;
+        throw saveErr;
+      }
+
+      const affectedTasks =
+        syncAffectedTaskIds.size > 0
+          ? (appState.tasks || []).filter((t: any) => t && syncAffectedTaskIds.has(t.id))
+          : [];
 
       const financeAuditDetails = buildFinanceAuditDetails(beforeFinanceSnapshot, project);
       if (financeAuditDetails) {
@@ -1715,6 +1759,7 @@ export function registerProjectRoutes(
       res.json({
         success: true,
         project: filterProjectForUser(project, caller, permConfig),
+        ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
         ...(patchWarnings.length > 0 ? { warnings: patchWarnings } : {}),
         revision: newRev,
       });

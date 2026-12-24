@@ -42,6 +42,7 @@ import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.j
 import { SessionStore } from '../sessions.js';
 import { SettingsService } from '../settings.js';
 import { moveTaskToTrash } from '../trash.js';
+import { findPaymentLinkedTargetsForTask, syncPaymentLinksFromTask } from '../paymentSync.js';
 import { logger } from '../logger.js';
 
 export function registerTaskRoutes(
@@ -557,10 +558,49 @@ export function registerTaskRoutes(
       const oldProjectId = task.projectId;
       const oldParentId = typeof task.parentId === 'string' && task.parentId.trim() ? task.parentId.trim() : null;
       const previousStatus = task.status;
+      const prevTaskSnapshot = structuredClone(task);
       const hasExplicitStartDate =
         typeof allowedUpdates.startDate === 'string' && allowedUpdates.startDate.trim().length > 0;
       const hasExplicitDueDate =
         typeof allowedUpdates.dueDate === 'string' && allowedUpdates.dueDate.trim().length > 0;
+
+      const paymentLinkTargets = findPaymentLinkedTargetsForTask(appState, task.id);
+      if (paymentLinkTargets.length > 0) {
+        const nextStatusCand = allowedUpdates.status !== undefined ? allowedUpdates.status : task.status;
+        const prevProg = Number(task.progress ?? 0);
+        const nextProg =
+          allowedUpdates.progress !== undefined ? Number(allowedUpdates.progress) : prevProg;
+        const willFlipCompleted =
+          isTaskCompleted({ status: nextStatusCand } as any) !== isTaskCompleted(task) ||
+          (allowedUpdates.progress !== undefined &&
+            ((prevProg < 100 && nextProg >= 100) || (prevProg >= 100 && nextProg < 100)));
+        const willChangeDate =
+          (allowedUpdates.dueDate !== undefined && allowedUpdates.dueDate !== task.dueDate) ||
+          (allowedUpdates.startDate !== undefined && allowedUpdates.startDate !== task.startDate);
+        if (willFlipCompleted || willChangeDate) {
+          for (const target of paymentLinkTargets) {
+            if (!can(caller, 'finance.edit', target.project, permConfig)) {
+              return res.status(403).json({
+                error: 'Brak uprawnień do modyfikacji statusu lub terminu zadania powiązanego z płatnością.',
+              });
+            }
+          }
+        }
+      }
+
+      const prevLinkedProjectsSnapshot =
+        paymentLinkTargets.length > 0
+          ? Array.from(new Set(paymentLinkTargets.map((t) => t.project))).map((p) => ({
+              project: p,
+              costs: Array.isArray(p.costs) ? structuredClone(p.costs) : p.costs,
+              quotations: Array.isArray(p.quotations) ? structuredClone(p.quotations) : p.quotations,
+              paymentTranches: Array.isArray(p.paymentTranches)
+                ? structuredClone(p.paymentTranches)
+                : p.paymentTranches,
+              revision: p.revision,
+            }))
+          : [];
+      const prevAppRevForPayment = appState.revision || 0;
 
       const scopedProjectIds = Array.from(
         new Set([oldProjectId, nextProjectId].filter((pid): pid is string => Boolean(pid)))
@@ -753,6 +793,13 @@ export function registerTaskRoutes(
         if (actProj) activatedProjectsRaw.push(actProj);
       }
 
+      const paymentSyncRes = syncPaymentLinksFromTask(appState, task, prevTaskSnapshot, {
+        todayIso,
+        nowIso,
+        affectedTaskIds,
+        alreadyBumpedIds,
+      });
+
       const affectedTasks =
         affectedTaskIds.size > 0
           ? (appState.tasks || []).filter((t: any) => affectedTaskIds.has(t.id))
@@ -760,15 +807,31 @@ export function registerTaskRoutes(
       const activatedProjects = activatedProjectsRaw.map((proj) =>
         filterProjectForUser(proj, caller, permConfig)
       );
+      const affectedProjects = paymentSyncRes.affectedProjects.map((proj) =>
+        filterProjectForUser(proj, caller, permConfig)
+      );
 
-      const newRev = stateStore.bumpStateRevision();
-      await stateStore.saveStateAtomicAsync();
+      let newRev: number;
+      try {
+        newRev = stateStore.bumpStateRevision();
+        await stateStore.saveStateAtomicAsync();
+      } catch (saveErr) {
+        for (const snap of prevLinkedProjectsSnapshot) {
+          snap.project.costs = snap.costs;
+          snap.project.quotations = snap.quotations;
+          snap.project.paymentTranches = snap.paymentTranches;
+          snap.project.revision = snap.revision;
+        }
+        appState.revision = prevAppRevForPayment;
+        throw saveErr;
+      }
 
       res.json({
         success: true,
         task,
         revision: newRev,
         ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
+        ...(affectedProjects.length > 0 ? { affectedProjects } : {}),
         ...(dependencyEvents.length > 0 ? { events: dependencyEvents } : {}),
         ...(activatedProjects.length > 0 ? { activatedProjects } : {}),
       });
@@ -2044,6 +2107,35 @@ export function registerTaskRoutes(
       const rescheduledIds = new Set<string>();
       const rescheduleEvents: string[] = [];
 
+      const preRescheduleTasksById = new Map<string, any>();
+      const linkedPaymentProjects = new Set<any>();
+      for (const change of plan.changes) {
+        const target = taskById.get(change.id);
+        if (!target) continue;
+        const targets = findPaymentLinkedTargetsForTask(appState, target.id);
+        if (targets.length > 0) {
+          for (const lt of targets) {
+            if (!can(caller, 'finance.edit', lt.project, permConfig)) {
+              return res.status(403).json({
+                error: 'Brak uprawnień do zmiany terminu zadania powiązanego z płatnością.',
+              });
+            }
+            linkedPaymentProjects.add(lt.project);
+          }
+          preRescheduleTasksById.set(target.id, structuredClone(target));
+        }
+      }
+      const prevRescheduleProjectsSnapshot = Array.from(linkedPaymentProjects).map((p) => ({
+        project: p,
+        costs: Array.isArray(p.costs) ? structuredClone(p.costs) : p.costs,
+        quotations: Array.isArray(p.quotations) ? structuredClone(p.quotations) : p.quotations,
+        paymentTranches: Array.isArray(p.paymentTranches)
+          ? structuredClone(p.paymentTranches)
+          : p.paymentTranches,
+        revision: p.revision,
+      }));
+      const prevAppRevReschedule = appState.revision || 0;
+
       for (const change of plan.changes) {
         const target = taskById.get(change.id);
         if (!target) continue;
@@ -2201,17 +2293,48 @@ export function registerTaskRoutes(
         );
       }
 
+      const paymentAffectedProjectsMap = new Map<string, any>();
+      for (const [tid, prevSnap] of preRescheduleTasksById.entries()) {
+        const movedTask = taskById.get(tid);
+        if (!movedTask) continue;
+        const pSync = syncPaymentLinksFromTask(appState, movedTask, prevSnap, {
+          todayIso,
+          nowIso,
+          affectedTaskIds,
+          alreadyBumpedIds,
+        });
+        for (const ap of pSync.affectedProjects) {
+          paymentAffectedProjectsMap.set(ap.id, ap);
+        }
+      }
+      const affectedProjects = Array.from(paymentAffectedProjectsMap.values()).map((proj) =>
+        filterProjectForUser(proj, caller, permConfig)
+      );
+
       const affectedTasks =
         affectedTaskIds.size > 0
           ? (appState.tasks || []).filter((t: any) => affectedTaskIds.has(t.id) && t.id !== task.id)
           : [];
-      const newRev = stateStore.bumpStateRevision();
-      await stateStore.saveStateAtomicAsync();
+      let newRev: number;
+      try {
+        newRev = stateStore.bumpStateRevision();
+        await stateStore.saveStateAtomicAsync();
+      } catch (saveErr) {
+        for (const snap of prevRescheduleProjectsSnapshot) {
+          snap.project.costs = snap.costs;
+          snap.project.quotations = snap.quotations;
+          snap.project.paymentTranches = snap.paymentTranches;
+          snap.project.revision = snap.revision;
+        }
+        appState.revision = prevAppRevReschedule;
+        throw saveErr;
+      }
 
       res.json({
         success: true,
         task,
         affectedTasks,
+        ...(affectedProjects.length > 0 ? { affectedProjects } : {}),
         events: rescheduleEvents,
         skipped: plan.skipped,
         warnings: plan.warnings,

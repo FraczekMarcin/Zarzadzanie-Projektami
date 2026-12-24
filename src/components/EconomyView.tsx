@@ -3995,6 +3995,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
           projects={projects}
           todayIso={todayIso}
           canViewUnassignedCompany={hasGlobalFinanceAccess}
+          stateRevision={stateRevision}
           onNotify={onNotify}
           onSelectPayment={handleOpenPaymentInProject}
         />

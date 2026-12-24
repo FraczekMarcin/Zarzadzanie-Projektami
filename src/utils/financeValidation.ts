@@ -56,6 +56,13 @@ const QUOTATION_STATUSES = new Set(['draft', 'sent', 'accepted', 'rejected', 'in
 const QUOTATION_TYPES = new Set(['przychod', 'koszt']);
 const QUOTATION_TAX_TYPES = new Set(['netto', 'brutto', 'zwolniony']);
 const COST_STATUSES = new Set(['planned', 'incurred', 'paid']);
+const CONTRACTOR_ORDER_STATUS_SET = new Set([
+  'planned',
+  'ordered',
+  'in_progress',
+  'delivered',
+  'accepted',
+]);
 const COST_CATEGORIES = new Set([
   'mapa',
   'geologia',
@@ -103,6 +110,7 @@ const COST_ALLOWED_KEYS = new Set([
   'contractorId',
   'contractorName',
   'orderStatus',
+  'previousOrderStatus',
   'orderedAt',
   'deliveryDueDate',
   'deliveredAt',
@@ -113,6 +121,7 @@ const COST_ALLOWED_KEYS = new Set([
   'status',
   'isPaid',
   'paidAt',
+  'paidAmount',
   'sourceQuotationId',
   'scheduledTaskId',
   'typeId',
@@ -829,6 +838,33 @@ export function validateProjectFinanceFields(
           itemType: 'cost',
           itemId: id,
           field: 'amountGross',
+        };
+      }
+      if (
+        c.paidAmount !== undefined &&
+        (typeof c.paidAmount !== 'number' || parseMoney(c.paidAmount) === null)
+      ) {
+        return {
+          ok: false,
+          error: MONEY_PRECISION_ERROR,
+          itemType: 'cost',
+          itemId: id,
+          field: 'paidAmount',
+        };
+      }
+      if (
+        c.previousOrderStatus !== undefined &&
+        c.previousOrderStatus !== null &&
+        c.previousOrderStatus !== '' &&
+        (typeof c.previousOrderStatus !== 'string' ||
+          !CONTRACTOR_ORDER_STATUS_SET.has(c.previousOrderStatus))
+      ) {
+        return {
+          ok: false,
+          error: `Nieprawidłowy poprzedni status zamówienia kosztu "${c.title.trim()}".`,
+          itemType: 'cost',
+          itemId: id,
+          field: 'previousOrderStatus',
         };
       }
       if (c.vatRate !== undefined && !isValidVatRate(c.vatRate)) {

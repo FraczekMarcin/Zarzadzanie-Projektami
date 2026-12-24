@@ -228,6 +228,7 @@ function mergeOrderRowWithServerFields<T extends ContractorOrderView>(
 export interface ContractorsViewProps {
   currentUser: User | null;
   companies?: Company[];
+  stateRevision?: number;
   onRefreshState?: () => Promise<void> | void;
   pendingContractorId?: string | null;
   onConsumePendingContractor?: () => void;
@@ -261,6 +262,7 @@ function orderDraftKey(projectId: string, costId: string): string {
 
 export const ContractorsView: React.FC<ContractorsViewProps> = ({
   currentUser,
+  stateRevision = 0,
   onRefreshState,
   pendingContractorId,
   onConsumePendingContractor,
@@ -495,6 +497,20 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
       void fetchOrdersFeed();
     }
   }, [subTab, fetchOrdersFeed]);
+
+  const prevStateRevisionRef = useRef<number>(stateRevision);
+  useEffect(() => {
+    if (prevStateRevisionRef.current === stateRevision) return;
+    prevStateRevisionRef.current = stateRevision;
+    if (!canView) return;
+    void fetchContractors();
+    if (subTab === 'deadlines') {
+      void fetchOrdersFeed();
+    }
+    if (selectedContractorId) {
+      void fetchContractorDetail(selectedContractorId);
+    }
+  }, [stateRevision, canView, subTab, selectedContractorId, fetchContractors, fetchOrdersFeed, fetchContractorDetail]);
 
   useEffect(() => {
     if (pendingContractorId && canView) {

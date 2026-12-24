@@ -757,6 +757,7 @@ export default function App() {
     tasks,
     setTasks,
     projects,
+    setProjects,
     currentUser,
     progressWeighting,
     editingTask,
@@ -2355,6 +2356,7 @@ export default function App() {
               key={`contractors-${viewResetKey}`}
               currentUser={currentUser}
               companies={companies}
+              stateRevision={stateRevision}
               onRefreshState={() => fetchFreshState(false)}
               pendingContractorId={pendingContractorDetailId}
               onConsumePendingContractor={() => setPendingContractorDetailId(null)}
