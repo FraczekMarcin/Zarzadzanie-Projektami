@@ -3,6 +3,18 @@
 Wszystkie istotne zmiany w projekcie są dokumentowane w tym pliku.
 Format oparty na [Keep a Changelog](https://keepachangelog.com/pl/1.0.0/), wersjonowanie zgodne z [Semantic Versioning](https://semver.org/lang/pl/).
 
+## [0.18.2] - 2026-12-24
+
+### Dodano
+- **Sortowanie po dacie i wybór roku w sekcji „Płatności” (`src/components/EconomyPaymentsSection.tsx`, `src/utils/paymentsSummary.ts`, `src/server/routes/economy.ts`, `src/__tests__/p140PaymentsSummary.test.ts`, `src/__tests__/p141PaymentsUi.test.ts`, `e2e/economy-payments.spec.ts`)**: domyślne sortowanie list płatności (Zaplanowane, Zaległe, Wykonane) od najnowszej daty z przełącznikiem kierunku (strzałki góra/dół z `aria-sort` / czytelnym `aria-label`, dostępnym także na wąskich ekranach) oraz lista **Rok** z wyszukiwaniem (`SearchableSelect`), ustawiająca zakres `1 stycznia – 31 grudnia` (z trybem **Niestandardowy** dla ręcznych dat).
+- **Klikalne kafle KPI oczekiwanych płatności w Ekonomii (`src/components/EconomyView.tsx`, `src/utils/paymentsSummary.ts`, `src/__tests__/p163ExpectedPaymentsModal.test.ts`, `e2e/economy-expected-tiles.spec.ts`)**: kafle **Oczekiwane wpływy**, **Oczekiwane wydatki** i **Przewidywane płatności** działają jako przyciski otwierające okno z listą pozycji zgodną z filtrami, uprawnieniami i trybem netto/brutto (wraz z pozycjami bez daty jako **Bez terminu** na końcu i sumą równą wartości na kaflu) oraz przejściem do wiersza pozycji po kliknięciu.
+- **Spójne klikalne kafle filtrujące u kontrahentów (`src/components/ContractorsView.tsx`, `src/utils/contractors.ts`, `src/__tests__/p164ContractorsTiles.test.ts`, `e2e/contractors-tiles.spec.ts`)**: kafle **Otwarte zamówienia**, **Po terminie** i **W tym tygodniu** działają jako wzajemnie wykluczające się filtry (`aria-pressed`), zsynchronizowane z polem wyboru statusu w obu podzakładkach i współdzielące tę samą funkcję liczenia dla **W tym tygodniu**.
+- **Powrót do układu startowego po ponownym kliknięciu aktywnej pozycji menu (`src/App.tsx`, `e2e/nav-reset-view.spec.ts`)**: kliknięcie aktywnej pozycji w menu głównym (desktop i pasek mobilny) przywraca domyślną podzakładkę, filtry, sortowanie, wyszukiwarkę, stronę, zamknięte szczegóły i przewinięcie na górę bez przeładowania strony i bez resetowania danych ani ustawień z `localStorage` (motyw, netto/brutto, tryb listy projektów).
+- **Zrzuty ekranu do README i osobny workflow (`e2e/screenshots.spec.ts`, `.github/workflows/screenshots.yml`, `docs/screenshots/*.png`, `README.md`)**: dodano test generujący 6 grafik PNG `1440×900` na w 100% fikcyjnych danych (uruchamiany wyłącznie przy `SCREENSHOTS=1`, pomijany w zwykłym E2E), ręczny workflow `workflow_dispatch` publikujący artefakt `screenshots` oraz sekcję **Zrzuty ekranu** w `README.md` z opisami `alt`.
+
+### Zmieniono
+- **Dokumentacja i wersjonowanie wydania (`VERSION`, `package.json`, `CHANGELOG.md`, `README.md`)**: podniesiono wersję aplikacji do `2026-12-24 v0.18.2` (`0.18.2`) oraz zaktualizowano odznakę wersji w `README.md`.
+
 ## [0.18.1] - 2026-12-23
 
 ### Bezpieczeństwo
