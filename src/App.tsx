@@ -244,6 +244,7 @@ export default function App() {
 
   // UI state
   const [activeView, setActiveView] = useState<ActiveView>('gantt');
+  const [viewResetKey, setViewResetKey] = useState(0);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [projectFilters, setProjectFilters] = useState<ProjectFiltersState>(DEFAULT_PROJECT_FILTERS);
   const [notificationToast, setNotificationToast] = useState<NotificationToast | null>(null);
@@ -324,6 +325,51 @@ export default function App() {
   const closeEventSourceRef = useRef<() => void>(() => {});
   const logActivityRef = useRef<(action: string, taskId?: string, details?: string) => void>(() => {});
   const taskDeleteModalRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+
+  const scrollActiveViewToTop = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+    const mainEl = mainRef.current;
+    if (mainEl) {
+      mainEl.scrollTop = 0;
+      mainEl.scrollLeft = 0;
+      const scrollContainers = mainEl.querySelectorAll<HTMLElement>(
+        '[data-scroll-region="true"], .overflow-auto, .overflow-y-auto, .overflow-x-auto'
+      );
+      scrollContainers.forEach((el) => {
+        el.scrollTop = 0;
+        el.scrollLeft = 0;
+      });
+    }
+  }, []);
+
+  const handleNavSelect = useCallback(
+    (targetView: ActiveView) => {
+      if (targetView !== activeView) {
+        setActiveView(targetView);
+        return;
+      }
+
+      // Ponowne kliknięcie aktywnej pozycji menu: przywróć układ startowy widoku
+      setSelectedProjectId(null);
+      setProjectFilters({ ...DEFAULT_PROJECT_FILTERS });
+      setPendingDetailProjectId(null);
+      setPendingTenderDetailId(null);
+      setPendingContractorDetailId(null);
+      setSelectedTaskDetail(null);
+      setDependencyEventsModal(null);
+      setIsTaskFilterModalOpen(false);
+      setViewResetKey((prev) => prev + 1);
+
+      scrollActiveViewToTop();
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => scrollActiveViewToTop());
+      }
+    },
+    [activeView, scrollActiveViewToTop]
+  );
 
   // Initialize theme listener and clean legacy mock backup localStorage keys on mount
   useEffect(() => {
@@ -1305,7 +1351,7 @@ export default function App() {
         <nav aria-label="Główna nawigacja" className="hidden lg:flex order-3 w-full 2xl:order-none 2xl:w-auto flex-wrap items-center gap-x-4 gap-y-1 2xl:gap-x-5 text-xs font-semibold text-slate-600 dark:text-slate-400">
           <button
             type="button"
-            onClick={() => setActiveView('gantt')}
+            onClick={() => handleNavSelect('gantt')}
             onMouseEnter={() => preloadView('gantt')}
             onFocus={() => preloadView('gantt')}
             aria-current={activeView === 'gantt' ? 'page' : undefined}
@@ -1321,7 +1367,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setActiveView('calendar')}
+            onClick={() => handleNavSelect('calendar')}
             onMouseEnter={() => preloadView('calendar')}
             onFocus={() => preloadView('calendar')}
             aria-current={activeView === 'calendar' ? 'page' : undefined}
@@ -1337,7 +1383,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setActiveView('tasks')}
+            onClick={() => handleNavSelect('tasks')}
             onMouseEnter={() => preloadView('tasks')}
             onFocus={() => preloadView('tasks')}
             aria-current={activeView === 'tasks' ? 'page' : undefined}
@@ -1353,7 +1399,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setActiveView('tree')}
+            onClick={() => handleNavSelect('tree')}
             onMouseEnter={() => preloadView('tree')}
             onFocus={() => preloadView('tree')}
             aria-current={activeView === 'tree' ? 'page' : undefined}
@@ -1369,7 +1415,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setActiveView('kanban')}
+            onClick={() => handleNavSelect('kanban')}
             onMouseEnter={() => preloadView('kanban')}
             onFocus={() => preloadView('kanban')}
             aria-current={activeView === 'kanban' ? 'page' : undefined}
@@ -1385,7 +1431,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setActiveView('projects')}
+            onClick={() => handleNavSelect('projects')}
             onMouseEnter={() => preloadView('projects')}
             onFocus={() => preloadView('projects')}
             aria-current={activeView === 'projects' ? 'page' : undefined}
@@ -1402,7 +1448,7 @@ export default function App() {
           {canViewEconomy && (
             <button
               type="button"
-              onClick={() => setActiveView('economy')}
+              onClick={() => handleNavSelect('economy')}
               onMouseEnter={() => preloadView('economy')}
               onFocus={() => preloadView('economy')}
               aria-current={activeView === 'economy' ? 'page' : undefined}
@@ -1420,7 +1466,7 @@ export default function App() {
           {canViewTenders && (
             <button
               type="button"
-              onClick={() => setActiveView('tenders')}
+              onClick={() => handleNavSelect('tenders')}
               onMouseEnter={() => preloadView('tenders')}
               onFocus={() => preloadView('tenders')}
               aria-current={activeView === 'tenders' ? 'page' : undefined}
@@ -1447,7 +1493,7 @@ export default function App() {
           {canViewContractors && (
             <button
               type="button"
-              onClick={() => setActiveView('contractors')}
+              onClick={() => handleNavSelect('contractors')}
               onMouseEnter={() => preloadView('contractors')}
               onFocus={() => preloadView('contractors')}
               aria-current={activeView === 'contractors' ? 'page' : undefined}
@@ -1465,7 +1511,7 @@ export default function App() {
           {canViewTrash && (
             <button
               type="button"
-              onClick={() => setActiveView('trash')}
+              onClick={() => handleNavSelect('trash')}
               onMouseEnter={() => preloadView('trash')}
               onFocus={() => preloadView('trash')}
               aria-current={activeView === 'trash' ? 'page' : undefined}
@@ -1878,7 +1924,7 @@ export default function App() {
             <button
               type="button"
               aria-pressed={activeView === 'gantt'}
-              onClick={() => setActiveView('gantt')}
+              onClick={() => handleNavSelect('gantt')}
               onMouseEnter={() => preloadView('gantt')}
               onFocus={() => preloadView('gantt')}
               className={`px-2 py-1 text-[11px] font-medium rounded ${
@@ -1890,7 +1936,7 @@ export default function App() {
             <button
               type="button"
               aria-pressed={activeView === 'calendar'}
-              onClick={() => setActiveView('calendar')}
+              onClick={() => handleNavSelect('calendar')}
               onMouseEnter={() => preloadView('calendar')}
               onFocus={() => preloadView('calendar')}
               className={`px-2 py-1 text-[11px] font-medium rounded ${
@@ -1902,7 +1948,7 @@ export default function App() {
             <button
               type="button"
               aria-pressed={activeView === 'tasks'}
-              onClick={() => setActiveView('tasks')}
+              onClick={() => handleNavSelect('tasks')}
               onMouseEnter={() => preloadView('tasks')}
               onFocus={() => preloadView('tasks')}
               className={`px-2 py-1 text-[11px] font-medium rounded ${
@@ -1914,7 +1960,7 @@ export default function App() {
             <button
               type="button"
               aria-pressed={activeView === 'tree'}
-              onClick={() => setActiveView('tree')}
+              onClick={() => handleNavSelect('tree')}
               onMouseEnter={() => preloadView('tree')}
               onFocus={() => preloadView('tree')}
               className={`px-2 py-1 text-[11px] font-medium rounded ${
@@ -1926,7 +1972,7 @@ export default function App() {
             <button
               type="button"
               aria-pressed={activeView === 'kanban'}
-              onClick={() => setActiveView('kanban')}
+              onClick={() => handleNavSelect('kanban')}
               onMouseEnter={() => preloadView('kanban')}
               onFocus={() => preloadView('kanban')}
               className={`px-2 py-1 text-[11px] font-medium rounded ${
@@ -1939,7 +1985,7 @@ export default function App() {
               <button
                 type="button"
                 aria-pressed={activeView === 'economy'}
-                onClick={() => setActiveView('economy')}
+                onClick={() => handleNavSelect('economy')}
                 onMouseEnter={() => preloadView('economy')}
                 onFocus={() => preloadView('economy')}
                 className={`px-2 py-1 text-[11px] font-medium rounded ${
@@ -1953,7 +1999,7 @@ export default function App() {
               <button
                 type="button"
                 aria-pressed={activeView === 'tenders'}
-                onClick={() => setActiveView('tenders')}
+                onClick={() => handleNavSelect('tenders')}
                 onMouseEnter={() => preloadView('tenders')}
                 onFocus={() => preloadView('tenders')}
                 className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded ${
@@ -1976,7 +2022,7 @@ export default function App() {
               <button
                 type="button"
                 aria-pressed={activeView === 'contractors'}
-                onClick={() => setActiveView('contractors')}
+                onClick={() => handleNavSelect('contractors')}
                 onMouseEnter={() => preloadView('contractors')}
                 onFocus={() => preloadView('contractors')}
                 className={`px-2 py-1 text-[11px] font-medium rounded ${
@@ -1990,7 +2036,7 @@ export default function App() {
               <button
                 type="button"
                 aria-pressed={activeView === 'trash'}
-                onClick={() => setActiveView('trash')}
+                onClick={() => handleNavSelect('trash')}
                 onMouseEnter={() => preloadView('trash')}
                 onFocus={() => preloadView('trash')}
                 className={`px-2 py-1 text-[11px] font-medium rounded ${
@@ -2026,7 +2072,7 @@ export default function App() {
       </div>
 
       {/* 3. MAIN WORKSPACE VIEWPORT (ciemny motyw obejmuje cały obszar roboczy) */}
-      <main id="main-content" tabIndex={-1} className="flex-1 min-h-0 flex flex-col overflow-hidden py-2.5 sm:py-3 px-2 sm:px-3 lg:px-4 w-full max-w-none bg-slate-50/50 dark:bg-slate-950 transition-colors focus:outline-none">
+      <main ref={mainRef} id="main-content" tabIndex={-1} className="flex-1 min-h-0 flex flex-col overflow-hidden py-2.5 sm:py-3 px-2 sm:px-3 lg:px-4 w-full max-w-none bg-slate-50/50 dark:bg-slate-950 transition-colors focus:outline-none">
         {currentUser?.role === 'admin' && !isBackupMigrationBannerDismissed && (
           <div
             role="region"
@@ -2107,6 +2153,7 @@ export default function App() {
         <Suspense fallback={<ViewLoadingFallback />}>
           {activeView === 'gantt' && (
             <GanttChart
+              key={`gantt-${viewResetKey}`}
               tasks={filteredTasksForViews}
               projects={filteredProjectsForViews}
               companies={companies}
@@ -2123,6 +2170,7 @@ export default function App() {
 
           {activeView === 'calendar' && (
             <CalendarView
+              key={`calendar-${viewResetKey}`}
               tasks={filteredTasksForViews}
               projects={filteredProjectsForViews}
               companies={companies}
@@ -2138,6 +2186,7 @@ export default function App() {
 
           {activeView === 'tasks' && (
             <TaskListView
+              key={`tasks-${viewResetKey}`}
               tasks={filteredTasksForViews}
               projects={filteredProjectsForViews}
               companies={companies}
@@ -2157,6 +2206,7 @@ export default function App() {
 
           {activeView === 'tree' && (
             <TaskTreeView
+              key={`tree-${viewResetKey}`}
               tasks={filteredTasksForViews}
               projects={filteredProjectsForViews}
               companies={companies}
@@ -2175,6 +2225,7 @@ export default function App() {
 
           {activeView === 'kanban' && (
             <KanbanView
+              key={`kanban-${viewResetKey}`}
               tasks={filteredTasksForViews}
               projects={filteredProjectsForViews}
               companies={companies}
@@ -2192,6 +2243,7 @@ export default function App() {
 
           {activeView === 'projects' && (
             <ProjectsOverview
+              key={`projects-${viewResetKey}`}
               projects={projectsWithProgress}
               companies={companies}
               clients={clients}
@@ -2224,6 +2276,7 @@ export default function App() {
 
           {activeView === 'economy' && canViewEconomy && (
             <EconomyView
+              key={`economy-${viewResetKey}`}
               projects={projectsWithProgress}
               companies={companies}
               clients={clients}
@@ -2264,6 +2317,7 @@ export default function App() {
 
           {activeView === 'tenders' && canViewTenders && (
             <TendersView
+              key={`tenders-${viewResetKey}`}
               companies={companies}
               clients={clients}
               onClientCreated={handleClientCreated}
@@ -2298,6 +2352,7 @@ export default function App() {
 
           {activeView === 'contractors' && canViewContractors && (
             <ContractorsView
+              key={`contractors-${viewResetKey}`}
               currentUser={currentUser}
               companies={companies}
               onRefreshState={() => fetchFreshState(false)}
@@ -2323,6 +2378,7 @@ export default function App() {
 
           {activeView === 'trash' && canViewTrash && (
             <TrashView
+              key={`trash-${viewResetKey}`}
               currentUser={currentUser}
               onRestored={() => fetchFreshState(false)}
               onRetentionDaysLoaded={(days) => setTrashRetentionDays(days)}
