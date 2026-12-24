@@ -1,0 +1,50 @@
+name: Screenshots
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    name: Generowanie zrzutów ekranu do README
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Pobierz kod źródłowy (Checkout)
+        uses: actions/checkout@v7
+
+      - name: Konfiguracja Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Wersje Node.js i npm
+        run: |
+          node -v
+          npm -v
+
+      - name: Instalacja zależności (npm ci)
+        run: npm ci
+
+      - name: Budowanie aplikacji produkcyjnej (build)
+        run: npm run build
+
+      - name: Instalacja przeglądarki Chromium dla Playwright
+        run: npm run e2e:install
+
+      - name: Generowanie zrzutów ekranu (1440x900)
+        env:
+          SCREENSHOTS: '1'
+        run: npx playwright test e2e/screenshots.spec.ts
+
+      - name: Udostępnij zrzuty ekranu jako artefakt
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: docs/screenshots/*.png
+          if-no-files-found: error
+          retention-days: 30

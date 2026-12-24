@@ -10,6 +10,24 @@ Nowoczesny, kompleksowy system zarządzania projektami architektonicznymi, inży
 
 ---
 
+## 🖼️ Zrzuty ekranu
+
+> Wszystkie zrzuty ekranu przedstawiają wyłącznie fikcyjne dane demonstracyjne generowane automatycznie przez test `e2e/screenshots.spec.ts` (workflow **Screenshots**).
+
+| Harmonogram Gantta | Projekty |
+| :---: | :---: |
+| ![Harmonogram Gantta z fazami WBS, zależnościami zadań i osią czasu](docs/screenshots/gantt.png) | ![Widok przeglądowy projektów w formie kafelków z postępem, priorytetami i terminami](docs/screenshots/projekty.png) |
+
+| Tablica Kanban | Ekonomia |
+| :---: | :---: |
+| ![Tablica Kanban z zadaniami pogrupowanymi według statusów](docs/screenshots/kanban.png) | ![Widok Ekonomii z kafelkami KPI, podsumowaniem według firm i tabelą projektów](docs/screenshots/ekonomia.png) |
+
+| Kontrahenci | Przetargi |
+| :---: | :---: |
+| ![Moduł Kontrahenci z kafelkami statusów zamówień i listą podwykonawców](docs/screenshots/kontrahenci.png) | ![Moduł Przetargi z listą postępowań, budżetami zamawiających i ofertami](docs/screenshots/przetargi.png) |
+
+---
+
 ## ⚡ Szybka instalacja (Linux VPS / NAS / Serwer dedykowany)
 
 Wszystkie pliki wdrożeniowe znajdują się bezpośrednio w katalogu głównym repozytorium. Skrypt automatycznie sprawdza i instaluje silnik Docker, przygotowuje katalog `/opt/zarzadzanie-projektami`, konfiguruje trwały wolumen danych (`zarzadzanie_app_data`), atomowy zapis stanu `app_state.json` oraz uruchamia automatyczny harmonogram kopii zapasowych (Cron codziennie o 02:00).
