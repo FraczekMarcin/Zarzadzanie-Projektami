@@ -1583,6 +1583,78 @@ export function isContractorOrderOpen(orderStatus?: ContractorOrderStatus): bool
   return orderStatus !== 'delivered' && orderStatus !== 'accepted';
 }
 
+export type ContractorOrderDeadlineBucket =
+  | 'closed'
+  | 'overdue'
+  | 'due_this_week'
+  | 'later'
+  | 'no_date';
+
+export type ContractorOrderFilterValue = 'all' | 'open' | 'overdue' | 'due_this_week';
+
+/**
+ * Wspólna klasyfikacja terminu zamówienia kontrahenta (używana zarówno do liczników
+ * na kaflach po stronie serwera, jak i do filtrowania w interfejsie).
+ * Zakres „w tym tygodniu”: otwarte zamówienia z terminem od dziś do dziś + 7 dni włącznie.
+ */
+export function getContractorOrderDeadlineBucket(
+  orderStatus: ContractorOrderStatus | undefined,
+  deliveryDueDate: unknown,
+  todayIso: string = getTodayIso()
+): ContractorOrderDeadlineBucket {
+  if (!isContractorOrderOpen(orderStatus)) return 'closed';
+  if (!isValidIsoCalendarDate(deliveryDueDate)) return 'no_date';
+  const due = deliveryDueDate.trim();
+  if (due < todayIso) return 'overdue';
+  const weekEndIso = addDaysIsoUtc(todayIso, 7);
+  if (due <= weekEndIso) return 'due_this_week';
+  return 'later';
+}
+
+export function isContractorOrderOverdue(
+  orderStatus: ContractorOrderStatus | undefined,
+  deliveryDueDate: unknown,
+  todayIso: string = getTodayIso()
+): boolean {
+  return getContractorOrderDeadlineBucket(orderStatus, deliveryDueDate, todayIso) === 'overdue';
+}
+
+export function isContractorOrderDueThisWeek(
+  orderStatus: ContractorOrderStatus | undefined,
+  deliveryDueDate: unknown,
+  todayIso: string = getTodayIso()
+): boolean {
+  return (
+    getContractorOrderDeadlineBucket(orderStatus, deliveryDueDate, todayIso) === 'due_this_week'
+  );
+}
+
+export function matchesContractorOrderFilter(
+  orderStatus: ContractorOrderStatus | undefined,
+  deliveryDueDate: unknown,
+  filter: ContractorOrderFilterValue,
+  todayIso: string = getTodayIso()
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'open') return isContractorOrderOpen(orderStatus);
+  return getContractorOrderDeadlineBucket(orderStatus, deliveryDueDate, todayIso) === filter;
+}
+
+export function matchesContractorSummaryFilter(
+  contractor: Pick<
+    ContractorListSummaryItem,
+    'openOrdersCount' | 'overdueOrdersCount' | 'hasOverdueOrders' | 'dueThisWeekOrdersCount'
+  >,
+  filter: ContractorOrderFilterValue
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'open') return (contractor.openOrdersCount || 0) > 0;
+  if (filter === 'overdue') {
+    return Boolean(contractor.hasOverdueOrders) || (contractor.overdueOrdersCount || 0) > 0;
+  }
+  return (contractor.dueThisWeekOrdersCount || 0) > 0;
+}
+
 export function buildContractorSummaryList(
   appState: {
     contractors?: Contractor[];
@@ -1606,7 +1678,6 @@ export function buildContractorSummaryList(
     (p) => p && canUserAccessProject(user, p, permConfig)
   );
   const hasGlobalFinance = Boolean(user && can(user, 'finance.view', undefined, permConfig));
-  const weekEndIso = addDaysIsoUtc(todayIso, 7);
 
   return accessibleContractors.map((contractor) => {
     let ordersCount = 0;
@@ -1624,16 +1695,17 @@ export function buildContractorSummaryList(
       if (matchingCosts.length === 0) continue;
       ordersCount += matchingCosts.length;
       for (const c of matchingCosts) {
-        if (isContractorOrderOpen(c.orderStatus)) {
+        const bucket = getContractorOrderDeadlineBucket(c.orderStatus, c.deliveryDueDate, todayIso);
+        if (bucket !== 'closed') {
           openOrdersCount += 1;
-          const due = isValidIsoCalendarDate(c.deliveryDueDate) ? c.deliveryDueDate.trim() : null;
-          if (due) {
+          if (bucket !== 'no_date') {
+            const due = c.deliveryDueDate!.trim();
             if (nearestDeliveryDueDate === null || due < nearestDeliveryDueDate) {
               nearestDeliveryDueDate = due;
             }
-            if (due < todayIso) {
+            if (bucket === 'overdue') {
               overdueOrdersCount += 1;
-            } else if (due <= weekEndIso) {
+            } else if (bucket === 'due_this_week') {
               dueThisWeekOrdersCount += 1;
             }
           }
@@ -1705,7 +1777,6 @@ export function buildContractorDetailWithOrders(
   }
   const projectTypes = appState.variables?.projectTypes;
   const todayUtcMs = parseDateUtcMs(todayIso);
-  const weekEndIso = addDaysIsoUtc(todayIso, 7);
   const hasGlobalFinance = Boolean(user && can(user, 'finance.view', undefined, permConfig));
 
   const orders: ContractorOrderView[] = [];
@@ -1737,15 +1808,13 @@ export function buildContractorDetailWithOrders(
       if (projectFinanceView) {
         visibleFinanceCosts.push(c);
       }
-      if (isContractorOrderOpen(c.orderStatus)) {
+      const bucket = getContractorOrderDeadlineBucket(c.orderStatus, c.deliveryDueDate, todayIso);
+      if (bucket !== 'closed') {
         openOrdersCount += 1;
-        const cleanDue = isValidIsoCalendarDate(c.deliveryDueDate) ? c.deliveryDueDate.trim() : null;
-        if (cleanDue) {
-          if (cleanDue < todayIso) {
-            overdueOrdersCount += 1;
-          } else if (cleanDue <= weekEndIso) {
-            dueThisWeekOrdersCount += 1;
-          }
+        if (bucket === 'overdue') {
+          overdueOrdersCount += 1;
+        } else if (bucket === 'due_this_week') {
+          dueThisWeekOrdersCount += 1;
         }
       }
       const meta = resolveProjectTypeAndSubtype(c.typeId, c.subtypeId, projectTypes);
@@ -1999,7 +2068,6 @@ export function buildContractorOrdersFeed(
   }
   const projectTypes = appState.variables?.projectTypes;
   const todayUtcMs = parseDateUtcMs(todayIso);
-  const weekEndIso = addDaysIsoUtc(todayIso, 7);
 
   const orders: ContractorOrdersFeedItem[] = [];
   let openOrdersCount = 0;
@@ -2024,15 +2092,13 @@ export function buildContractorOrdersFeed(
       const ctr = contractorMap.get(c.contractorId);
       if (!ctr) continue;
 
-      if (isContractorOrderOpen(c.orderStatus)) {
+      const bucket = getContractorOrderDeadlineBucket(c.orderStatus, c.deliveryDueDate, todayIso);
+      if (bucket !== 'closed') {
         openOrdersCount += 1;
-        const cleanDue = isValidIsoCalendarDate(c.deliveryDueDate) ? c.deliveryDueDate.trim() : null;
-        if (cleanDue) {
-          if (cleanDue < todayIso) {
-            overdueOrdersCount += 1;
-          } else if (cleanDue <= weekEndIso) {
-            dueThisWeekOrdersCount += 1;
-          }
+        if (bucket === 'overdue') {
+          overdueOrdersCount += 1;
+        } else if (bucket === 'due_this_week') {
+          dueThisWeekOrdersCount += 1;
         }
       }
 

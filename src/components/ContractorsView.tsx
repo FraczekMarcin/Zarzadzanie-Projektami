@@ -18,7 +18,10 @@ import {
   canViewContractorsModule,
   createDefaultContractorReminders,
   isContractorOrderOpen,
+  matchesContractorOrderFilter,
+  matchesContractorSummaryFilter,
   type ContractorListSummaryItem,
+  type ContractorOrderFilterValue,
   type ContractorOrderView,
   type ContractorOrdersFeedItem,
   type ContractorSentReminderItem,
@@ -290,7 +293,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [activeFilter, setActiveFilter] = useState<'all' | 'active' | 'inactive'>('active');
-  const [overdueOnlyFilter, setOverdueOnlyFilter] = useState(false);
+  const [listOrderFilter, setListOrderFilter] = useState<ContractorOrderFilterValue>('all');
   const [sortKey, setSortKey] = useState<ContractorSortKey>('name');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
@@ -305,7 +308,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
   const [feedError, setFeedError] = useState<string | null>(null);
   const [feedCategoryFilter, setFeedCategoryFilter] = useState<string>('all');
   const [feedContractorFilter, setFeedContractorFilter] = useState<string>('all');
-  const [feedStatusFilter, setFeedStatusFilter] = useState<'open' | 'all' | 'overdue'>('open');
+  const [feedStatusFilter, setFeedStatusFilter] = useState<ContractorOrderFilterValue>('open');
 
   // Detail Drawer (Group A dismiss)
   const [selectedContractorId, setSelectedContractorId] = useState<string | null>(null);
@@ -621,7 +624,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
       }
       if (activeFilter === 'active' && c.isActive === false) return false;
       if (activeFilter === 'inactive' && c.isActive !== false) return false;
-      if (overdueOnlyFilter && !c.hasOverdueOrders) return false;
+      if (!matchesContractorSummaryFilter(c, listOrderFilter)) return false;
       if (tokens.length > 0) {
         const catLabels = (Array.isArray(c.categoryIds) ? c.categoryIds : [])
           .map((id) => categoryLabelMap.get(id) || id)
@@ -667,7 +670,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
     searchQuery,
     categoryFilter,
     activeFilter,
-    overdueOnlyFilter,
+    listOrderFilter,
     sortKey,
     sortDir,
     categoryLabelMap,
@@ -1398,12 +1401,8 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
       if (feedContractorFilter !== 'all' && o.contractorId !== feedContractorFilter) {
         return false;
       }
-      if (feedStatusFilter === 'open' && !isContractorOrderOpen(o.orderStatus)) {
+      if (!matchesContractorOrderFilter(o.orderStatus, o.deliveryDueDate, feedStatusFilter, todayIso)) {
         return false;
-      }
-      if (feedStatusFilter === 'overdue') {
-        if (!isContractorOrderOpen(o.orderStatus)) return false;
-        if (!o.deliveryDueDate || o.deliveryDueDate >= todayIso) return false;
       }
       return true;
     });
@@ -1487,12 +1486,23 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
   );
   const feedShowsAmounts = filteredFeedOrders.some((o) => o.hasFinanceView);
 
+  const activeTileFilter: ContractorOrderFilterValue =
+    subTab === 'list' ? listOrderFilter : feedStatusFilter;
+
+  const toggleContractorTileFilter = (target: 'open' | 'overdue' | 'due_this_week') => {
+    if (subTab === 'list') {
+      setListOrderFilter((prev) => (prev === target ? 'all' : target));
+    } else {
+      setFeedStatusFilter((prev) => (prev === target ? 'all' : target));
+    }
+  };
+
   const activeContractorsFiltersCount =
     subTab === 'list'
       ? (searchQuery.trim() ? 1 : 0) +
         (categoryFilter !== 'all' ? 1 : 0) +
         (activeFilter !== 'active' ? 1 : 0) +
-        (overdueOnlyFilter ? 1 : 0)
+        (listOrderFilter !== 'all' ? 1 : 0)
       : (feedCategoryFilter !== 'all' ? 1 : 0) +
         (feedContractorFilter !== 'all' ? 1 : 0) +
         (feedStatusFilter !== 'open' ? 1 : 0);
@@ -1586,32 +1596,50 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
           <div className="space-y-3">
             {/* Summary Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 flex items-center justify-between shadow-xs">
+              <button
+                type="button"
+                data-testid="contractors-tile-open"
+                aria-pressed={activeTileFilter === 'open'}
+                onClick={() => toggleContractorTileFilter('open')}
+                className={`text-left rounded-xl border p-3.5 flex items-center justify-between shadow-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400 ${
+                  activeTileFilter === 'open'
+                    ? 'border-sky-400 dark:border-sky-600 bg-sky-50/80 dark:bg-sky-950/40 ring-1 ring-sky-400/40 dark:ring-sky-600/40'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-sky-300 dark:hover:border-sky-700'
+                }`}
+              >
                 <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                  <div
+                    className={`text-[11px] font-semibold uppercase tracking-wide ${
+                      activeTileFilter === 'open'
+                        ? 'text-sky-800 dark:text-sky-300'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
                     Otwarte zamówienia
                   </div>
-                  <div className="text-xl font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                  <div
+                    className={`text-xl font-bold mt-0.5 tabular-nums ${
+                      activeTileFilter === 'open'
+                        ? 'text-sky-900 dark:text-sky-200'
+                        : 'text-slate-900 dark:text-white'
+                    }`}
+                  >
                     {globalSummary.openOrdersCount}
                   </div>
                 </div>
                 <div className="p-2 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400">
                   <Briefcase className="w-5 h-5" aria-hidden="true" />
                 </div>
-              </div>
+              </button>
 
               <button
                 type="button"
-                onClick={() => {
-                  if (subTab === 'list') {
-                    setOverdueOnlyFilter((prev) => !prev);
-                  } else {
-                    setFeedStatusFilter((prev) => (prev === 'overdue' ? 'open' : 'overdue'));
-                  }
-                }}
-                className={`text-left rounded-xl border p-3.5 flex items-center justify-between shadow-xs transition-colors ${
-                  (subTab === 'list' && overdueOnlyFilter) || (subTab === 'deadlines' && feedStatusFilter === 'overdue')
-                    ? 'border-rose-400 dark:border-rose-700 bg-rose-50/70 dark:bg-rose-950/40'
+                data-testid="contractors-tile-overdue"
+                aria-pressed={activeTileFilter === 'overdue'}
+                onClick={() => toggleContractorTileFilter('overdue')}
+                className={`text-left rounded-xl border p-3.5 flex items-center justify-between shadow-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400 ${
+                  activeTileFilter === 'overdue'
+                    ? 'border-rose-400 dark:border-rose-600 bg-rose-50/80 dark:bg-rose-950/40 ring-1 ring-rose-400/40 dark:ring-rose-600/40'
                     : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-rose-300 dark:hover:border-rose-800'
                 }`}
               >
@@ -1628,19 +1656,35 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                 </div>
               </button>
 
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 flex items-center justify-between shadow-xs">
+              <button
+                type="button"
+                data-testid="contractors-tile-due-this-week"
+                aria-pressed={activeTileFilter === 'due_this_week'}
+                onClick={() => toggleContractorTileFilter('due_this_week')}
+                className={`text-left rounded-xl border p-3.5 flex items-center justify-between shadow-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 dark:focus-visible:outline-sky-400 ${
+                  activeTileFilter === 'due_this_week'
+                    ? 'border-amber-400 dark:border-amber-600 bg-amber-50/80 dark:bg-amber-950/40 ring-1 ring-amber-400/40 dark:ring-amber-600/40'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-amber-300 dark:hover:border-amber-700'
+                }`}
+              >
                 <div>
                   <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
                     W tym tygodniu
                   </div>
-                  <div className="text-xl font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                  <div
+                    className={`text-xl font-bold mt-0.5 tabular-nums ${
+                      activeTileFilter === 'due_this_week'
+                        ? 'text-amber-900 dark:text-amber-200'
+                        : 'text-slate-900 dark:text-white'
+                    }`}
+                  >
                     {globalSummary.dueThisWeekOrdersCount}
                   </div>
                 </div>
                 <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400">
                   <Clock className="w-5 h-5" aria-hidden="true" />
                 </div>
-              </div>
+              </button>
             </div>
 
             {subTab === 'list' ? (
@@ -1688,8 +1732,8 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                 <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-800 dark:text-slate-200 cursor-pointer font-medium">
                   <input
                     type="checkbox"
-                    checked={overdueOnlyFilter}
-                    onChange={(e) => setOverdueOnlyFilter(e.target.checked)}
+                    checked={listOrderFilter === 'overdue'}
+                    onChange={(e) => setListOrderFilter(e.target.checked ? 'overdue' : 'all')}
                   />
                   <span>Tylko z zamówieniami po terminie</span>
                 </label>
@@ -1745,12 +1789,13 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                     aria-label="Filtruj po stanie terminu"
                     value={feedStatusFilter}
                     onChange={(e) =>
-                      setFeedStatusFilter(e.target.value as 'open' | 'all' | 'overdue')
+                      setFeedStatusFilter(e.target.value as ContractorOrderFilterValue)
                     }
                     className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white px-2.5 py-1.5"
                   >
                     <option value="open">Tylko otwarte</option>
                     <option value="overdue">Tylko po terminie</option>
+                    <option value="due_this_week">W tym tygodniu</option>
                     <option value="all">Wszystkie (także dostarczone i odebrane)</option>
                   </select>
                 </div>
@@ -1946,6 +1991,11 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                             {c.overdueOrdersCount > 0 && (
                               <div className="text-[10px] font-semibold text-rose-700 dark:text-rose-400">
                                 {c.overdueOrdersCount} po terminie
+                              </div>
+                            )}
+                            {c.dueThisWeekOrdersCount > 0 && (
+                              <div className="text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                                {c.dueThisWeekOrdersCount} w tym tygodniu
                               </div>
                             )}
                           </td>
