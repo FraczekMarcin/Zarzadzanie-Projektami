@@ -19,6 +19,9 @@ import {
   Truck,
   CreditCard,
   PackageCheck,
+  Gavel,
+  Pause,
+  Play,
 } from 'lucide-react';
 import { isApproachingOfficialDeadline, getBusinessDaysRemaining } from '../utils/businessDays';
 import { getTodayIso, parseIsoDate } from '../utils/today';
@@ -72,6 +75,33 @@ import {
   type ContractorScheduleItem,
 } from '../utils/contractors';
 import { formatPln } from '../utils/economy';
+import { canAccessTenders } from '../utils/tenderUi';
+import type { TenderScheduleItem, TenderScheduleDateKind } from '../utils/tenders';
+
+const TENDER_BLINK_PAUSED_STORAGE_KEY = 'zp_gantt_tender_blink_paused';
+const TENDER_SHORT_LABELS: Record<TenderScheduleDateKind, string> = {
+  submission: 'Skład.',
+  resolution: 'Rozstrz.',
+  execution: 'Wyk.',
+};
+
+function readTenderBlinkPausedPreference(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem(TENDER_BLINK_PAUSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeTenderBlinkPausedPreference(paused: boolean): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(TENDER_BLINK_PAUSED_STORAGE_KEY, paused ? '1' : '0');
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const ROW_HEIGHT = 56;
 const HEADER_HEIGHT = 64;
@@ -89,6 +119,9 @@ interface GanttChartProps {
   onToggleShowCancelledTasks?: (show: boolean) => void;
   contractorScheduleItems?: ContractorScheduleItem[];
   onOpenContractor?: (contractorId: string) => void;
+  canViewTenders?: boolean;
+  tenderScheduleItems?: TenderScheduleItem[];
+  onOpenTender?: (tenderId: string) => void;
   onSelectTask: (task: Task) => void;
   onOpenNewTask: () => void;
   onRescheduleTask?: (
@@ -149,6 +182,9 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   onToggleShowCancelledTasks,
   contractorScheduleItems: contractorScheduleItemsProp,
   onOpenContractor,
+  canViewTenders: canViewTendersProp,
+  tenderScheduleItems: tenderScheduleItemsProp,
+  onOpenTender,
   onSelectTask,
   onOpenNewTask,
   onRescheduleTask,
@@ -164,6 +200,17 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   const [zoomLevel, setZoomLevel] = useState<'days' | 'weeks'>('days');
   const [showContractorItems, setShowContractorItems] = useState<boolean>(true);
   const [fetchedContractorItems, setFetchedContractorItems] = useState<ContractorScheduleItem[]>([]);
+  const [fetchedTenderItems, setFetchedTenderItems] = useState<TenderScheduleItem[]>([]);
+  const [tenderBlinkPaused, setTenderBlinkPaused] = useState<boolean>(() =>
+    readTenderBlinkPausedPreference()
+  );
+  const handleToggleTenderBlink = useCallback(() => {
+    setTenderBlinkPaused((prev) => {
+      const next = !prev;
+      writeTenderBlinkPausedPreference(next);
+      return next;
+    });
+  }, []);
   const [localShowCancelled, setLocalShowCancelled] = useState<boolean>(() =>
     getShowCancelledTasksPreference()
   );
@@ -255,6 +302,45 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   }, [contractorScheduleItemsProp, currentUser, selectedProjectId, stateRevision, projectRevisionDigest]);
 
   const allContractorItems = contractorScheduleItemsProp ?? fetchedContractorItems;
+
+  const effectiveCanViewTenders = useMemo(() => {
+    if (tenderScheduleItemsProp !== undefined) return true;
+    if (canViewTendersProp !== undefined) return canViewTendersProp;
+    return canAccessTenders(currentUser);
+  }, [tenderScheduleItemsProp, canViewTendersProp, currentUser]);
+
+  useEffect(() => {
+    if (tenderScheduleItemsProp !== undefined) return;
+    if (!currentUser || !effectiveCanViewTenders) {
+      setFetchedTenderItems([]);
+      return;
+    }
+    const controller = new AbortController();
+    fetch('/api/tenders/schedule', {
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (controller.signal.aborted) return;
+        if (!res.ok) {
+          setFetchedTenderItems([]);
+          return;
+        }
+        const data = await res.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        setFetchedTenderItems(Array.isArray(data?.items) ? data.items : []);
+      })
+      .catch((err: any) => {
+        if (controller.signal.aborted || err?.name === 'AbortError') return;
+        setFetchedTenderItems([]);
+      });
+    return () => controller.abort();
+  }, [tenderScheduleItemsProp, currentUser, effectiveCanViewTenders, stateRevision]);
+
+  const visibleTenderItems = useMemo(
+    () => (effectiveCanViewTenders ? tenderScheduleItemsProp ?? fetchedTenderItems : []),
+    [effectiveCanViewTenders, tenderScheduleItemsProp, fetchedTenderItems]
+  );
 
   const orderScheduleNodes = useMemo<ContractorOrderScheduleNode[]>(() => {
     const byCostId = new Map<string, ContractorOrderScheduleNode>();
@@ -381,6 +467,17 @@ export const GanttChart: React.FC<GanttChartProps> = ({
       }
     });
 
+    const maxTenderHorizonMs = 180 * 24 * 60 * 60 * 1000;
+    visibleTenderItems.forEach((ti) => {
+      ti.dates.forEach((m) => {
+        const d = parseIsoDate(m.date);
+        if (Math.abs(d.getTime() - todayDate.getTime()) <= maxTenderHorizonMs) {
+          if (d < earliest) earliest = d;
+          if (d > latest) latest = d;
+        }
+      });
+    });
+
     // min: początek miesiąca przed najwcześniejszą datą lub dziś
     const minD = new Date(earliest.getFullYear(), earliest.getMonth() - 1, 1);
 
@@ -435,7 +532,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
       daysList: days,
       monthsList: Array.from(monthsMap.values()),
     };
-  }, [filteredTasks, visibleContractorItems, todayDate]);
+  }, [filteredTasks, visibleContractorItems, visibleTenderItems, todayDate]);
 
   const todayIdx = daysList.findIndex((d) => d.dateStr === todayStr);
   const todayOffsetDays = todayIdx !== -1 ? todayIdx : Math.floor(
@@ -1353,6 +1450,22 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                 </div>
               </>
             )}
+            {effectiveCanViewTenders && visibleTenderItems.length > 0 && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5">
+                  <span className="w-3.5 h-3 rounded tender-neon-marker tender-neon-marker-submission inline-block" aria-hidden="true" />
+                  <span className="text-fuchsia-950 dark:text-fuchsia-200 font-medium">Przetarg: składanie ofert</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="w-3.5 h-3 rounded tender-neon-marker tender-neon-marker-resolution inline-block" aria-hidden="true" />
+                  <span className="text-violet-950 dark:text-violet-200 font-medium">Rozstrzygnięcie</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="w-3.5 h-3 rounded tender-neon-marker tender-neon-marker-execution inline-block" aria-hidden="true" />
+                  <span className="text-cyan-950 dark:text-cyan-200 font-medium">Planowane wykonanie</span>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="text-slate-600 dark:text-slate-400 text-[11px] hidden lg:block">
@@ -1477,6 +1590,212 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                   <div className="w-[1.5px] flex-1 bg-red-500/80" />
                 </div>
               </div>
+            )}
+
+            {effectiveCanViewTenders && visibleTenderItems.length > 0 && (
+              <section
+                aria-label="Przetargi"
+                data-testid="gantt-tenders-section"
+                className="relative z-10 border-b-2 border-fuchsia-700 dark:border-fuchsia-400"
+              >
+                {/* Section Header Strip */}
+                <div className="flex tender-neon-section-header">
+                  <div
+                    style={{ width: LEFT_COL_WIDTH, minWidth: LEFT_COL_WIDTH }}
+                    className="shrink-0 sticky left-0 z-20 px-3 py-1.5 flex items-center justify-between gap-2 border-r border-fuchsia-700/40 dark:border-fuchsia-400/50 tender-neon-section-header shadow-[2px_0_5px_rgba(0,0,0,0.04)]"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Gavel className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <h3 className="text-xs font-extrabold uppercase tracking-wide truncate">
+                        Przetargi ({visibleTenderItems.length})
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="toggle-tender-blink"
+                      aria-pressed={tenderBlinkPaused}
+                      onClick={handleToggleTenderBlink}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-bold shrink-0 cursor-pointer transition-colors bg-white text-fuchsia-950 border-fuchsia-700 hover:bg-fuchsia-100 dark:bg-fuchsia-950 dark:text-fuchsia-50 dark:border-fuchsia-300 dark:hover:bg-fuchsia-900"
+                    >
+                      {tenderBlinkPaused ? (
+                        <Play className="w-2.5 h-2.5" aria-hidden="true" />
+                      ) : (
+                        <Pause className="w-2.5 h-2.5" aria-hidden="true" />
+                      )}
+                      <span>{tenderBlinkPaused ? 'Wznów mruganie' : 'Zatrzymaj mruganie'}</span>
+                    </button>
+                  </div>
+                  <div
+                    style={{ minWidth: chartWidthPx }}
+                    className="flex-1 flex items-center px-3 text-[11px] font-semibold"
+                  >
+                    <span>Trwające przetargi — kliknij, aby otworzyć szczegóły</span>
+                  </div>
+                </div>
+
+                {/* Tender Rows */}
+                <div className="divide-y divide-fuchsia-400/50 dark:divide-fuchsia-500/40">
+                  {visibleTenderItems.map((tender) => {
+                    const rowHeightPx = Math.max(58, tender.dates.length * 24 + 14);
+                    const positionedDates = tender.dates.map((m) => {
+                      const exactIdx = daysList.findIndex((d) => d.dateStr === m.date);
+                      const rawOffset =
+                        exactIdx !== -1
+                          ? exactIdx
+                          : Math.floor(
+                              (parseIsoDate(m.date).getTime() - minDate.getTime()) /
+                                (1000 * 60 * 60 * 24)
+                            );
+                      const isBeforeRange = rawOffset < 0;
+                      const isAfterRange = rawOffset >= totalDays;
+                      const clampedOffset = Math.max(0, Math.min(Math.max(0, totalDays - 1), rawOffset));
+                      const pct = totalDays > 0 ? (clampedOffset / totalDays) * 100 : 0;
+                      return {
+                        ...m,
+                        pct,
+                        isBeforeRange,
+                        isAfterRange,
+                      };
+                    });
+                    const minPct =
+                      positionedDates.length > 1
+                        ? Math.min(...positionedDates.map((d) => d.pct))
+                        : null;
+                    const maxPct =
+                      positionedDates.length > 1
+                        ? Math.max(...positionedDates.map((d) => d.pct))
+                        : null;
+                    const tenderAriaSummary = [
+                      `Przetarg: ${tender.name}`,
+                      `Tryb: ${tender.participationLabel}`,
+                      ...tender.dates.map((d) => `${d.label}: ${d.date}`),
+                    ].join(', ');
+                    const rowBlinkClass = tenderBlinkPaused
+                      ? 'tender-neon-row'
+                      : 'tender-neon-row tender-neon-row-blink';
+                    const stickyBlinkClass = tenderBlinkPaused
+                      ? 'tender-neon-sticky-cell'
+                      : 'tender-neon-sticky-cell tender-neon-sticky-cell-blink';
+                    const markerBlinkClass = tenderBlinkPaused ? '' : 'tender-neon-marker-blink';
+
+                    return (
+                      <div
+                        key={tender.id}
+                        data-testid="gantt-tender-row"
+                        data-tender-id={tender.id}
+                        data-participation={tender.participation}
+                        style={{ minHeight: rowHeightPx }}
+                        className={`flex ${rowBlinkClass}`}
+                      >
+                        <div
+                          style={{ width: LEFT_COL_WIDTH, minWidth: LEFT_COL_WIDTH }}
+                          className={`shrink-0 sticky left-0 z-20 border-r border-fuchsia-700/35 dark:border-fuchsia-400/40 px-3 py-1.5 flex items-center shadow-[2px_0_5px_rgba(0,0,0,0.04)] ${stickyBlinkClass}`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onOpenTender?.(tender.id)}
+                            aria-label={`${tenderAriaSummary}. Otwórz szczegóły przetargu`}
+                            className="w-full text-left flex flex-col gap-1 cursor-pointer rounded px-1 py-0.5 hover:bg-fuchsia-200/60 dark:hover:bg-fuchsia-900/60 transition-colors"
+                          >
+                            <div className="flex items-center justify-between gap-2 min-w-0">
+                              <span className="text-xs font-bold text-fuchsia-950 dark:text-fuchsia-50 truncate">
+                                {tender.name}
+                              </span>
+                              <span
+                                className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                  tender.participation === 'watching'
+                                    ? 'bg-cyan-50 text-cyan-950 border-cyan-700 dark:bg-cyan-950 dark:text-cyan-100 dark:border-cyan-400'
+                                    : 'bg-fuchsia-700 text-white border-fuchsia-900 dark:bg-fuchsia-300 dark:text-fuchsia-950 dark:border-fuchsia-100'
+                                }`}
+                              >
+                                {tender.participationLabel}
+                              </span>
+                            </div>
+                            {tender.dates.length > 0 ? (
+                              <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] font-mono tabular-nums text-fuchsia-900 dark:text-fuchsia-100">
+                                {tender.dates.map((m) => (
+                                  <span key={m.kind}>
+                                    <span className="font-sans font-semibold">{TENDER_SHORT_LABELS[m.kind]}:</span>{' '}
+                                    {m.date}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-[10px] text-fuchsia-900 dark:text-fuchsia-100 italic">
+                                Brak terminów
+                              </span>
+                            )}
+                          </button>
+                        </div>
+
+                        <div
+                          style={{ minWidth: chartWidthPx, minHeight: rowHeightPx }}
+                          className="flex-1 relative"
+                        >
+                          {/* Subtle weekend background columns */}
+                          <div className="absolute inset-0 flex pointer-events-none">
+                            {daysList.map((d, idx) => (
+                              <div
+                                key={idx}
+                                style={{ width: `${(1 / totalDays) * 100}%` }}
+                                className={`border-r border-fuchsia-400/25 dark:border-fuchsia-400/15 h-full shrink-0 ${
+                                  d.isWeekend || d.isHoliday
+                                    ? 'bg-fuchsia-200/25 dark:bg-fuchsia-950/30'
+                                    : ''
+                                }`}
+                              />
+                            ))}
+                          </div>
+
+                          {/* Dashed connector between earliest and latest milestone */}
+                          {minPct !== null && maxPct !== null && maxPct > minPct && (
+                            <div
+                              aria-hidden="true"
+                              style={{
+                                left: `${minPct}%`,
+                                width: `${maxPct - minPct}%`,
+                                top: '50%',
+                              }}
+                              className="absolute border-t-2 border-dashed border-fuchsia-700/60 dark:border-fuchsia-300/60 pointer-events-none"
+                            />
+                          )}
+
+                          {/* Milestones on separate vertical sub-tracks so labels never collide */}
+                          {positionedDates.map((m, mIdx) => {
+                            const alignRight = m.pct > 82;
+                            return (
+                              <button
+                                key={`${tender.id}-${m.kind}`}
+                                type="button"
+                                data-testid="gantt-tender-marker"
+                                data-tender-id={tender.id}
+                                data-kind={m.kind}
+                                data-date={m.date}
+                                aria-label={`${tender.name} (${tender.participationLabel}) — ${m.label}: ${m.date}. Otwórz szczegóły przetargu`}
+                                onClick={() => onOpenTender?.(tender.id)}
+                                style={{
+                                  left: `${m.pct}%`,
+                                  top: 6 + mIdx * 24,
+                                  ...(alignRight ? { transform: 'translateX(-100%)' } : {}),
+                                }}
+                                className={`absolute z-10 h-[20px] px-2 rounded-sm flex items-center gap-1 text-[10px] font-bold whitespace-nowrap cursor-pointer tender-neon-marker tender-neon-marker-${m.kind} ${markerBlinkClass}`}
+                              >
+                                {m.isBeforeRange && <span aria-hidden="true">←</span>}
+                                <span className="inline-block w-1.5 h-1.5 rounded-full bg-current shrink-0" aria-hidden="true" />
+                                <span>{m.label}</span>
+                                <span className="font-mono tabular-nums font-semibold">
+                                  {m.date.slice(5)}
+                                </span>
+                                {m.isAfterRange && <span aria-hidden="true">→</span>}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
             )}
 
             {ganttRows.length === 0 ? (

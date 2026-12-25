@@ -3755,3 +3755,93 @@ export function buildProjectFromTender(
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
+
+export type TenderScheduleDateKind = 'submission' | 'resolution' | 'execution';
+
+export interface TenderScheduleMilestone {
+  kind: TenderScheduleDateKind;
+  label: string;
+  date: string;
+}
+
+export interface TenderScheduleItem {
+  id: string;
+  name: string;
+  referenceNumber?: string;
+  companyId?: string;
+  participation: TenderParticipation;
+  participationLabel: 'Startujemy' | 'Obserwujemy';
+  submissionDeadline?: string;
+  resolutionDate?: string;
+  executionDate?: string;
+  dates: TenderScheduleMilestone[];
+}
+
+export function buildTenderScheduleItems(
+  tenders: readonly Tender[] | null | undefined
+): TenderScheduleItem[] {
+  if (!Array.isArray(tenders)) return [];
+
+  const items: TenderScheduleItem[] = [];
+  for (const tender of tenders) {
+    if (!tender || tender.status !== 'announced') continue;
+    if (typeof tender.id !== 'string' || !tender.id.trim()) continue;
+    if (typeof tender.name !== 'string' || !tender.name.trim()) continue;
+
+    const participation: TenderParticipation =
+      tender.participation === 'watching' ? 'watching' : 'bidding';
+    const participationLabel = participation === 'watching' ? 'Obserwujemy' : 'Startujemy';
+
+    const submissionDeadline =
+      typeof tender.submissionDeadline === 'string' && isValidIsoDate(tender.submissionDeadline)
+        ? tender.submissionDeadline.trim()
+        : undefined;
+    const resolutionDate =
+      typeof tender.resolutionDate === 'string' && isValidIsoDate(tender.resolutionDate)
+        ? tender.resolutionDate.trim()
+        : undefined;
+    const executionDate =
+      typeof tender.executionDate === 'string' && isValidIsoDate(tender.executionDate)
+        ? tender.executionDate.trim()
+        : undefined;
+
+    const dates: TenderScheduleMilestone[] = [];
+    if (submissionDeadline) {
+      dates.push({ kind: 'submission', label: 'Składanie ofert', date: submissionDeadline });
+    }
+    if (resolutionDate) {
+      dates.push({ kind: 'resolution', label: 'Rozstrzygnięcie', date: resolutionDate });
+    }
+    if (executionDate) {
+      dates.push({ kind: 'execution', label: 'Planowane wykonanie', date: executionDate });
+    }
+
+    items.push({
+      id: tender.id.trim(),
+      name: tender.name.trim(),
+      ...(typeof tender.referenceNumber === 'string' && tender.referenceNumber.trim()
+        ? { referenceNumber: tender.referenceNumber.trim() }
+        : {}),
+      ...(typeof tender.companyId === 'string' && tender.companyId.trim()
+        ? { companyId: tender.companyId.trim() }
+        : {}),
+      participation,
+      participationLabel,
+      ...(submissionDeadline ? { submissionDeadline } : {}),
+      ...(resolutionDate ? { resolutionDate } : {}),
+      ...(executionDate ? { executionDate } : {}),
+      dates,
+    });
+  }
+
+  items.sort((a, b) => {
+    const aKey = a.submissionDeadline || a.resolutionDate || a.executionDate || '9999-12-31';
+    const bKey = b.submissionDeadline || b.resolutionDate || b.executionDate || '9999-12-31';
+    const cmp = aKey.localeCompare(bKey);
+    if (cmp !== 0) return cmp;
+    return a.name.localeCompare(b.name, 'pl', { sensitivity: 'base' });
+  });
+
+  return items;
+}
+

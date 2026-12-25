@@ -2236,6 +2236,15 @@ export default function App() {
                     }
                   : undefined
               }
+              canViewTenders={canViewTenders}
+              onOpenTender={
+                canViewTenders
+                  ? (tenderId) => {
+                      setPendingTenderDetailId(tenderId);
+                      setActiveView('tenders');
+                    }
+                  : undefined
+              }
               onSelectTask={handleSelectTask}
               onOpenNewTask={() => handleOpenNewTask()}
               onRescheduleTask={rescheduleTaskOnServer}

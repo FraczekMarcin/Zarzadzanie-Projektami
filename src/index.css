@@ -334,6 +334,24 @@ html.dark :where(a, button, input, select, textarea, summary, [tabindex], [role=
   html.dark .animate-limit-blink {
     background-color: rgba(127, 29, 29, 0.55) !important;
   }
+
+  .tender-neon-row-blink,
+  .tender-neon-sticky-cell-blink,
+  .tender-neon-marker-blink {
+    animation: none !important;
+  }
+
+  .tender-neon-row-blink,
+  .tender-neon-sticky-cell-blink {
+    background-color: #fae8ff !important;
+    box-shadow: inset 4px 0 0 #a21caf !important;
+  }
+
+  html.dark .tender-neon-row-blink,
+  html.dark .tender-neon-sticky-cell-blink {
+    background-color: #4a044e !important;
+    box-shadow: inset 4px 0 0 #f0abfc !important;
+  }
 }
 
 @keyframes limitBlink {
@@ -403,4 +421,135 @@ html.dark .animate-limit-blink {
 html.dark .kanban-unblocked-highlight {
   animation: kanban-unblocked-glow-dark 0.9s ease-out 1;
 }
+
+/* Ongoing Tenders neon highlight on Gantt (<= 1 Hz per WCAG 2.3.1; cycle 1.4s = 0.71 Hz) */
+@keyframes tenderNeonRowBlink {
+  0%,
+  100% {
+    background-color: #fae8ff;
+    box-shadow: inset 4px 0 0 #a21caf;
+  }
+  50% {
+    background-color: #fdf4ff;
+    box-shadow: inset 4px 0 0 #d946ef;
+  }
+}
+
+@keyframes tenderNeonRowBlinkDark {
+  0%,
+  100% {
+    background-color: #4a044e;
+    box-shadow: inset 4px 0 0 #f0abfc;
+  }
+  50% {
+    background-color: #2e1065;
+    box-shadow: inset 4px 0 0 #c026d3;
+  }
+}
+
+@keyframes tenderNeonMarkerBlink {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px rgba(192, 38, 211, 0.6), 0 0 10px rgba(217, 70, 239, 0.65);
+  }
+  50% {
+    box-shadow: 0 0 0 1px rgba(192, 38, 211, 0.25), 0 0 2px rgba(217, 70, 239, 0.18);
+  }
+}
+
+@keyframes tenderNeonMarkerBlinkDark {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px rgba(240, 171, 252, 0.8), 0 0 12px rgba(232, 121, 249, 0.75);
+  }
+  50% {
+    box-shadow: 0 0 0 1px rgba(240, 171, 252, 0.28), 0 0 3px rgba(232, 121, 249, 0.2);
+  }
+}
+
+.tender-neon-section-header {
+  background-color: #fae8ff;
+  color: #4a044e;
+  border-bottom: 2px solid #a21caf;
+}
+
+html.dark .tender-neon-section-header {
+  background-color: #3b0764;
+  color: #fdf4ff;
+  border-bottom: 2px solid #e879f9;
+}
+
+.tender-neon-row,
+.tender-neon-sticky-cell {
+  background-color: #fdf4ff;
+  color: #4a044e;
+  box-shadow: inset 4px 0 0 #a21caf;
+}
+
+html.dark .tender-neon-row,
+html.dark .tender-neon-sticky-cell {
+  background-color: #2e1065;
+  color: #fdf4ff;
+  box-shadow: inset 4px 0 0 #e879f9;
+}
+
+.tender-neon-row-blink,
+.tender-neon-sticky-cell-blink {
+  animation: tenderNeonRowBlink 1.4s ease-in-out infinite;
+}
+
+html.dark .tender-neon-row-blink,
+html.dark .tender-neon-sticky-cell-blink {
+  animation: tenderNeonRowBlinkDark 1.4s ease-in-out infinite;
+}
+
+.tender-neon-marker {
+  border-width: 1.5px;
+  border-style: solid;
+}
+
+.tender-neon-marker-submission {
+  background-color: #a21caf;
+  border-color: #701a75;
+  color: #ffffff;
+}
+
+html.dark .tender-neon-marker-submission {
+  background-color: #f0abfc;
+  border-color: #fdf4ff;
+  color: #1e0b36;
+}
+
+.tender-neon-marker-resolution {
+  background-color: #6d28d9;
+  border-color: #4c1d95;
+  color: #ffffff;
+}
+
+html.dark .tender-neon-marker-resolution {
+  background-color: #c4b5fd;
+  border-color: #ede9fe;
+  color: #1e1b4b;
+}
+
+.tender-neon-marker-execution {
+  background-color: #0e7490;
+  border-color: #155e75;
+  color: #ffffff;
+}
+
+html.dark .tender-neon-marker-execution {
+  background-color: #67e8f9;
+  border-color: #cffafe;
+  color: #083344;
+}
+
+.tender-neon-marker-blink {
+  animation: tenderNeonMarkerBlink 1.4s ease-in-out infinite;
+}
+
+html.dark .tender-neon-marker-blink {
+  animation: tenderNeonMarkerBlinkDark 1.4s ease-in-out infinite;
+}
+
 

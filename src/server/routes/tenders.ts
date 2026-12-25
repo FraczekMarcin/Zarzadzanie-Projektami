@@ -4,6 +4,7 @@ import { can, canUserUseCompanyPermission } from '../../utils/permissions.js';
 import { canViewContractor } from '../../utils/contractors.js';
 import {
   buildProjectFromTender,
+  buildTenderScheduleItems,
   computeTenderSummary,
   filterTenders,
   isValidIsoDate,
@@ -275,6 +276,36 @@ export function registerTenderRoutes(
     } catch (err: any) {
       logger.error('[Tenders] Błąd pobierania nadchodzących terminów przetargów:', err?.message || err);
       return res.status(500).json({ error: 'Nie udało się pobrać nadchodzących terminów przetargów.' });
+    }
+  });
+
+  // GET /api/tenders/schedule — trwające przetargi dla harmonogramu (rejestrowane przed /:id)
+  app.get('/api/tenders/schedule', requireAuth, (req, res) => {
+    try {
+      const caller = (req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+      const hasGlobalView = can(caller, 'tenders.view', undefined, permConfig);
+      const hasCompanyView = canUserUseCompanyPermission(caller, 'tenders.view', permConfig);
+      if (!hasGlobalView && !hasCompanyView) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do przeglądania przetargów.',
+        });
+      }
+
+      const rawTenders: Tender[] = Array.isArray(appState.tenders) ? appState.tenders : [];
+      const permittedTenders = hasGlobalView
+        ? rawTenders
+        : rawTenders.filter((t) => can(caller, 'tenders.view', { type: 'tender', tender: t }, permConfig));
+
+      const items = buildTenderScheduleItems(permittedTenders);
+      return res.json({
+        success: true,
+        items,
+      });
+    } catch (err: any) {
+      logger.error('[Tenders] Błąd pobierania przetargów do harmonogramu:', err?.message || err);
+      return res.status(500).json({ error: 'Nie udało się pobrać przetargów do harmonogramu.' });
     }
   });
 
