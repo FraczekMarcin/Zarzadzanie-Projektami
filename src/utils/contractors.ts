@@ -18,7 +18,13 @@ import {
   type PermissionCheckContext,
 } from './permissions.js';
 import { getProjectDisplayName, resolveProjectTypeAndSubtype } from './projectMeta.js';
+import { isCancelledTask } from './progress.js';
 import { isValidEmail } from './settingsSchema.js';
+import {
+  isContractorOrderLocked,
+  type ContractorOrderLockReason,
+  type ContractorOrderScheduleNode,
+} from './taskReschedule.js';
 import { getTodayIso } from './today.js';
 import {
   normalizeContractorCategories,
@@ -79,6 +85,7 @@ const ORDER_PATCH_ALLOWED_KEYS = new Set<string>([
   'orderedAt',
   'deliveryDueDate',
   'deliveredAt',
+  'blockingTaskIds',
   'remindersMuted',
 ]);
 
@@ -548,6 +555,7 @@ export function validateContractorPayload(
 export interface ValidateContractorOrderPatchOptions {
   existingCost: CostItem;
   contractors: Contractor[];
+  projectTasks?: readonly { id: string; projectId?: string; status?: string; cancelledAt?: string }[];
   todayIso?: string;
 }
 
@@ -695,6 +703,27 @@ export function validateContractorOrderPatch(
       };
     } else {
       nextCost[dateField] = rawVal.trim();
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, 'blockingTaskIds')) {
+    const blockingRes = validateBlockingTaskIdsForOrder(
+      input.blockingTaskIds,
+      options.existingCost.projectId,
+      options.projectTasks
+    );
+    if (!blockingRes.ok) {
+      return {
+        ok: false,
+        status: blockingRes.status,
+        error: blockingRes.error,
+        field: 'blockingTaskIds',
+      };
+    }
+    if (blockingRes.ids.length > 0) {
+      nextCost.blockingTaskIds = blockingRes.ids;
+    } else {
+      delete nextCost.blockingTaskIds;
     }
   }
 
@@ -2450,6 +2479,12 @@ export interface ContractorScheduleItem {
   deliveryDueDate?: string;
   deliveredAt?: string;
   paidAt?: string;
+  blockingTaskIds?: string[];
+  isLocked?: boolean;
+  lockReason?: ContractorOrderLockReason;
+  canEditExecution?: boolean;
+  canEditPayment?: boolean;
+  projectRevision?: number;
   missingDate?: 'orderedAt' | 'deliveryDueDate';
   dateSource?: 'deliveredAt' | 'paidAt' | 'cost' | 'quotation';
   hasFinanceView: boolean;
@@ -2465,6 +2500,173 @@ export interface ContractorScheduleResponse {
     itemsCount: number;
     skippedScheduledPaymentsCount: number;
   };
+}
+
+export function validateBlockingTaskIdsForOrder(
+  rawVal: unknown,
+  projectId: string | undefined,
+  projectTasks?: readonly { id: string; projectId?: string; status?: string; cancelledAt?: string }[]
+):
+  | { ok: true; ids: string[] }
+  | { ok: false; status: number; error: string } {
+  if (rawVal === null || rawVal === undefined) {
+    return { ok: true, ids: [] };
+  }
+  if (!Array.isArray(rawVal)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Pole blockingTaskIds musi być tablicą identyfikatorów zadań.',
+    };
+  }
+  if (rawVal.length > 50) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Zamówienie może mieć maksymalnie 50 zadań blokujących.',
+    };
+  }
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  const taskById = projectTasks
+    ? new Map(projectTasks.filter((t) => t && t.id).map((t) => [t.id, t]))
+    : null;
+
+  for (const item of rawVal) {
+    if (typeof item !== 'string' || !item.trim()) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Każde zadanie blokujące musi mieć niepusty identyfikator.',
+      };
+    }
+    const cleanId = item.trim();
+    if (cleanId.length > 100) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Identyfikator zadania blokującego przekracza limit 100 znaków.',
+      };
+    }
+    if (seen.has(cleanId)) continue;
+    if (taskById) {
+      const targetTask = taskById.get(cleanId);
+      if (!targetTask) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Zadanie blokujące "${cleanId}" nie istnieje w tym projekcie.`,
+        };
+      }
+      if (projectId && targetTask.projectId && targetTask.projectId !== projectId) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Zadanie blokujące "${cleanId}" należy do innego projektu.`,
+        };
+      }
+      if (isCancelledTask(targetTask)) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Nie można ustawić anulowanego zadania "${cleanId}" jako blokującego.`,
+        };
+      }
+    }
+    seen.add(cleanId);
+    normalized.push(cleanId);
+  }
+  return { ok: true, ids: normalized };
+}
+
+export function collectContractorOrderScheduleNodes(
+  appState: { projects?: Project[] },
+  projectId?: string
+): ContractorOrderScheduleNode[] {
+  const nodes: ContractorOrderScheduleNode[] = [];
+  const projects = Array.isArray(appState.projects) ? appState.projects : [];
+  for (const proj of projects) {
+    if (!proj || !proj.id) continue;
+    if (projectId && proj.id !== projectId) continue;
+    const costs = Array.isArray(proj.costs) ? proj.costs : [];
+    const quotations = Array.isArray(proj.quotations) ? proj.quotations : [];
+    const quoteById = new Map(quotations.filter((q) => q && q.id).map((q) => [q.id, q]));
+    const quoteByLinkedCostId = new Map(
+      quotations
+        .filter((q) => q && typeof q.linkedCostId === 'string' && q.linkedCostId.trim())
+        .map((q) => [q.linkedCostId!.trim(), q])
+    );
+
+    for (const c of costs) {
+      if (!c || !c.id || !c.contractorId) continue;
+      const linkedQuote =
+        (typeof c.sourceQuotationId === 'string' && c.sourceQuotationId.trim()
+          ? quoteById.get(c.sourceQuotationId.trim())
+          : undefined) || quoteByLinkedCostId.get(c.id);
+      const isPaid = Boolean(
+        c.isPaid === true || c.status === 'paid' || linkedQuote?.isPaid === true
+      );
+      nodes.push({
+        costId: c.id,
+        projectId: proj.id,
+        title: c.title,
+        ...(c.contractorName ? { contractorName: c.contractorName } : {}),
+        ...(c.orderStatus ? { orderStatus: c.orderStatus } : {}),
+        isPaid,
+        status: c.status,
+        ...(isValidIsoCalendarDate(c.orderedAt) ? { orderedAt: c.orderedAt.trim() } : {}),
+        ...(isValidIsoCalendarDate(c.deliveryDueDate)
+          ? { deliveryDueDate: c.deliveryDueDate.trim() }
+          : {}),
+        ...(Array.isArray(c.blockingTaskIds) && c.blockingTaskIds.length > 0
+          ? { blockingTaskIds: c.blockingTaskIds }
+          : {}),
+      });
+    }
+  }
+  return nodes;
+}
+
+/**
+ * Usuwa wskazane ID zadań z `blockingTaskIds` na wszystkich zamówieniach (`projects[].costs[]`).
+ * Podbija `project.revision` wyłącznie w projektach, w których doszło do zmiany.
+ */
+export function removeBlockingTaskIdsFromOrders(
+  appState: { projects?: Project[] },
+  taskIds: readonly string[]
+): { affectedProjects: Project[]; removedLinksCount: number } {
+  const removeSet = new Set(
+    (Array.isArray(taskIds) ? taskIds : [])
+      .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
+      .map((id) => id.trim())
+  );
+  if (removeSet.size === 0) {
+    return { affectedProjects: [], removedLinksCount: 0 };
+  }
+  const affectedProjects: Project[] = [];
+  let removedLinksCount = 0;
+  for (const proj of Array.isArray(appState.projects) ? appState.projects : []) {
+    if (!proj || !Array.isArray(proj.costs)) continue;
+    let projectModified = false;
+    for (const c of proj.costs) {
+      if (!c || !Array.isArray(c.blockingTaskIds) || c.blockingTaskIds.length === 0) continue;
+      const filtered = c.blockingTaskIds.filter((bid) => !removeSet.has(bid));
+      if (filtered.length !== c.blockingTaskIds.length) {
+        removedLinksCount += c.blockingTaskIds.length - filtered.length;
+        if (filtered.length > 0) {
+          c.blockingTaskIds = filtered;
+        } else {
+          delete c.blockingTaskIds;
+        }
+        projectModified = true;
+      }
+    }
+    if (projectModified) {
+      proj.revision = (proj.revision || 1) + 1;
+      affectedProjects.push(proj);
+    }
+  }
+  return { affectedProjects, removedLinksCount };
 }
 
 export function buildContractorScheduleItems(
@@ -2531,6 +2733,17 @@ export function buildContractorScheduleItems(
     );
 
     const projectFinanceView = canUserViewProjectFinance(user, proj, permConfig);
+    const projectCanEditFinance = Boolean(
+      user && user.role && can(user, 'finance.edit', proj, permConfig)
+    );
+    const projectCanEditExecution = Boolean(
+      projectCanEditFinance ||
+        (user &&
+          user.role &&
+          (can(user, 'contractors.edit', { type: 'contractor', companyId: proj.companyId }, permConfig) ||
+            can(user, 'contractors.edit', undefined, permConfig)))
+    );
+    const projectRev = proj.revision !== undefined ? proj.revision : 1;
     const comp = proj.companyId ? companyMap.get(proj.companyId) : undefined;
     const projectName = getProjectDisplayName(proj) || proj.name || '';
 
@@ -2572,6 +2785,20 @@ export function buildContractorScheduleItems(
       const effectivePaidAt = costPaidAt || quotePaidAt;
 
       const isFullyPaid = Boolean(c.isPaid === true || c.status === 'paid' || linkedQuote?.isPaid === true);
+      const lockReason = isContractorOrderLocked({
+        orderStatus: c.orderStatus,
+        isPaid: isFullyPaid,
+        status: c.status,
+      });
+      const blockingTaskIds = Array.isArray(c.blockingTaskIds)
+        ? Array.from(
+            new Set(
+              c.blockingTaskIds
+                .filter((bid): bid is string => typeof bid === 'string' && Boolean(bid.trim()))
+                .map((bid) => bid.trim())
+            )
+          )
+        : [];
       const hasScheduledPaymentTask = Boolean(
         (typeof c.scheduledTaskId === 'string' && c.scheduledTaskId.trim()) ||
           (typeof linkedQuote?.scheduledTaskId === 'string' && linkedQuote.scheduledTaskId.trim())
@@ -2598,6 +2825,11 @@ export function buildContractorScheduleItems(
         ...(deliveryDueDate ? { deliveryDueDate } : {}),
         ...(deliveredAt ? { deliveredAt } : {}),
         ...(effectivePaidAt ? { paidAt: effectivePaidAt } : {}),
+        ...(blockingTaskIds.length > 0 ? { blockingTaskIds } : {}),
+        ...(lockReason ? { isLocked: true, lockReason } : {}),
+        canEditExecution: projectCanEditExecution,
+        canEditPayment: projectCanEditFinance,
+        projectRevision: projectRev,
         hasFinanceView: projectFinanceView,
         ...(projectFinanceView
           ? {

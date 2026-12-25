@@ -389,7 +389,7 @@ test.describe.serial('P169: terminy kontrahentów w harmonogramie Gantta', () =>
     await expect(execBar).toBeVisible();
     await expect(execBar).toHaveAttribute('data-start-date', openOrder.orderedAt);
     await expect(execBar).toHaveAttribute('data-due-date', openOrder.deliveryDueDate);
-    await expect(execBar).toHaveAttribute('data-draggable', 'false');
+    await expect(execBar).toHaveAttribute('data-draggable', 'true');
 
     // Punkt dla pojedynczej daty
     const singlePoint = page

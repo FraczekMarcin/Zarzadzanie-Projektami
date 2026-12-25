@@ -158,6 +158,7 @@ export interface CostItem {
   orderedAt?: string; // Data złożenia zamówienia YYYY-MM-DD
   deliveryDueDate?: string; // Termin wykonania zamówienia YYYY-MM-DD
   deliveredAt?: string; // Data dostarczenia zamówienia YYYY-MM-DD
+  blockingTaskIds?: string[]; // ID zadań blokujących czas opracowania zamówienia w tym samym projekcie
   remindersMuted?: boolean; // Wyciszenie przypomnień e-mail dla tego zamówienia
   invoiceNumber?: string;
   date: string;

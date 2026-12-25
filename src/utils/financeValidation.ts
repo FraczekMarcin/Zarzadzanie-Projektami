@@ -114,6 +114,7 @@ const COST_ALLOWED_KEYS = new Set([
   'orderedAt',
   'deliveryDueDate',
   'deliveredAt',
+  'blockingTaskIds',
   'remindersMuted',
   'invoiceNumber',
   'date',
@@ -797,6 +798,37 @@ export function validateProjectFinanceFields(
             itemId: id,
             field: 'remindersMuted',
           };
+        }
+      }
+      if (c.blockingTaskIds !== undefined && c.blockingTaskIds !== null) {
+        if (!Array.isArray(c.blockingTaskIds)) {
+          return {
+            ok: false,
+            error: 'Pole "blockingTaskIds" kosztu musi być tablicą identyfikatorów zadań.',
+            itemType: 'cost',
+            itemId: id,
+            field: 'blockingTaskIds',
+          };
+        }
+        if (c.blockingTaskIds.length > 50) {
+          return {
+            ok: false,
+            error: 'Zamówienie może mieć maksymalnie 50 zadań blokujących.',
+            itemType: 'cost',
+            itemId: id,
+            field: 'blockingTaskIds',
+          };
+        }
+        for (const rawBid of c.blockingTaskIds) {
+          if (typeof rawBid !== 'string' || !rawBid.trim() || rawBid.trim().length > 100) {
+            return {
+              ok: false,
+              error: 'Każdy element pola "blockingTaskIds" musi być niepustym tekstem (maks. 100 znaków).',
+              itemType: 'cost',
+              itemId: id,
+              field: 'blockingTaskIds',
+            };
+          }
         }
       }
 

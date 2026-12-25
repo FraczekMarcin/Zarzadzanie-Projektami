@@ -37,6 +37,10 @@ import {
   validateRemovalSelection,
 } from '../../utils/taskRemovalPlan.js';
 import { isTaskLocked, planReschedule } from '../../utils/taskReschedule.js';
+import {
+  collectContractorOrderScheduleNodes,
+  removeBlockingTaskIdsFromOrders,
+} from '../../utils/contractors.js';
 import { getClientIp } from '../security.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
 import { SessionStore } from '../sessions.js';
@@ -873,7 +877,13 @@ export function registerTaskRoutes(
       // Uwaga dot. podzadań: moveTaskToTrash zachowuje dotychczasowe zachowanie — odłącza bezpośrednie
       // podzadania usuwanego zadania nadrzędnego (usuwa parentId, przenosząc je na poziom główny)
       // i zapisuje ich ID w links.childTaskIds, zamiast kaskadowo je usuwać.
-      const { trashEntry } = moveTaskToTrash(appState, task, caller, retentionDays, Date.now());
+      const { trashEntry, affectedProjects: deletedOrderProjects } = moveTaskToTrash(
+        appState,
+        task,
+        caller,
+        retentionDays,
+        Date.now()
+      );
       const nowIso = new Date().toISOString();
       const taskStatuses = appState.variables?.taskStatuses;
       const timezone = settingsService.getEffectiveReminderSettings().timezone;
@@ -944,11 +954,19 @@ export function registerTaskRoutes(
         })
         .catch(() => {});
 
+      const affectedProjects =
+        deletedOrderProjects.length > 0
+          ? deletedOrderProjects.map((p: any) =>
+              filterProjectForUser(p, caller, appState.permissionConfig)
+            )
+          : [];
+
       res.json({
         success: true,
         revision: newRev,
         trashId: trashEntry.id,
         ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
+        ...(affectedProjects.length > 0 ? { affectedProjects } : {}),
         ...(dependencyEvents.length > 0 ? { events: dependencyEvents } : {}),
       });
     } catch (err: any) {
@@ -1084,11 +1102,21 @@ export function registerTaskRoutes(
       const removedIds: string[] = [];
       const removedCodes: string[] = [];
       const trashIds: string[] = [];
+      const deletedOrderProjectsMap = new Map<string, any>();
 
       for (const tid of orderedToDelete) {
         const targetTask = (appState.tasks || []).find((t: any) => t && t.id === tid);
         if (!targetTask) continue;
-        const { trashEntry } = moveTaskToTrash(appState, targetTask, caller, retentionDays, nowMs);
+        const { trashEntry, affectedProjects: orderAffected } = moveTaskToTrash(
+          appState,
+          targetTask,
+          caller,
+          retentionDays,
+          nowMs
+        );
+        for (const ap of orderAffected) {
+          if (ap && ap.id) deletedOrderProjectsMap.set(ap.id, ap);
+        }
         removedIds.push(targetTask.id);
         removedCodes.push(targetTask.code || targetTask.id);
         trashIds.push(trashEntry.id);
@@ -1235,12 +1263,20 @@ export function registerTaskRoutes(
         })
         .catch(() => {});
 
+      const affectedProjects =
+        deletedOrderProjectsMap.size > 0
+          ? Array.from(deletedOrderProjectsMap.values()).map((p: any) =>
+              filterProjectForUser(p, caller, permConfig)
+            )
+          : [];
+
       res.json({
         success: true,
         revision: newRev,
         removedIds,
         trashIds,
         ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
+        ...(affectedProjects.length > 0 ? { affectedProjects } : {}),
         ...(dependencyEvents.length > 0 ? { events: dependencyEvents } : {}),
         ...(activatedProject
           ? { activatedProjects: [filterProjectForUser(activatedProject, caller, permConfig)] }
@@ -1407,6 +1443,8 @@ export function registerTaskRoutes(
           cancelledCodes.push(targetTask.code || targetTask.id);
         }
 
+        const orderCleanupSelected = removeBlockingTaskIdsFromOrders(appState, cancelledIds);
+
         if (!Array.isArray(appState.activityLogs)) {
           appState.activityLogs = [];
         }
@@ -1525,12 +1563,20 @@ export function registerTaskRoutes(
           })
           .catch(() => {});
 
+        const affectedProjectsSelected =
+          orderCleanupSelected.affectedProjects.length > 0
+            ? orderCleanupSelected.affectedProjects.map((p: any) =>
+                filterProjectForUser(p, caller, permConfig)
+              )
+            : [];
+
         return res.json({
           success: true,
           task,
           cancelledIds,
           revision: newRev,
           ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
+          ...(affectedProjectsSelected.length > 0 ? { affectedProjects: affectedProjectsSelected } : {}),
           ...(dependencyEvents.length > 0 ? { events: dependencyEvents } : {}),
           ...(activatedProject
             ? { activatedProjects: [filterProjectForUser(activatedProject, caller, permConfig)] }
@@ -1629,6 +1675,8 @@ export function registerTaskRoutes(
         alreadyBumpedIds.add(child.id);
         cascadedIds.push(child.id);
       }
+
+      const orderCleanup = removeBlockingTaskIdsFromOrders(appState, [task.id, ...cascadedIds]);
 
       if (!Array.isArray(appState.activityLogs)) {
         appState.activityLogs = [];
@@ -1729,11 +1777,19 @@ export function registerTaskRoutes(
         })
         .catch(() => {});
 
+      const affectedProjects =
+        orderCleanup.affectedProjects.length > 0
+          ? orderCleanup.affectedProjects.map((p: any) =>
+              filterProjectForUser(p, caller, permConfig)
+            )
+          : [];
+
       res.json({
         success: true,
         task,
         revision: newRev,
         ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
+        ...(affectedProjects.length > 0 ? { affectedProjects } : {}),
         ...(dependencyEvents.length > 0 ? { events: dependencyEvents } : {}),
         ...(activatedProject
           ? { activatedProjects: [filterProjectForUser(activatedProject, caller, permConfig)] }
@@ -2044,25 +2100,31 @@ export function registerTaskRoutes(
       }
 
       const taskStatuses = appState.variables?.taskStatuses;
+      const orderNodes = collectContractorOrderScheduleNodes(appState, task.projectId);
       // Serwer samodzielnie wylicza zmiany przez planReschedule (ignoruje listę zmian od klienta)
       const plan = planReschedule(
         appState.tasks || [],
         task.id,
         body.startDate,
         body.dueDate,
-        { statuses: taskStatuses }
+        { statuses: taskStatuses, orders: orderNodes }
       );
       if (plan.error) {
         return res.status(400).json({ error: plan.error });
       }
 
-      if (plan.changes.length === 0) {
+      const plannedOrderChanges = Array.isArray(plan.orderChanges) ? plan.orderChanges : [];
+      const plannedSkippedOrders = Array.isArray(plan.skippedOrders) ? plan.skippedOrders : [];
+
+      if (plan.changes.length === 0 && plannedOrderChanges.length === 0) {
         return res.json({
           success: true,
           task,
           affectedTasks: [],
           events: [],
           skipped: plan.skipped,
+          ...(plannedSkippedOrders.length > 0 ? { skippedOrders: plannedSkippedOrders } : {}),
+          ...(plan.hasCycle ? { hasCycle: true } : {}),
           warnings: plan.warnings,
           revision: appState.revision,
         });
@@ -2125,7 +2187,49 @@ export function registerTaskRoutes(
           preRescheduleTasksById.set(target.id, structuredClone(target));
         }
       }
-      const prevRescheduleProjectsSnapshot = Array.from(linkedPaymentProjects).map((p) => ({
+      const orderTargetProjects = new Map<string, any>();
+      const orderCostsToUpdate: Array<{ project: any; cost: any; change: (typeof plannedOrderChanges)[number] }> = [];
+      for (const och of plannedOrderChanges) {
+        const proj = (appState.projects || []).find((p: any) => p && p.id === och.projectId);
+        if (!proj || !Array.isArray(proj.costs)) continue;
+        const costObj = proj.costs.find((c: any) => c && c.id === och.costId);
+        if (!costObj) continue;
+        const canEditProjFinance = can(caller, 'finance.edit', proj, permConfig);
+        const canEditProjContractors = can(
+          caller,
+          'contractors.edit',
+          { type: 'contractor', companyId: proj.companyId },
+          permConfig
+        );
+        if (!canEditProjFinance && !canEditProjContractors) {
+          return res.status(403).json({
+            error: 'Brak uprawnień do przesunięcia powiązanego zamówienia kontrahenta w tym projekcie.',
+          });
+        }
+        const expectedProjRevRaw =
+          body.expectedProjectRevisions && typeof body.expectedProjectRevisions === 'object'
+            ? body.expectedProjectRevisions[proj.id]
+            : body.expectedProjectRevision;
+        if (expectedProjRevRaw !== undefined && expectedProjRevRaw !== null) {
+          const currentProjRev = proj.revision !== undefined ? proj.revision : 1;
+          if (String(expectedProjRevRaw).trim() !== String(currentProjRev)) {
+            return res.status(409).json({
+              error: 'Konflikt wersji projektu (zamówienie zostało zmodyfikowane przez innego użytkownika).',
+              projectRevision: currentProjRev,
+              revision: appState.revision,
+            });
+          }
+        }
+        orderTargetProjects.set(proj.id, proj);
+        orderCostsToUpdate.push({ project: proj, cost: costObj, change: och });
+      }
+
+      const snapshotProjectsSet = new Set<any>(linkedPaymentProjects);
+      for (const p of orderTargetProjects.values()) {
+        snapshotProjectsSet.add(p);
+      }
+
+      const prevRescheduleProjectsSnapshot = Array.from(snapshotProjectsSet).map((p) => ({
         project: p,
         costs: Array.isArray(p.costs) ? structuredClone(p.costs) : p.costs,
         quotations: Array.isArray(p.quotations) ? structuredClone(p.quotations) : p.quotations,
@@ -2158,6 +2262,38 @@ export function registerTaskRoutes(
             );
           }
         }
+      }
+
+      const affectedOrderProjectsMap = new Map<string, any>();
+      const affectedOrders: any[] = [];
+      for (const item of orderCostsToUpdate) {
+        const { project: proj, cost: costObj, change: och } = item;
+        if (och.orderedAt) {
+          costObj.orderedAt = och.orderedAt;
+        }
+        if (och.deliveryDueDate) {
+          costObj.deliveryDueDate = och.deliveryDueDate;
+        }
+        affectedOrderProjectsMap.set(proj.id, proj);
+        affectedOrders.push({
+          costId: costObj.id,
+          projectId: proj.id,
+          title: costObj.title,
+          orderedAt: costObj.orderedAt,
+          deliveryDueDate: costObj.deliveryDueDate,
+        });
+        if (rescheduleEvents.length < MAX_DEPENDENCY_EVENTS) {
+          const rangeLabel =
+            och.orderedAt && och.deliveryDueDate
+              ? `${och.orderedAt}–${och.deliveryDueDate}`
+              : och.deliveryDueDate || och.orderedAt || '';
+          rescheduleEvents.push(
+            `Przesunięto zamówienie "${costObj.title}" na ${rangeLabel}.`
+          );
+        }
+      }
+      for (const proj of affectedOrderProjectsMap.values()) {
+        proj.revision = (proj.revision || 1) + 1;
       }
 
       if (!Array.isArray(appState.activityLogs)) {
@@ -2307,7 +2443,11 @@ export function registerTaskRoutes(
           paymentAffectedProjectsMap.set(ap.id, ap);
         }
       }
-      const affectedProjects = Array.from(paymentAffectedProjectsMap.values()).map((proj) =>
+      const combinedAffectedProjectsMap = new Map<string, any>(paymentAffectedProjectsMap);
+      for (const [pid, proj] of affectedOrderProjectsMap.entries()) {
+        combinedAffectedProjectsMap.set(pid, proj);
+      }
+      const affectedProjects = Array.from(combinedAffectedProjectsMap.values()).map((proj) =>
         filterProjectForUser(proj, caller, permConfig)
       );
 
@@ -2335,8 +2475,11 @@ export function registerTaskRoutes(
         task,
         affectedTasks,
         ...(affectedProjects.length > 0 ? { affectedProjects } : {}),
+        ...(affectedOrders.length > 0 ? { affectedOrders } : {}),
         events: rescheduleEvents,
         skipped: plan.skipped,
+        ...(plannedSkippedOrders.length > 0 ? { skippedOrders: plannedSkippedOrders } : {}),
+        ...(plan.hasCycle ? { hasCycle: true } : {}),
         warnings: plan.warnings,
         revision: newRev,
         ...(activatedProject

@@ -154,6 +154,7 @@ const ORDER_CONFLICT_FIELD_LABELS: Record<ContractorOrderEditableField, string> 
   deliveredAt: 'Data dostarczenia',
   remindersMuted: 'Przypomnienia',
   contractorId: 'Kontrahent',
+  blockingTaskIds: 'Zadania blokujące',
 };
 
 function formatOrderConflictValue(

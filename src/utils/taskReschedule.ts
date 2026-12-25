@@ -6,6 +6,40 @@ import { getDefaultTaskStatusId, isTaskCompleted } from './taskMeta.js';
 export type TaskRescheduleReason = 'self' | 'subtask' | 'successor';
 export type TaskLockReason = 'zakonczone' | 'termin_urzedowy_rozpoczete';
 export type TaskRescheduleSkipReason = TaskLockReason | 'anulowane';
+export type ContractorOrderLockReason = 'zakonczone' | 'oplacone';
+
+export interface ContractorOrderScheduleNode {
+  costId: string;
+  projectId: string;
+  title: string;
+  contractorName?: string;
+  orderStatus?: string;
+  isPaid?: boolean;
+  status?: string;
+  orderedAt?: string;
+  deliveryDueDate?: string;
+  blockingTaskIds?: readonly string[];
+}
+
+export interface OrderRescheduleChange {
+  costId: string;
+  projectId: string;
+  title: string;
+  contractorName?: string;
+  oldOrderedAt?: string;
+  oldDeliveryDueDate?: string;
+  orderedAt?: string;
+  deliveryDueDate?: string;
+  blockingTaskId: string;
+}
+
+export interface OrderRescheduleSkipped {
+  costId: string;
+  projectId: string;
+  title: string;
+  contractorName?: string;
+  reason: ContractorOrderLockReason;
+}
 
 export interface TaskRescheduleChange {
   id: string;
@@ -29,12 +63,16 @@ export interface TaskRescheduleWarning {
 
 export interface PlanRescheduleOptions {
   statuses?: readonly TaskStatusOption[] | null;
+  orders?: readonly ContractorOrderScheduleNode[] | null;
 }
 
 export interface PlanRescheduleResult {
   changes: TaskRescheduleChange[];
   skipped: TaskRescheduleSkipped[];
   warnings: TaskRescheduleWarning[];
+  orderChanges?: OrderRescheduleChange[];
+  skippedOrders?: OrderRescheduleSkipped[];
+  hasCycle?: boolean;
   error?: string;
 }
 
@@ -105,6 +143,33 @@ export function getTaskSkipReasonLabel(reason: TaskRescheduleSkipReason): string
     return 'Termin urzędowy (rozpoczęte)';
   }
   return 'Anulowane';
+}
+
+export function isContractorOrderLocked(
+  order: Pick<ContractorOrderScheduleNode, 'orderStatus' | 'isPaid' | 'status'> | null | undefined
+): ContractorOrderLockReason | null {
+  if (!order) return null;
+  if (order.orderStatus === 'accepted') return 'zakonczone';
+  if (order.isPaid === true || order.status === 'paid') return 'oplacone';
+  return null;
+}
+
+export function getContractorOrderLockErrorMessage(reason: ContractorOrderLockReason): string {
+  if (reason === 'zakonczone') {
+    return 'Zakończone zamówienie nie może być przesunięte.';
+  }
+  return 'Opłacone zamówienie nie może być przesunięte.';
+}
+
+export function getContractorOrderLockBarLabel(reason: ContractorOrderLockReason): string {
+  if (reason === 'zakonczone') {
+    return 'Zakończone – nie można przesunąć';
+  }
+  return 'Opłacone – nie można przesunąć';
+}
+
+export function getContractorOrderSkipReasonLabel(reason: ContractorOrderLockReason): string {
+  return reason === 'zakonczone' ? 'Zakończone' : 'Opłacone';
 }
 
 function getBlockerIds(task: Task | null | undefined): string[] {
@@ -369,6 +434,15 @@ export function planReschedule(
 
   // Step 2: Cascade shifts to blocked successors (BFS with visited set for cycle protection)
   const cascadeQueue: Array<{ id: string; deltaEnd: number }> = [...cascadeSeeds];
+  const deltaEndByTaskId = new Map<string, number>();
+  for (const ch of changes) {
+    const tOrig = byId.get(ch.id);
+    if (tOrig && isValidIsoDate(tOrig.dueDate) && isValidIsoDate(ch.dueDate)) {
+      deltaEndByTaskId.set(ch.id, diffCalendarDays(ch.dueDate.trim(), tOrig.dueDate.trim())!);
+    }
+  }
+  let hasCycle = false;
+  const cycleWarningIds = new Set<string>();
 
   while (cascadeQueue.length > 0) {
     const current = cascadeQueue.shift()!;
@@ -376,7 +450,14 @@ export function planReschedule(
 
     const successors = successorsByBlocker.get(current.id) || [];
     for (const successor of successors) {
-      if (visitedForCascade.has(successor.id)) continue;
+      if (visitedForCascade.has(successor.id)) {
+        // Wykrycie cyklu w zależnościach (np. A -> B -> A)
+        if (!cycleWarningIds.has(successor.id) && successor.id === rootTask.id) {
+          hasCycle = true;
+          cycleWarningIds.add(successor.id);
+        }
+        continue;
+      }
       visitedForCascade.add(successor.id);
 
       // Cancelled/completed/100%/started-official-deadline successors are never modified and stop propagation
@@ -406,6 +487,7 @@ export function planReschedule(
           dueDate: succNewDue,
           reason: 'successor',
         });
+        deltaEndByTaskId.set(successor.id, current.deltaEnd);
         cascadeQueue.push({ id: successor.id, deltaEnd: current.deltaEnd });
       }
     }
@@ -414,6 +496,16 @@ export function planReschedule(
   // Step 3: Detect dependency conflicts where a locked successor starts before a moved predecessor's new end
   const warnings: TaskRescheduleWarning[] = [];
   const seenWarnings = new Set<string>();
+
+  if (hasCycle) {
+    warnings.push({
+      predecessorId: rootTask.id,
+      successorId: rootTask.id,
+      predecessorNewDueDate: cleanNewDue,
+      successorStartDate: cleanNewStart,
+      message: `Wykryto cykl zależności wokół zadania ${formatTaskRef(rootTask)} — przerwano zapętlenie kaskady terminów.`,
+    });
+  }
 
   for (const ch of changes) {
     const predTask = byId.get(ch.id);
@@ -446,5 +538,122 @@ export function planReschedule(
     }
   }
 
-  return { changes, skipped, warnings };
+  // Step 4: Cascade shifts to contractor orders blocked by moved tasks in the same project (P170)
+  const rawOrders = Array.isArray(options.orders) ? options.orders : null;
+  let orderChanges: OrderRescheduleChange[] | undefined;
+  let skippedOrders: OrderRescheduleSkipped[] | undefined;
+
+  if (rawOrders && rawOrders.length > 0) {
+    orderChanges = [];
+    skippedOrders = [];
+    const rootProjectId = typeof rootTask.projectId === 'string' ? rootTask.projectId.trim() : '';
+    const changedTaskDueById = new Map<string, string>();
+    for (const ch of changes) {
+      if (isValidIsoDate(ch.dueDate)) {
+        changedTaskDueById.set(ch.id, ch.dueDate.trim());
+      }
+    }
+
+    const seenOrders = new Set<string>();
+    for (const order of rawOrders) {
+      if (!order || !order.costId) continue;
+      const orderProjectId = typeof order.projectId === 'string' ? order.projectId.trim() : '';
+      if (orderProjectId !== rootProjectId) continue;
+      if (seenOrders.has(order.costId)) continue;
+
+      const rawBlockers = Array.isArray(order.blockingTaskIds) ? order.blockingTaskIds : [];
+      if (rawBlockers.length === 0) continue;
+
+      const matchingMovedBlockers: Array<{ taskId: string; deltaEnd: number; newDue: string }> = [];
+      const seenBlockers = new Set<string>();
+      for (const rawId of rawBlockers) {
+        if (typeof rawId !== 'string') continue;
+        const bid = rawId.trim();
+        if (!bid || seenBlockers.has(bid)) continue;
+        seenBlockers.add(bid);
+        const deltaEnd = deltaEndByTaskId.get(bid);
+        const newDue = changedTaskDueById.get(bid);
+        if (deltaEnd !== undefined && deltaEnd !== 0 && newDue) {
+          matchingMovedBlockers.push({ taskId: bid, deltaEnd, newDue });
+        }
+      }
+
+      if (matchingMovedBlockers.length === 0) continue;
+      seenOrders.add(order.costId);
+
+      // Wybierz blokujące o największym przesunięciu (tie-break: najpóźniejszy nowy koniec)
+      matchingMovedBlockers.sort((a, b) => {
+        if (b.deltaEnd !== a.deltaEnd) return b.deltaEnd - a.deltaEnd;
+        return b.newDue.localeCompare(a.newDue);
+      });
+      const chosenBlocker = matchingMovedBlockers[0];
+
+      const lockReason = isContractorOrderLocked(order);
+      const oldOrderedAt = isValidIsoDate(order.orderedAt) ? order.orderedAt.trim() : undefined;
+      const oldDeliveryDueDate = isValidIsoDate(order.deliveryDueDate)
+        ? order.deliveryDueDate.trim()
+        : undefined;
+
+      if (lockReason) {
+        skippedOrders.push({
+          costId: order.costId,
+          projectId: orderProjectId,
+          title: order.title || 'Zamówienie',
+          ...(order.contractorName ? { contractorName: order.contractorName } : {}),
+          reason: lockReason,
+        });
+        const orderStart = oldOrderedAt || oldDeliveryDueDate;
+        const predTask = byId.get(chosenBlocker.taskId);
+        if (orderStart && predTask && orderStart < chosenBlocker.newDue) {
+          const warnKey = `${predTask.id}->order:${order.costId}`;
+          if (!seenWarnings.has(warnKey)) {
+            seenWarnings.add(warnKey);
+            const lockLabel = lockReason === 'zakonczone' ? 'zakończone' : 'opłacone';
+            warnings.push({
+              predecessorId: predTask.id,
+              successorId: `order:${order.costId}`,
+              predecessorNewDueDate: chosenBlocker.newDue,
+              successorStartDate: orderStart,
+              message: `Konflikt z zależnością: zamówienie „${order.title}” (${lockLabel}) rozpoczyna się ${orderStart}, przed nowym końcem ${formatTaskRef(predTask)} (${chosenBlocker.newDue}). Zamówienie nie zostanie przesunięte.`,
+            });
+          }
+        }
+        continue;
+      }
+
+      if (!oldOrderedAt && !oldDeliveryDueDate) {
+        continue;
+      }
+
+      const newOrderedAt = oldOrderedAt
+        ? addCalendarDaysIso(oldOrderedAt, chosenBlocker.deltaEnd)
+        : undefined;
+      const newDeliveryDueDate = oldDeliveryDueDate
+        ? addCalendarDaysIso(oldDeliveryDueDate, chosenBlocker.deltaEnd)
+        : undefined;
+
+      if (newOrderedAt !== oldOrderedAt || newDeliveryDueDate !== oldDeliveryDueDate) {
+        orderChanges.push({
+          costId: order.costId,
+          projectId: orderProjectId,
+          title: order.title || 'Zamówienie',
+          ...(order.contractorName ? { contractorName: order.contractorName } : {}),
+          ...(oldOrderedAt ? { oldOrderedAt } : {}),
+          ...(oldDeliveryDueDate ? { oldDeliveryDueDate } : {}),
+          ...(newOrderedAt ? { orderedAt: newOrderedAt } : {}),
+          ...(newDeliveryDueDate ? { deliveryDueDate: newDeliveryDueDate } : {}),
+          blockingTaskId: chosenBlocker.taskId,
+        });
+      }
+    }
+  }
+
+  return {
+    changes,
+    skipped,
+    warnings,
+    ...(orderChanges !== undefined ? { orderChanges } : {}),
+    ...(skippedOrders !== undefined ? { skippedOrders } : {}),
+    ...(hasCycle ? { hasCycle: true } : {}),
+  };
 }

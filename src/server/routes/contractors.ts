@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import express from 'express';
 import type { Contractor } from '../../types/index.js';
-import { canAccessProject, hasForbiddenKeys } from '../../utils/access.js';
+import { canAccessProject, filterProjectForUser, hasForbiddenKeys } from '../../utils/access.js';
 import {
   CONTRACTOR_LIMITS,
   buildContractorDetailWithOrders,
@@ -13,14 +13,20 @@ import {
   canViewContractor,
   canViewContractorsModule,
   findContractorUsage,
+  isValidIsoCalendarDate,
   mergeContractorsInState,
   parseContractorsCsv,
   syncContractorCopiesInState,
+  validateBlockingTaskIdsForOrder,
   validateContractorOrderPatch,
   validateContractorPayload,
 } from '../../utils/contractors.js';
 import { extractOrderEditableValues } from '../../utils/projectWriteQueue.js';
 import { can } from '../../utils/permissions.js';
+import {
+  getContractorOrderLockErrorMessage,
+  isContractorOrderLocked,
+} from '../../utils/taskReschedule.js';
 import type { ContractorReminderService } from '../contractorReminders.js';
 import { logger } from '../logger.js';
 import { getClientIp, SecurityContext } from '../security.js';
@@ -484,6 +490,7 @@ export function registerContractorRoutes(
       const validation = validateContractorOrderPatch(body, {
         existingCost,
         contractors: Array.isArray(appState.contractors) ? appState.contractors : [],
+        projectTasks: (appState.tasks || []).filter((t: any) => t && t.projectId === project.id),
       });
       if (!validation.ok) {
         return res.status(validation.status).json({
@@ -613,6 +620,441 @@ export function registerContractorRoutes(
       return res
         .status(500)
         .json({ error: err?.message || 'Nie udało się zaktualizować zamówienia kontrahenta.' });
+    }
+  });
+
+  // PATCH /api/contractors/schedule/:projectId/:costId (P170 — edycja terminów zamówienia/wyceny z harmonogramu)
+  const SCHEDULE_PATCH_ALLOWED_KEYS = new Set([
+    'kind',
+    'orderedAt',
+    'deliveryDueDate',
+    'deliveredAt',
+    'dueDate',
+    'blockingTaskIds',
+    'expectedRevision',
+  ]);
+  const SCHEDULE_PATCH_ALLOWED_KINDS = new Set([
+    'execution',
+    'delivered',
+    'payment_due',
+    'quotation_due',
+  ]);
+
+  app.patch('/api/contractors/schedule/:projectId/:costId', requireAuth, async (req, res) => {
+    try {
+      const caller = (req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+
+      if (hasForbiddenKeys(req.body)) {
+        return res
+          .status(400)
+          .json({ error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).' });
+      }
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        return res
+          .status(400)
+          .json({ error: 'Nieprawidłowy format danych aktualizacji terminu.' });
+      }
+
+      const body = req.body as Record<string, any>;
+      for (const key of Object.keys(body)) {
+        if (!SCHEDULE_PATCH_ALLOWED_KEYS.has(key)) {
+          return res.status(400).json({
+            error: `Pole "${key}" nie może być modyfikowane w harmonogramie kontrahentów.`,
+            field: key,
+          });
+        }
+      }
+
+      const kind = typeof body.kind === 'string' ? body.kind.trim() : '';
+      if (!SCHEDULE_PATCH_ALLOWED_KINDS.has(kind)) {
+        return res.status(400).json({
+          error: 'Nieprawidłowy typ pozycji harmonogramu (kind).',
+          field: 'kind',
+        });
+      }
+
+      const projects: any[] = Array.isArray(appState.projects) ? appState.projects : [];
+      const project = projects.find((p) => p && p.id === req.params.projectId);
+      if (!project) {
+        return res
+          .status(404)
+          .json({ error: `Projekt o ID "${req.params.projectId}" nie został znaleziony.` });
+      }
+
+      const canEditProjectFinance = can(caller, 'finance.edit', project, permConfig);
+      const canEditProjectContractors = can(
+        caller,
+        'contractors.edit',
+        { type: 'contractor', companyId: project.companyId },
+        permConfig
+      );
+      const isPaymentKind = kind === 'payment_due' || kind === 'quotation_due';
+
+      if (caller.role !== 'admin' && !canAccessProject(caller, project, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak dostępu do tego projektu.',
+        });
+      }
+
+      if (isPaymentKind) {
+        if (!canEditProjectFinance) {
+          return res.status(403).json({
+            error: 'Brak uprawnień do edycji terminu płatności w tym projekcie.',
+          });
+        }
+      } else if (!canEditProjectFinance && !canEditProjectContractors) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do edycji terminu realizacji zamówienia w tym projekcie.',
+        });
+      }
+
+      const costs: any[] = Array.isArray(project.costs) ? project.costs : [];
+      const costIndex = costs.findIndex((c) => c && c.id === req.params.costId);
+      if (costIndex === -1) {
+        return res
+          .status(404)
+          .json({ error: `Zamówienie o ID "${req.params.costId}" nie zostało znalezione.` });
+      }
+
+      const existingCost = costs[costIndex];
+      const quotations: any[] = Array.isArray(project.quotations) ? project.quotations : [];
+      const linkedQuoteIndex = quotations.findIndex(
+        (q) =>
+          q &&
+          ((typeof existingCost.sourceQuotationId === 'string' &&
+            existingCost.sourceQuotationId.trim() &&
+            q.id === existingCost.sourceQuotationId.trim()) ||
+            (typeof q.linkedCostId === 'string' && q.linkedCostId.trim() === existingCost.id))
+      );
+      const linkedQuote = linkedQuoteIndex >= 0 ? quotations[linkedQuoteIndex] : undefined;
+
+      const rawIfMatch =
+        req.headers['if-match'] ||
+        (body.expectedRevision !== undefined ? String(body.expectedRevision) : null);
+      if (rawIfMatch) {
+        const cleanMatch = String(rawIfMatch).replace(/["W\/]/g, '').trim();
+        const currentRevNum = project.revision !== undefined ? project.revision : 1;
+        const currentRev = String(currentRevNum);
+        if (cleanMatch !== '*' && cleanMatch !== currentRev) {
+          const canSeeFinanceOnConflict = can(caller, 'finance.view', project, permConfig);
+          return res.status(409).json({
+            error: 'Konflikt wersji projektu (został zmodyfikowany przez innego użytkownika).',
+            projectRevision: currentRevNum,
+            revision: appState.revision,
+            currentOrder: redactOrderForCaller(
+              existingCost,
+              project.id,
+              currentRevNum,
+              canSeeFinanceOnConflict
+            ),
+          });
+        }
+      }
+
+      const isPaid = Boolean(
+        existingCost.isPaid === true ||
+          existingCost.status === 'paid' ||
+          linkedQuote?.isPaid === true
+      );
+      const lockReason = isContractorOrderLocked({
+        orderStatus: existingCost.orderStatus,
+        isPaid,
+        status: existingCost.status,
+      });
+
+      const hasProp = (k: string) => Object.prototype.hasOwnProperty.call(body, k);
+      const parseOptionalDate = (
+        rawVal: unknown,
+        field: string,
+        label: string
+      ): { ok: true; value: string | undefined } | { ok: false; error: string } => {
+        if (rawVal === null || rawVal === '') {
+          return { ok: true, value: undefined };
+        }
+        if (typeof rawVal !== 'string' || !isValidIsoCalendarDate(rawVal.trim())) {
+          return {
+            ok: false,
+            error: `Pole „${label}” musi mieć poprawny format daty RRRR-MM-DD.`,
+          };
+        }
+        return { ok: true, value: rawVal.trim() };
+      };
+
+      const isEditingAnyDate =
+        (kind === 'execution' && (hasProp('orderedAt') || hasProp('deliveryDueDate'))) ||
+        (kind === 'delivered' && hasProp('deliveredAt')) ||
+        (isPaymentKind && hasProp('dueDate'));
+
+      if (lockReason && isEditingAnyDate) {
+        return res.status(400).json({
+          error: getContractorOrderLockErrorMessage(lockReason),
+          lockReason,
+        });
+      }
+
+      if (kind === 'quotation_due' && !linkedQuote) {
+        return res.status(404).json({
+          error: 'Nie znaleziono powiązanej wyceny dla tego zamówienia.',
+        });
+      }
+
+      const nextCost = { ...existingCost };
+      const nextQuote = linkedQuote ? { ...linkedQuote } : undefined;
+      let costChanged = false;
+      let quoteChanged = false;
+      let paymentDueChanged = false;
+      const changeNotes: string[] = [];
+
+      if (kind === 'execution') {
+        if (hasProp('orderedAt')) {
+          const parsed = parseOptionalDate(body.orderedAt, 'orderedAt', 'Data złożenia zamówienia');
+          if (!parsed.ok) {
+            return res.status(400).json({ error: parsed.error, field: 'orderedAt' });
+          }
+          if (parsed.value !== existingCost.orderedAt) {
+            if (parsed.value) nextCost.orderedAt = parsed.value;
+            else delete nextCost.orderedAt;
+            costChanged = true;
+            changeNotes.push(`złożenie: ${parsed.value || 'brak'}`);
+          }
+        }
+        if (hasProp('deliveryDueDate')) {
+          const parsed = parseOptionalDate(
+            body.deliveryDueDate,
+            'deliveryDueDate',
+            'Termin dostawy'
+          );
+          if (!parsed.ok) {
+            return res.status(400).json({ error: parsed.error, field: 'deliveryDueDate' });
+          }
+          if (parsed.value !== existingCost.deliveryDueDate) {
+            if (parsed.value) nextCost.deliveryDueDate = parsed.value;
+            else delete nextCost.deliveryDueDate;
+            costChanged = true;
+            changeNotes.push(`termin dostawy: ${parsed.value || 'brak'}`);
+          }
+        }
+        if (
+          nextCost.orderedAt &&
+          nextCost.deliveryDueDate &&
+          nextCost.orderedAt > nextCost.deliveryDueDate
+        ) {
+          return res.status(400).json({
+            error: 'Data złożenia zamówienia nie może być późniejsza niż termin dostawy.',
+            field: 'deliveryDueDate',
+          });
+        }
+        if (hasProp('blockingTaskIds')) {
+          const projectTasks = (appState.tasks || []).filter(
+            (t: any) => t && t.projectId === project.id
+          );
+          const validated = validateBlockingTaskIdsForOrder(
+            body.blockingTaskIds,
+            project.id,
+            projectTasks
+          );
+          if (!validated.ok) {
+            return res.status(validated.status).json({
+              error: validated.error,
+              field: 'blockingTaskIds',
+            });
+          }
+          const prevBlocking = Array.isArray(existingCost.blockingTaskIds)
+            ? [...existingCost.blockingTaskIds].sort().join(',')
+            : '';
+          const nextBlocking = [...validated.ids].sort().join(',');
+          if (prevBlocking !== nextBlocking) {
+            if (validated.ids.length > 0) nextCost.blockingTaskIds = validated.ids;
+            else delete nextCost.blockingTaskIds;
+            costChanged = true;
+            changeNotes.push(`zadania blokujące: ${validated.ids.length}`);
+          }
+        }
+      } else if (kind === 'delivered') {
+        if (hasProp('deliveredAt')) {
+          const parsed = parseOptionalDate(body.deliveredAt, 'deliveredAt', 'Data dostawy');
+          if (!parsed.ok) {
+            return res.status(400).json({ error: parsed.error, field: 'deliveredAt' });
+          }
+          if (parsed.value !== existingCost.deliveredAt) {
+            if (parsed.value) nextCost.deliveredAt = parsed.value;
+            else delete nextCost.deliveredAt;
+            costChanged = true;
+            changeNotes.push(`dostarczono: ${parsed.value || 'brak'}`);
+          }
+        }
+      } else if (kind === 'payment_due') {
+        if (hasProp('dueDate')) {
+          const parsed = parseOptionalDate(body.dueDate, 'dueDate', 'Termin płatności');
+          if (!parsed.ok) {
+            return res.status(400).json({ error: parsed.error, field: 'dueDate' });
+          }
+          const writeToQuoteOnly = !existingCost.dueDate && Boolean(linkedQuote?.dueDate);
+          if (writeToQuoteOnly && nextQuote && linkedQuote) {
+            if (parsed.value !== linkedQuote.dueDate) {
+              if (parsed.value) nextQuote.dueDate = parsed.value;
+              else delete nextQuote.dueDate;
+              quoteChanged = true;
+              paymentDueChanged = true;
+              changeNotes.push(`termin płatności wyceny: ${parsed.value || 'brak'}`);
+            }
+          } else {
+            if (parsed.value !== existingCost.dueDate) {
+              if (parsed.value) nextCost.dueDate = parsed.value;
+              else delete nextCost.dueDate;
+              costChanged = true;
+              paymentDueChanged = true;
+              changeNotes.push(`termin płatności: ${parsed.value || 'brak'}`);
+            }
+          }
+        }
+      } else if (kind === 'quotation_due' && nextQuote && linkedQuote) {
+        if (hasProp('dueDate')) {
+          const parsed = parseOptionalDate(body.dueDate, 'dueDate', 'Termin płatności wyceny');
+          if (!parsed.ok) {
+            return res.status(400).json({ error: parsed.error, field: 'dueDate' });
+          }
+          if (parsed.value !== linkedQuote.dueDate) {
+            if (parsed.value) nextQuote.dueDate = parsed.value;
+            else delete nextQuote.dueDate;
+            quoteChanged = true;
+            paymentDueChanged = true;
+            changeNotes.push(`termin płatności wyceny: ${parsed.value || 'brak'}`);
+          }
+        }
+      }
+
+      const beforeFinanceSnapshot = {
+        id: project.id,
+        key: project.key,
+        budget: project.budget,
+        projectValue: project.projectValue,
+        projectValueGross: project.projectValueGross,
+        projectVatRate: project.projectVatRate,
+        isBaseContractPaid: project.isBaseContractPaid,
+        valueFromMilestones: project.valueFromMilestones,
+        quotations: Array.isArray(project.quotations) ? structuredClone(project.quotations) : project.quotations,
+        costs: Array.isArray(project.costs) ? structuredClone(project.costs) : project.costs,
+        paymentTranches: Array.isArray(project.paymentTranches)
+          ? structuredClone(project.paymentTranches)
+          : project.paymentTranches,
+        milestones: Array.isArray(project.milestones) ? structuredClone(project.milestones) : project.milestones,
+      };
+
+      const prevCosts = structuredClone(project.costs || []);
+      const prevQuotes = Array.isArray(project.quotations)
+        ? structuredClone(project.quotations)
+        : project.quotations;
+      const prevTasks = Array.isArray(appState.tasks)
+        ? structuredClone(appState.tasks)
+        : appState.tasks;
+      const prevLogs = Array.isArray(appState.activityLogs)
+        ? [...appState.activityLogs]
+        : appState.activityLogs;
+      const prevProjectRev = project.revision;
+      const prevRev = appState.revision || 0;
+
+      let newRev = prevRev;
+      let syncChangedTaskIds = new Set<string>();
+      let didChange = costChanged || quoteChanged;
+
+      try {
+        if (costChanged) {
+          costs[costIndex] = nextCost;
+          project.costs = costs;
+        }
+        if (quoteChanged && linkedQuoteIndex >= 0 && nextQuote) {
+          quotations[linkedQuoteIndex] = nextQuote;
+          project.quotations = quotations;
+        }
+        if (paymentDueChanged) {
+          const syncRes = synchronizeProjectPayments(appState, project, {
+            source: 'project_patch',
+            prevProject: beforeFinanceSnapshot,
+          });
+          syncChangedTaskIds = syncRes.changedTaskIds;
+          didChange = didChange || syncRes.projectChanged || syncChangedTaskIds.size > 0;
+        }
+        if (didChange) {
+          project.revision = (project.revision || 1) + 1;
+          if (!Array.isArray(appState.activityLogs)) appState.activityLogs = [];
+          const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+          appState.activityLogs.unshift({
+            id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+            projectId: project.id,
+            userId: caller.id,
+            action: `${actorName} zaktualizował termin zamówienia "${existingCost.title}" z harmonogramu (${changeNotes.join(', ')})`,
+            timestamp: new Date().toISOString(),
+          });
+          if (appState.activityLogs.length > 500) {
+            appState.activityLogs = appState.activityLogs.slice(0, 500);
+          }
+          newRev = stateStore.bumpStateRevision();
+          await stateStore.saveStateAtomicAsync();
+        }
+      } catch (saveErr) {
+        project.costs = prevCosts;
+        project.quotations = prevQuotes;
+        appState.tasks = prevTasks;
+        appState.activityLogs = prevLogs;
+        project.revision = prevProjectRev;
+        appState.revision = prevRev;
+        throw saveErr;
+      }
+
+      if (didChange && isPaymentKind) {
+        const auditDetails = buildFinanceAuditDetails(beforeFinanceSnapshot, project);
+        if (auditDetails) {
+          await securityLogger
+            .record('finance_changed', {
+              userId: caller.id,
+              ip: getClientIp(req),
+              userAgent: (req.headers['user-agent'] || '').slice(0, 100),
+              details: {
+                ...auditDetails,
+                source: 'contractor_schedule_patch',
+                kind,
+                costId: existingCost.id,
+                contractorId: existingCost.contractorId ?? null,
+              },
+            })
+            .catch(() => {});
+        }
+      }
+
+      const affectedTasks =
+        syncChangedTaskIds.size > 0
+          ? (appState.tasks || []).filter((t: any) => t && syncChangedTaskIds.has(t.id))
+          : [];
+      const canSeeFinance = can(caller, 'finance.view', project, permConfig);
+      const nextProjectRevision = project.revision !== undefined ? project.revision : 1;
+      const latestCost = costs[costIndex] || nextCost;
+      const responseOrder = redactOrderForCaller(
+        latestCost,
+        project.id,
+        nextProjectRevision,
+        canSeeFinance
+      );
+      const responseProject = filterProjectForUser(project, caller, permConfig);
+
+      return res.json({
+        success: true,
+        order: responseOrder,
+        project: responseProject,
+        ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
+        projectRevision: nextProjectRevision,
+        revision: newRev,
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Contractors] Błąd aktualizacji terminu z harmonogramu:', err?.message || err);
+      return res
+        .status(500)
+        .json({ error: err?.message || 'Nie udało się zaktualizować terminu z harmonogramu.' });
     }
   });
 

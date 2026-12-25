@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { AlertCircle, AlertTriangle, ArrowRight, CalendarClock } from 'lucide-react';
 import type { Task, TaskStatusOption } from '../types';
+import type { ContractorOrderScheduleNode } from '../utils/taskReschedule';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { useFormSubmit, type FormSubmitResult } from '../hooks/useFormSubmit';
@@ -14,6 +15,8 @@ interface GanttRescheduleModalProps {
   task: Task | null;
   allTasks: readonly Task[];
   taskStatuses?: readonly TaskStatusOption[] | null;
+  orders?: readonly ContractorOrderScheduleNode[] | null;
+  projectRevisionsById?: Record<string, number>;
   startDate: string;
   dueDate: string;
   onDatesChange: (nextStartDate: string, nextDueDate: string) => void;
@@ -22,7 +25,8 @@ interface GanttRescheduleModalProps {
     taskId: string,
     startDate: string,
     dueDate: string,
-    expectedRevisions: Record<string, number>
+    expectedRevisions: Record<string, number>,
+    expectedProjectRevisions?: Record<string, number>
   ) => Promise<FormSubmitResult<Task>>;
 }
 
@@ -30,6 +34,8 @@ export const GanttRescheduleModal: React.FC<GanttRescheduleModalProps> = ({
   task,
   allTasks,
   taskStatuses,
+  orders,
+  projectRevisionsById,
   startDate,
   dueDate,
   onDatesChange,
@@ -58,8 +64,8 @@ export const GanttRescheduleModal: React.FC<GanttRescheduleModalProps> = ({
 
   const preview = useMemo(() => {
     if (!task) return null;
-    return buildGanttReschedulePreview(allTasks, task.id, startDate, dueDate, taskStatuses);
-  }, [task, allTasks, startDate, dueDate, taskStatuses]);
+    return buildGanttReschedulePreview(allTasks, task.id, startDate, dueDate, taskStatuses, orders);
+  }, [task, allTasks, startDate, dueDate, taskStatuses, orders]);
 
   const validationError = preview?.error ?? null;
 
@@ -109,8 +115,27 @@ export const GanttRescheduleModal: React.FC<GanttRescheduleModalProps> = ({
       }
     }
 
+    const expectedProjectRevisions: Record<string, number> = {};
+    if (projectRevisionsById && preview.orderChanges.length > 0) {
+      for (const och of preview.orderChanges) {
+        const rev = projectRevisionsById[och.projectId];
+        if (typeof rev === 'number') {
+          expectedProjectRevisions[och.projectId] = rev;
+        }
+      }
+    }
+
     const result = await submit(
-      () => onAccept(task.id, startDate, dueDate, expectedRevisions),
+      () =>
+        onAccept(
+          task.id,
+          startDate,
+          dueDate,
+          expectedRevisions,
+          Object.keys(expectedProjectRevisions).length > 0
+            ? expectedProjectRevisions
+            : undefined
+        ),
       { fallbackError: 'Nie udało się zapisać zmiany terminów na serwerze.' }
     );
     if (result.ok) {
@@ -268,10 +293,10 @@ export const GanttRescheduleModal: React.FC<GanttRescheduleModalProps> = ({
 
           <div className="space-y-2">
             <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-              Zmienione zadania powiązane ({preview.affectedItems.length})
+              Zmienione zadania powiązane ({preview.affectedItems.length + preview.orderChanges.length})
             </h4>
 
-            {preview.affectedItems.length === 0 ? (
+            {preview.affectedItems.length === 0 && preview.orderChanges.length === 0 ? (
               <p className="text-xs text-slate-600 dark:text-slate-400 rounded-md border border-dashed border-slate-300 dark:border-slate-700 px-3 py-2.5">
                 {isNoop
                   ? 'Wybrane daty są identyczne z obecnymi — żadne zadanie nie ulegnie zmianie.'
@@ -281,7 +306,7 @@ export const GanttRescheduleModal: React.FC<GanttRescheduleModalProps> = ({
               <ul
                 data-testid="gantt-reschedule-affected-list"
                 tabIndex={0}
-                aria-label="Lista zmienionych zadań powiązanych"
+                aria-label="Lista zmienionych zadań i zamówień powiązanych"
                 className="divide-y divide-slate-200 dark:divide-slate-700 rounded-md border border-slate-200 dark:border-slate-700 max-h-52 overflow-y-auto bg-white dark:bg-slate-800/40 focus:outline-none focus:ring-2 focus:ring-sky-500"
               >
                 {preview.affectedItems.map((item) => {
@@ -322,22 +347,58 @@ export const GanttRescheduleModal: React.FC<GanttRescheduleModalProps> = ({
                     </li>
                   );
                 })}
+                {preview.orderChanges.map((ord) => {
+                  const oldRange = formatPolishDateRange(
+                    ord.oldOrderedAt || ord.oldDeliveryDueDate || '',
+                    ord.oldDeliveryDueDate || ord.oldOrderedAt || ''
+                  );
+                  const newRange = formatPolishDateRange(
+                    ord.orderedAt || ord.deliveryDueDate || '',
+                    ord.deliveryDueDate || ord.orderedAt || ''
+                  );
+                  return (
+                    <li
+                      key={`order-${ord.costId}`}
+                      data-testid={`gantt-reschedule-affected-order-${ord.costId}`}
+                      className="px-3 py-2 text-xs space-y-1 bg-orange-50/40 dark:bg-orange-950/20"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {ord.title}
+                        </span>
+                        <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-orange-100 dark:bg-orange-950/80 text-orange-950 dark:text-orange-200 border-orange-400 dark:border-orange-600">
+                          Zamówienie
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono tabular-nums text-[11px] text-slate-700 dark:text-slate-300">
+                        <span>{oldRange}</span>
+                        <ArrowRight
+                          className="w-3 h-3 text-slate-500 dark:text-slate-400 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {newRange}
+                        </span>
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
 
-          {preview.skippedItems.length > 0 && (
+          {(preview.skippedItems.length > 0 || preview.skippedOrderItems.length > 0) && (
             <div
               className="space-y-2"
               data-testid="gantt-reschedule-skipped-section"
             >
               <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                Nie zostaną przesunięte ({preview.skippedItems.length})
+                Nie zostaną przesunięte ({preview.skippedItems.length + preview.skippedOrderItems.length})
               </h4>
               <ul
                 data-testid="gantt-reschedule-skipped-list"
                 tabIndex={0}
-                aria-label="Lista zadań, które nie zostaną przesunięte"
+                aria-label="Lista zadań i zamówień, które nie zostaną przesunięte"
                 className="divide-y divide-slate-200 dark:divide-slate-700 rounded-md border border-slate-200 dark:border-slate-700 max-h-40 overflow-y-auto bg-slate-50 dark:bg-slate-800/60 focus:outline-none focus:ring-2 focus:ring-sky-500"
               >
                 {preview.skippedItems.map((item) => (
@@ -354,6 +415,25 @@ export const GanttRescheduleModal: React.FC<GanttRescheduleModalProps> = ({
                     </span>
                     <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 whitespace-nowrap">
                       {item.reasonLabel}
+                    </span>
+                  </li>
+                ))}
+                {preview.skippedOrderItems.map((ord) => (
+                  <li
+                    key={`skipped-order-${ord.costId}`}
+                    data-testid={`gantt-reschedule-skipped-order-${ord.costId}`}
+                    className="px-3 py-2 text-xs flex items-center justify-between gap-2 bg-orange-50/40 dark:bg-orange-950/20"
+                  >
+                    <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                      {ord.title}
+                      {ord.contractorName ? (
+                        <span className="text-slate-600 dark:text-slate-400 ml-1">
+                          ({ord.contractorName})
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded border border-orange-400 dark:border-orange-600 bg-white dark:bg-slate-900 text-orange-950 dark:text-orange-200 whitespace-nowrap">
+                      Zamówienie · {ord.reasonLabel}
                     </span>
                   </li>
                 ))}

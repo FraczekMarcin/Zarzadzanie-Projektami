@@ -8,6 +8,8 @@ import { useTaskActions } from './hooks/useTaskActions';
 import { useDeepLink } from './hooks/useDeepLink';
 import { useDismissOnOutsideClick } from './hooks/useDismissOnOutsideClick';
 import type { FormSubmitResult } from './hooks/useFormSubmit';
+import type { ContractorScheduleItem } from './utils/contractors';
+import type { ContractorScheduleSavePayload } from './components/GanttContractorModal';
 import { ScrollRegion } from './components/ScrollRegion';
 import { TaskCancelModal, TaskRestoreModal } from './components/TaskCancelRestoreModals';
 import { TaskRemovalSelector } from './components/TaskRemovalSelector';
@@ -772,6 +774,68 @@ export default function App() {
     logActivity,
     onOpenDependencyDetails: (details) => setDependencyEventsModal(details),
   });
+
+  const handleSaveContractorSchedule = useCallback(
+    async (
+      item: ContractorScheduleItem,
+      payload: ContractorScheduleSavePayload
+    ): Promise<FormSubmitResult<unknown>> => {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (typeof payload.expectedRevision === 'number') {
+          headers['If-Match'] = String(payload.expectedRevision);
+        }
+        const res = await fetch(
+          `/api/contractors/schedule/${encodeURIComponent(item.projectId)}/${encodeURIComponent(item.costId)}`,
+          {
+            method: 'PATCH',
+            credentials: 'same-origin',
+            headers,
+            body: JSON.stringify(payload),
+          }
+        );
+        if (res.status === 401) {
+          setIsAuthenticated(false);
+          return { ok: false, status: 401, error: 'Sesja wygasła. Zaloguj się ponownie.' };
+        }
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          return {
+            ok: false,
+            status: res.status,
+            error: data?.error || 'Nie udało się zapisać terminu zamówienia na serwerze.',
+            field: data?.field,
+          };
+        }
+        if (data?.project && data.project.id) {
+          setProjects((prev) =>
+            prev.map((p) => (p.id === data.project.id ? data.project : p))
+          );
+        }
+        if (Array.isArray(data?.affectedTasks) && data.affectedTasks.length > 0) {
+          const taskMap = new Map<string, Task>();
+          for (const at of data.affectedTasks) {
+            if (at && at.id) taskMap.set(at.id, at);
+          }
+          setTasks((prev) => prev.map((t) => taskMap.get(t.id) || t));
+        }
+        if (typeof data?.revision === 'number') {
+          applyRevision(data.revision);
+        }
+        setNotificationToast({
+          message: `Zapisano termin zamówienia „${item.title}”.`,
+          type: 'success',
+        });
+        return { ok: true, status: res.status, data };
+      } catch (err: any) {
+        return {
+          ok: false,
+          error: err?.message || 'Błąd połączenia podczas zapisywania terminu zamówienia.',
+        };
+      }
+    },
+    [applyRevision, setIsAuthenticated, setNotificationToast, setProjects, setTasks]
+  );
 
   const [deleteSelectedIds, setDeleteSelectedIds] = useState<string[]>([]);
 
@@ -2175,6 +2239,7 @@ export default function App() {
               onSelectTask={handleSelectTask}
               onOpenNewTask={() => handleOpenNewTask()}
               onRescheduleTask={rescheduleTaskOnServer}
+              onSaveContractorSchedule={handleSaveContractorSchedule}
             />
           )}
 

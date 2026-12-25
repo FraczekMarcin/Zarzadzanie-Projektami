@@ -9,6 +9,7 @@ import { canAccessProject, canWrite } from '../utils/access.js';
 import { can, sanitizePermissionArray } from '../utils/permissions.js';
 import { getProjectDisplayName } from '../utils/projectMeta.js';
 import { clearOrphanedDeliverableTrancheLinks } from '../utils/deliverables.js';
+import { removeBlockingTaskIdsFromOrders } from '../utils/contractors.js';
 import { logger } from './logger.js';
 import type { StateStore } from './state.js';
 
@@ -80,7 +81,7 @@ export function moveTaskToTrash(
   caller: { id: string; name?: string; email?: string },
   retentionDays: number,
   nowMs: number = Date.now()
-): { trashEntry: TrashEntry } {
+): { trashEntry: TrashEntry; affectedProjects: any[] } {
   if (!Array.isArray(appState.trash)) appState.trash = [];
   if (!Array.isArray(appState.comments)) appState.comments = [];
   if (!Array.isArray(appState.activityLogs)) appState.activityLogs = [];
@@ -162,7 +163,12 @@ export function moveTaskToTrash(
     timestamp: deletedAt,
   });
 
-  return { trashEntry: entry };
+  // Wyczyść odwołania do usuniętego zadania z blockingTaskIds na zamówieniach kontrahentów
+  const { affectedProjects: orderAffectedProjects } = removeBlockingTaskIdsFromOrders(appState, [
+    taskId,
+  ]);
+
+  return { trashEntry: entry, affectedProjects: orderAffectedProjects };
 }
 
 export function moveProjectToTrash(

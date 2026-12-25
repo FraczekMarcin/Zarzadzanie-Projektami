@@ -9,6 +9,7 @@ export const CONTRACTOR_ORDER_EDITABLE_FIELDS = [
   'orderedAt',
   'deliveryDueDate',
   'deliveredAt',
+  'blockingTaskIds',
   'remindersMuted',
 ] as const;
 
@@ -95,6 +96,18 @@ export function normalizeOrderFieldValue(
 ): NormalizedOrderFieldValue {
   if (field === 'remindersMuted') {
     return Boolean(value);
+  }
+  if (field === 'blockingTaskIds') {
+    if (!Array.isArray(value)) return null;
+    const cleaned = Array.from(
+      new Set(
+        value
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim())
+          .filter(Boolean)
+      )
+    ).sort();
+    return cleaned.length > 0 ? cleaned.join(',') : null;
   }
   if (value === null || value === undefined) {
     return null;

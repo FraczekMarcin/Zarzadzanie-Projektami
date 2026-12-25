@@ -1,8 +1,12 @@
 import type { Task, TaskStatusOption } from '../types/index.js';
 import { addCalendarDaysIso, diffCalendarDays } from './deadlines.js';
 import {
+  getContractorOrderSkipReasonLabel,
   getTaskSkipReasonLabel,
   planReschedule,
+  type ContractorOrderScheduleNode,
+  type OrderRescheduleChange,
+  type OrderRescheduleSkipped,
   type TaskRescheduleChange,
   type TaskRescheduleReason,
   type TaskRescheduleSkipped,
@@ -38,6 +42,15 @@ export interface RescheduleSkippedItem {
   reasonLabel: string;
 }
 
+export interface RescheduleOrderSkippedItem {
+  costId: string;
+  projectId: string;
+  title: string;
+  contractorName?: string;
+  reason: OrderRescheduleSkipped['reason'];
+  reasonLabel: string;
+}
+
 export interface GanttReschedulePreview {
   changes: TaskRescheduleChange[];
   changesById: Map<string, TaskRescheduleChange>;
@@ -45,7 +58,12 @@ export interface GanttReschedulePreview {
   skipped: TaskRescheduleSkipped[];
   skippedById: Map<string, TaskRescheduleSkipped>;
   skippedItems: RescheduleSkippedItem[];
+  orderChanges: OrderRescheduleChange[];
+  orderChangesById: Map<string, OrderRescheduleChange>;
+  skippedOrders: OrderRescheduleSkipped[];
+  skippedOrderItems: RescheduleOrderSkippedItem[];
   warnings: TaskRescheduleWarning[];
+  hasCycle?: boolean;
   durationDays: number | null;
   error?: string;
 }
@@ -116,16 +134,20 @@ export function computeDraggedDateRange(
 
 /**
  * Computes client-side live preview of rescheduling a task, its subtasks,
- * and blocked successors using the shared `planReschedule` helper.
+ * blocked successors, and blocked contractor orders using the shared `planReschedule` helper.
  */
 export function buildGanttReschedulePreview(
   tasks: readonly Task[],
   taskId: string,
   newStartDate: string,
   newDueDate: string,
-  statuses?: readonly TaskStatusOption[] | null
+  statuses?: readonly TaskStatusOption[] | null,
+  orders?: readonly ContractorOrderScheduleNode[] | null
 ): GanttReschedulePreview {
-  const plan = planReschedule(tasks, taskId, newStartDate, newDueDate, { statuses });
+  const plan = planReschedule(tasks, taskId, newStartDate, newDueDate, {
+    statuses,
+    orders,
+  });
   const changesById = new Map<string, TaskRescheduleChange>();
   const taskById = new Map<string, Task>();
   for (const t of tasks) {
@@ -165,6 +187,21 @@ export function buildGanttReschedulePreview(
     });
   }
 
+  const orderChanges = plan.orderChanges || [];
+  const orderChangesById = new Map<string, OrderRescheduleChange>();
+  for (const oc of orderChanges) {
+    orderChangesById.set(oc.costId, oc);
+  }
+  const skippedOrders = plan.skippedOrders || [];
+  const skippedOrderItems: RescheduleOrderSkippedItem[] = skippedOrders.map((so) => ({
+    costId: so.costId,
+    projectId: so.projectId,
+    title: so.title,
+    ...(so.contractorName ? { contractorName: so.contractorName } : {}),
+    reason: so.reason,
+    reasonLabel: getContractorOrderSkipReasonLabel(so.reason),
+  }));
+
   const startTrimmed = newStartDate.trim();
   const dueTrimmed = newDueDate.trim();
   const diff =
@@ -180,7 +217,12 @@ export function buildGanttReschedulePreview(
     skipped: plan.skipped,
     skippedById,
     skippedItems,
+    orderChanges,
+    orderChangesById,
+    skippedOrders,
+    skippedOrderItems,
     warnings: plan.warnings,
+    ...(plan.hasCycle ? { hasCycle: true } : {}),
     durationDays,
     error: plan.error,
   };

@@ -188,6 +188,7 @@ export function useTaskActions({
     data: {
       task?: Task;
       affectedTasks?: Task[];
+      affectedProjects?: Project[];
       events?: string[];
       cancelledIds?: string[];
       removedIds?: string[];
@@ -198,6 +199,15 @@ export function useTaskActions({
       primaryCount?: number;
     }
   ) => {
+    if (setProjects && Array.isArray(data.affectedProjects) && data.affectedProjects.length > 0) {
+      const affectedProjMap = new Map<string, Project>();
+      for (const ap of data.affectedProjects) {
+        if (ap && ap.id) affectedProjMap.set(ap.id, ap);
+      }
+      if (affectedProjMap.size > 0) {
+        setProjects((prev) => prev.map((p) => affectedProjMap.get(p.id) || p));
+      }
+    }
     const mode = options?.mode ?? 'default';
     const baseTasks = prevSnapshot || tasksRef.current;
     const prevById = new Map<string, Task>();
@@ -1997,6 +2007,7 @@ export function useTaskActions({
     options?: {
       baseRevision?: number;
       expectedRevisions?: Record<string, number>;
+      expectedProjectRevisions?: Record<string, number>;
     },
     retryCount = 0
   ): Promise<FormSubmitResult<Task>> => {
@@ -2014,6 +2025,12 @@ export function useTaskActions({
       };
       if (options?.expectedRevisions && Object.keys(options.expectedRevisions).length > 0) {
         payload.expectedRevisions = options.expectedRevisions;
+      }
+      if (
+        options?.expectedProjectRevisions &&
+        Object.keys(options.expectedProjectRevisions).length > 0
+      ) {
+        payload.expectedProjectRevisions = options.expectedProjectRevisions;
       }
 
       const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/reschedule`, {

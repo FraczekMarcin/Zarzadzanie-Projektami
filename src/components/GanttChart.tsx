@@ -55,8 +55,17 @@ import {
   type WheelHandlerTrace,
 } from '../utils/ganttWheel';
 import { GanttWheelDebugOverlay } from './GanttWheelDebugOverlay';
-import { getTaskLockBarLabel, isTaskLocked } from '../utils/taskReschedule';
+import {
+  getContractorOrderLockBarLabel,
+  getTaskLockBarLabel,
+  isTaskLocked,
+  type ContractorOrderScheduleNode,
+} from '../utils/taskReschedule';
 import { GanttRescheduleModal } from './GanttRescheduleModal';
+import {
+  GanttContractorModal,
+  type ContractorScheduleSavePayload,
+} from './GanttContractorModal';
 import type { FormSubmitResult } from '../hooks/useFormSubmit';
 import {
   canViewContractorsModule,
@@ -89,8 +98,13 @@ interface GanttChartProps {
     options?: {
       baseRevision?: number;
       expectedRevisions?: Record<string, number>;
+      expectedProjectRevisions?: Record<string, number>;
     }
   ) => Promise<FormSubmitResult<Task>>;
+  onSaveContractorSchedule?: (
+    item: ContractorScheduleItem,
+    payload: ContractorScheduleSavePayload
+  ) => Promise<FormSubmitResult<unknown>>;
 }
 
 interface ActiveDragSession {
@@ -138,6 +152,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   onSelectTask,
   onOpenNewTask,
   onRescheduleTask,
+  onSaveContractorSchedule,
 }) => {
   const isDark = useIsDarkTheme();
   const { taskStatuses: rawTaskStatuses } = useVariables();
@@ -240,6 +255,37 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   }, [contractorScheduleItemsProp, currentUser, selectedProjectId, stateRevision, projectRevisionDigest]);
 
   const allContractorItems = contractorScheduleItemsProp ?? fetchedContractorItems;
+
+  const orderScheduleNodes = useMemo<ContractorOrderScheduleNode[]>(() => {
+    const byCostId = new Map<string, ContractorOrderScheduleNode>();
+    for (const ci of allContractorItems) {
+      if (!ci || !ci.costId || byCostId.has(ci.costId)) continue;
+      byCostId.set(ci.costId, {
+        costId: ci.costId,
+        projectId: ci.projectId,
+        title: ci.title,
+        contractorName: ci.contractorName,
+        ...(ci.orderStatus ? { orderStatus: ci.orderStatus } : {}),
+        ...(ci.isPaid !== undefined ? { isPaid: ci.isPaid } : {}),
+        ...(ci.orderedAt ? { orderedAt: ci.orderedAt } : {}),
+        ...(ci.deliveryDueDate ? { deliveryDueDate: ci.deliveryDueDate } : {}),
+        ...(ci.blockingTaskIds && ci.blockingTaskIds.length > 0
+          ? { blockingTaskIds: ci.blockingTaskIds }
+          : {}),
+      });
+    }
+    return Array.from(byCostId.values());
+  }, [allContractorItems]);
+
+  const projectRevisionsById = useMemo<Record<string, number>>(() => {
+    const map: Record<string, number> = {};
+    for (const p of projects) {
+      if (p && p.id && typeof p.revision === 'number') {
+        map[p.id] = p.revision;
+      }
+    }
+    return map;
+  }, [projects]);
 
   const visibleProjectIds = useMemo(
     () => new Set(projects.map((p) => p.id)),
@@ -494,6 +540,41 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   const [dragOverlay, setDragOverlay] = useState<DragOverlayState | null>(null);
   const [pendingReschedule, setPendingReschedule] = useState<PendingRescheduleState | null>(null);
 
+  const contractorDragSessionRef = useRef<{
+    pointerId: number;
+    item: ContractorScheduleItem;
+    mode: GanttDragMode;
+    originClientX: number;
+    originScrollLeft: number;
+    originStartDate: string;
+    originDueDate: string;
+    dayWidthPx: number;
+    hasMovedBeyondThreshold: boolean;
+    captureEl: HTMLElement | null;
+  } | null>(null);
+  const contractorDragRafRef = useRef<number | null>(null);
+  const contractorPendingPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
+  const suppressClickContractorIdRef = useRef<string | null>(null);
+  const [contractorDragOverlay, setContractorDragOverlay] = useState<{
+    itemId: string;
+    mode: GanttDragMode;
+    startDate: string;
+    dueDate: string;
+    durationDays: number;
+    cursorX: number;
+    cursorY: number;
+  } | null>(null);
+  const [pendingContractorEdit, setPendingContractorEdit] = useState<{
+    item: ContractorScheduleItem;
+    initialDates?: {
+      orderedAt?: string;
+      deliveryDueDate?: string;
+      deliveredAt?: string;
+      dueDate?: string;
+    } | null;
+    isFromDrag: boolean;
+  } | null>(null);
+
   const cancelPendingRaf = useCallback(() => {
     if (dragRafRef.current !== null) {
       window.cancelAnimationFrame(dragRafRef.current);
@@ -532,18 +613,42 @@ export const GanttChart: React.FC<GanttChartProps> = ({
     };
   }, [cancelPendingRaf, releaseCapture]);
 
+  const cancelContractorDrag = useCallback(() => {
+    if (contractorDragRafRef.current !== null) {
+      window.cancelAnimationFrame(contractorDragRafRef.current);
+      contractorDragRafRef.current = null;
+    }
+    contractorPendingPointerRef.current = null;
+    const session = contractorDragSessionRef.current;
+    contractorDragSessionRef.current = null;
+    if (session?.captureEl) {
+      try {
+        if (
+          typeof session.captureEl.hasPointerCapture === 'function' &&
+          session.captureEl.hasPointerCapture(session.pointerId)
+        ) {
+          session.captureEl.releasePointerCapture(session.pointerId);
+        }
+      } catch {
+        // Ignore synthetic capture release errors
+      }
+    }
+    setContractorDragOverlay(null);
+  }, []);
+
   useEffect(() => {
-    if (!dragOverlay) return;
+    if (!dragOverlay && !contractorDragOverlay) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        cancelActiveDrag();
+        if (dragOverlay) cancelActiveDrag();
+        if (contractorDragOverlay) cancelContractorDrag();
       }
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [dragOverlay, cancelActiveDrag]);
+  }, [dragOverlay, contractorDragOverlay, cancelActiveDrag, cancelContractorDrag]);
 
   // Jeden nie-pasywny listener kółka na głównym elemencie wykresu Gantta (P131, P134, P144)
   const wheelRemainderXRef = useRef<number>(0);
@@ -822,12 +927,178 @@ export const GanttChart: React.FC<GanttChartProps> = ({
     [cancelActiveDrag]
   );
 
+  const handleContractorPointerDown = useCallback(
+    (
+      e: React.PointerEvent<HTMLElement>,
+      item: ContractorScheduleItem,
+      mode: GanttDragMode
+    ) => {
+      if (e.button !== 0 || pendingReschedule || pendingContractorEdit) return;
+      if (
+        item.isLocked ||
+        item.kind === 'completed' ||
+        item.kind === 'paid' ||
+        !onSaveContractorSchedule
+      ) {
+        return;
+      }
+      e.stopPropagation();
+      const target = e.currentTarget;
+      const cellEl = target.closest('[data-testid="gantt-timeline-cell"]') as HTMLElement | null;
+      const effectiveDayWidthPx =
+        cellEl && totalDays > 0 ? cellEl.getBoundingClientRect().width / totalDays : dayColWidth;
+      try {
+        if (typeof target.setPointerCapture === 'function') {
+          target.setPointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore synthetic pointer capture errors
+      }
+      const originStart = item.startDate;
+      const originDue = item.isPoint ? item.startDate : item.dueDate;
+      const originDuration = Math.max(1, (diffCalendarDays(originDue, originStart) ?? 0) + 1);
+      contractorDragSessionRef.current = {
+        pointerId: e.pointerId,
+        item,
+        mode,
+        originClientX: e.clientX,
+        originScrollLeft: scrollContainerRef.current?.scrollLeft ?? 0,
+        originStartDate: originStart,
+        originDueDate: originDue,
+        dayWidthPx: effectiveDayWidthPx,
+        hasMovedBeyondThreshold: false,
+        captureEl: target,
+      };
+      setContractorDragOverlay({
+        itemId: item.id,
+        mode,
+        startDate: originStart,
+        dueDate: originDue,
+        durationDays: originDuration,
+        cursorX: e.clientX,
+        cursorY: e.clientY,
+      });
+    },
+    [dayColWidth, onSaveContractorSchedule, pendingContractorEdit, pendingReschedule, totalDays]
+  );
+
+  const handleContractorPointerMove = useCallback((e: React.PointerEvent<HTMLElement>) => {
+    const session = contractorDragSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    const currentScrollLeft = scrollContainerRef.current?.scrollLeft ?? session.originScrollLeft;
+    const deltaPx = e.clientX - session.originClientX + (currentScrollLeft - session.originScrollLeft);
+    if (Math.abs(deltaPx) >= 4) {
+      session.hasMovedBeyondThreshold = true;
+    }
+    contractorPendingPointerRef.current = { clientX: e.clientX, clientY: e.clientY };
+    if (contractorDragRafRef.current !== null) return;
+    contractorDragRafRef.current = window.requestAnimationFrame(() => {
+      contractorDragRafRef.current = null;
+      const active = contractorDragSessionRef.current;
+      const latest = contractorPendingPointerRef.current;
+      contractorPendingPointerRef.current = null;
+      if (!active || !latest) return;
+      const latestScrollLeft = scrollContainerRef.current?.scrollLeft ?? active.originScrollLeft;
+      const totalDeltaPx =
+        latest.clientX - active.originClientX + (latestScrollLeft - active.originScrollLeft);
+      const deltaDays = pixelsToDeltaDays(totalDeltaPx, active.dayWidthPx);
+      const range = computeDraggedDateRange(
+        active.originStartDate,
+        active.originDueDate,
+        active.mode,
+        deltaDays
+      );
+      setContractorDragOverlay({
+        itemId: active.item.id,
+        mode: active.mode,
+        startDate: range.startDate,
+        dueDate: range.dueDate,
+        durationDays: range.durationDays,
+        cursorX: latest.clientX,
+        cursorY: latest.clientY,
+      });
+    });
+  }, []);
+
+  const handleContractorPointerUp = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      const session = contractorDragSessionRef.current;
+      if (!session || session.pointerId !== e.pointerId) return;
+      e.stopPropagation();
+      const currentScrollLeft = scrollContainerRef.current?.scrollLeft ?? session.originScrollLeft;
+      const deltaPx =
+        e.clientX - session.originClientX + (currentScrollLeft - session.originScrollLeft);
+      if (Math.abs(deltaPx) >= 4) {
+        session.hasMovedBeyondThreshold = true;
+      }
+      const deltaDays = pixelsToDeltaDays(deltaPx, session.dayWidthPx);
+      const range = computeDraggedDateRange(
+        session.originStartDate,
+        session.originDueDate,
+        session.mode,
+        deltaDays
+      );
+      cancelContractorDrag();
+
+      if (session.hasMovedBeyondThreshold) {
+        suppressClickContractorIdRef.current = session.item.id;
+        window.setTimeout(() => {
+          if (suppressClickContractorIdRef.current === session.item.id) {
+            suppressClickContractorIdRef.current = null;
+          }
+        }, 0);
+      }
+
+      if (
+        range.startDate === session.originStartDate &&
+        range.dueDate === session.originDueDate
+      ) {
+        return;
+      }
+
+      const item = session.item;
+      let initialDates: {
+        orderedAt?: string;
+        deliveryDueDate?: string;
+        deliveredAt?: string;
+        dueDate?: string;
+      } = {};
+      if (item.kind === 'execution') {
+        if (item.missingDate === 'orderedAt') {
+          initialDates = { deliveryDueDate: range.dueDate };
+        } else if (item.missingDate === 'deliveryDueDate') {
+          initialDates = { orderedAt: range.startDate };
+        } else {
+          initialDates = { orderedAt: range.startDate, deliveryDueDate: range.dueDate };
+        }
+      } else if (item.kind === 'delivered') {
+        initialDates = { deliveredAt: range.startDate };
+      } else if (item.kind === 'payment_due' || item.kind === 'quotation_due') {
+        initialDates = { dueDate: range.startDate };
+      }
+
+      setPendingContractorEdit({ item, initialDates, isFromDrag: true });
+    },
+    [cancelContractorDrag]
+  );
+
+  const handleContractorPointerCancel = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      const session = contractorDragSessionRef.current;
+      if (!session || session.pointerId !== e.pointerId) return;
+      cancelContractorDrag();
+    },
+    [cancelContractorDrag]
+  );
+
   const handleAcceptReschedule = useCallback(
     async (
       taskId: string,
       startDate: string,
       dueDate: string,
-      expectedRevisions: Record<string, number>
+      expectedRevisions: Record<string, number>,
+      expectedProjectRevisions?: Record<string, number>
     ): Promise<FormSubmitResult<Task>> => {
       if (!onRescheduleTask) {
         return { ok: false, error: 'Zapis terminów nie jest dostępny.' };
@@ -836,6 +1107,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
       return onRescheduleTask(taskId, startDate, dueDate, {
         baseRevision: targetTask?.revision,
         expectedRevisions,
+        ...(expectedProjectRevisions ? { expectedProjectRevisions } : {}),
       });
     },
     [onRescheduleTask, tasks]
@@ -862,11 +1134,12 @@ export const GanttChart: React.FC<GanttChartProps> = ({
       activePreviewSource.taskId,
       activePreviewSource.startDate,
       activePreviewSource.dueDate,
-      orderedStatuses
+      orderedStatuses,
+      orderScheduleNodes
     );
-  }, [activePreviewSource, tasks, orderedStatuses]);
+  }, [activePreviewSource, tasks, orderedStatuses, orderScheduleNodes]);
 
-  const isDragging = Boolean(dragOverlay);
+  const isDragging = Boolean(dragOverlay || contractorDragOverlay);
 
   const handleTaskItemFocus = (e: React.FocusEvent<HTMLElement>) => {
     const el = e.currentTarget;
@@ -1224,15 +1497,58 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                   const cComp = cProject?.companyId
                     ? companies.find((c) => c.id === cProject.companyId)
                     : undefined;
-                  const sIdx = daysList.findIndex((d) => d.dateStr === ci.startDate);
-                  const eIdx = daysList.findIndex((d) => d.dateStr === ci.dueDate);
+                  const isContractorLocked = Boolean(
+                    ci.isLocked || ci.kind === 'completed' || ci.kind === 'paid'
+                  );
+                  const isContractorEditableKind =
+                    ci.kind === 'execution' ||
+                    ci.kind === 'delivered' ||
+                    ci.kind === 'payment_due' ||
+                    ci.kind === 'quotation_due';
+                  const hasContractorEditPermission =
+                    ci.kind === 'payment_due' || ci.kind === 'quotation_due'
+                      ? ci.canEditPayment !== false
+                      : ci.kind === 'execution' || ci.kind === 'delivered'
+                        ? ci.canEditExecution !== false
+                        : false;
+                  const ciCanDrag = Boolean(
+                    onSaveContractorSchedule &&
+                      isContractorEditableKind &&
+                      !isContractorLocked &&
+                      hasContractorEditPermission
+                  );
+                  const contractorLockLabel = ci.lockReason
+                    ? getContractorOrderLockBarLabel(ci.lockReason)
+                    : ci.kind === 'completed'
+                      ? getContractorOrderLockBarLabel('zakonczone')
+                      : ci.kind === 'paid'
+                        ? getContractorOrderLockBarLabel('oplacone')
+                        : null;
+                  const isSelfDraggedContractor = contractorDragOverlay?.itemId === ci.id;
+                  const orderCascadePreview =
+                    ci.kind === 'execution'
+                      ? activePreview?.orderChangesById.get(ci.costId)
+                      : undefined;
+                  const displayStartDate = isSelfDraggedContractor
+                    ? contractorDragOverlay.startDate
+                    : orderCascadePreview
+                      ? orderCascadePreview.orderedAt || orderCascadePreview.deliveryDueDate || ci.startDate
+                      : ci.startDate;
+                  const displayDueDate = isSelfDraggedContractor
+                    ? contractorDragOverlay.dueDate
+                    : orderCascadePreview
+                      ? orderCascadePreview.deliveryDueDate || orderCascadePreview.orderedAt || ci.dueDate
+                      : ci.dueDate;
+
+                  const sIdx = daysList.findIndex((d) => d.dateStr === displayStartDate);
+                  const eIdx = daysList.findIndex((d) => d.dateStr === displayDueDate);
                   const startOffset =
                     sIdx !== -1
                       ? sIdx
                       : Math.max(
                           0,
                           Math.floor(
-                            (parseIsoDate(ci.startDate).getTime() - minDate.getTime()) /
+                            (parseIsoDate(displayStartDate).getTime() - minDate.getTime()) /
                               (1000 * 60 * 60 * 24)
                           )
                         );
@@ -1242,7 +1558,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                       : !ci.isPoint
                         ? Math.max(
                             1,
-                            (diffCalendarDays(ci.dueDate, ci.startDate) ?? 0) + 1
+                            (diffCalendarDays(displayDueDate, displayStartDate) ?? 0) + 1
                           )
                         : 1;
                   const leftPercent = totalDays > 0 ? Math.max(0, (startOffset / totalDays) * 100) : 0;
@@ -1262,26 +1578,39 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                     `${ci.label}: ${ci.title}`,
                     `Kontrahent: ${ci.contractorName}`,
                     `Projekt: ${ci.projectKey}`,
-                    ci.isPoint ? `Data: ${ci.startDate}` : `Zakres: ${ci.startDate}–${ci.dueDate}`,
+                    ci.isPoint ? `Data: ${displayStartDate}` : `Zakres: ${displayStartDate}–${displayDueDate}`,
                     dateSourceNote ? `(${dateSourceNote})` : '',
                     ci.missingDate === 'orderedAt'
                       ? '(brak daty zamówienia)'
                       : ci.missingDate === 'deliveryDueDate'
                         ? '(brak terminu dostawy)'
                         : '',
+                    contractorLockLabel ? `(${contractorLockLabel})` : '',
                     amountText ? `Kwota netto: ${amountText}` : '',
                   ]
                     .filter(Boolean)
                     .join(', ');
                   const handleActivateContractor = () => {
-                    if (onOpenContractor) onOpenContractor(ci.contractorId);
+                    if (suppressClickContractorIdRef.current === ci.id) {
+                      suppressClickContractorIdRef.current = null;
+                      return;
+                    }
+                    if (onSaveContractorSchedule) {
+                      setPendingContractorEdit({ item: ci, initialDates: null, isFromDrag: false });
+                    } else if (onOpenContractor) {
+                      onOpenContractor(ci.contractorId);
+                    }
                   };
+                  const canActivateContractor = Boolean(onSaveContractorSchedule || onOpenContractor);
                   const ItemIcon =
                     ci.kind === 'completed'
                       ? PackageCheck
                       : ci.kind === 'payment_due' || ci.kind === 'quotation_due' || ci.kind === 'paid'
                         ? CreditCard
                         : Truck;
+                  const itemTitleText = contractorLockLabel
+                    ? `${itemAriaLabel} — ${contractorLockLabel}`
+                    : itemAriaLabel;
 
                   return (
                     <div
@@ -1291,6 +1620,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                       data-contractor-kind={ci.kind}
                       data-project-id={ci.projectId}
                       data-cost-id={ci.costId}
+                      data-locked={isContractorLocked ? ci.lockReason ?? ci.kind : undefined}
                       style={{ height: ROW_HEIGHT }}
                       className="flex transition-colors group relative bg-orange-50/40 dark:bg-orange-950/20 hover:bg-orange-50/80 dark:hover:bg-orange-950/35"
                     >
@@ -1301,13 +1631,13 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                         <button
                           type="button"
                           onClick={handleActivateContractor}
-                          disabled={!onOpenContractor}
+                          disabled={!canActivateContractor}
                           aria-label={itemAriaLabel}
-                          title={itemAriaLabel}
+                          title={itemTitleText}
                           style={{ scrollMarginTop: HEADER_HEIGHT, scrollMarginBottom: 8 }}
                           onFocus={handleTaskItemFocus}
                           className={`w-full h-full px-3 pl-5 text-left flex items-center justify-between transition-colors ${
-                            onOpenContractor
+                            canActivateContractor
                               ? 'cursor-pointer hover:bg-orange-100/80 dark:hover:bg-orange-950/50'
                               : 'cursor-default'
                           }`}
@@ -1332,6 +1662,12 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                                   Po terminie
                                 </span>
                               )}
+                              {isContractorLocked && (
+                                <Lock
+                                  className="w-3 h-3 text-slate-600 dark:text-slate-400 shrink-0"
+                                  aria-hidden="true"
+                                />
+                              )}
                             </div>
                             <div className="text-[10px] text-orange-950 dark:text-orange-200 truncate pl-5 flex items-center gap-1">
                               <span className="font-semibold truncate max-w-[120px]">
@@ -1354,7 +1690,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                             {!ci.isPoint ? (
                               <span>{durationDays}d</span>
                             ) : (
-                              <span>{ci.startDate.slice(5)}</span>
+                              <span>{displayStartDate.slice(5)}</span>
                             )}
                             {amountText && (
                               <span className="font-semibold whitespace-nowrap">{amountText}</span>
@@ -1375,16 +1711,22 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                             data-contractor-item-id={ci.id}
                             data-kind={ci.kind}
                             data-date-source={ci.dateSource}
-                            data-start-date={ci.startDate}
-                            data-due-date={ci.dueDate}
+                            data-start-date={displayStartDate}
+                            data-due-date={displayDueDate}
+                            data-locked={isContractorLocked ? ci.lockReason ?? ci.kind : undefined}
                             data-draggable="false"
+                            aria-disabled={isContractorLocked ? 'true' : undefined}
                             style={{ left: `${leftPercent}%` }}
                             onClick={handleActivateContractor}
-                            disabled={!onOpenContractor}
+                            disabled={!canActivateContractor}
                             aria-label={itemAriaLabel}
-                            title={itemAriaLabel}
+                            title={itemTitleText}
                             className={`absolute z-10 -ml-3 flex items-center group/bar ${
-                              onOpenContractor ? 'cursor-pointer' : 'cursor-default'
+                              isContractorLocked
+                                ? 'cursor-not-allowed'
+                                : canActivateContractor
+                                  ? 'cursor-pointer'
+                                  : 'cursor-default'
                             }`}
                           >
                             <div className="w-6 h-6 rotate-45 shadow-sm bg-orange-50 dark:bg-orange-950 border-2 border-dashed border-orange-700 dark:border-orange-400 ring-2 ring-orange-300 dark:ring-orange-700 flex items-center justify-center">
@@ -1409,17 +1751,31 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                             data-contractor-item-id={ci.id}
                             data-kind={ci.kind}
                             data-missing-date={ci.missingDate}
-                            data-start-date={ci.startDate}
-                            data-due-date={ci.dueDate}
-                            data-draggable="false"
+                            data-start-date={displayStartDate}
+                            data-due-date={displayDueDate}
+                            data-locked={isContractorLocked ? ci.lockReason ?? ci.kind : undefined}
+                            data-draggable={ciCanDrag ? 'true' : 'false'}
+                            aria-disabled={isContractorLocked ? 'true' : undefined}
                             style={{ left: `${leftPercent}%` }}
+                            onPointerDown={
+                              ciCanDrag ? (e) => handleContractorPointerDown(e, ci, 'move') : undefined
+                            }
+                            onPointerMove={ciCanDrag ? handleContractorPointerMove : undefined}
+                            onPointerUp={ciCanDrag ? handleContractorPointerUp : undefined}
+                            onPointerCancel={ciCanDrag ? handleContractorPointerCancel : undefined}
                             onClick={handleActivateContractor}
-                            disabled={!onOpenContractor}
+                            disabled={!canActivateContractor}
                             aria-label={itemAriaLabel}
-                            title={itemAriaLabel}
+                            title={itemTitleText}
                             className={`absolute z-10 -ml-2 flex items-center group/bar ${
-                              onOpenContractor ? 'cursor-pointer' : 'cursor-default'
-                            }`}
+                              ciCanDrag
+                                ? 'cursor-grab active:cursor-grabbing touch-none'
+                                : isContractorLocked
+                                  ? 'cursor-not-allowed'
+                                  : canActivateContractor
+                                    ? 'cursor-pointer'
+                                    : 'cursor-default'
+                            } ${orderCascadePreview ? 'ring-2 ring-orange-400 rounded-full' : ''}`}
                           >
                             <span
                               aria-hidden="true"
@@ -1439,44 +1795,98 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                             </span>
                           </button>
                         ) : (
-                          <button
-                            type="button"
-                            data-testid="gantt-contractor-bar"
-                            data-contractor-item-id={ci.id}
-                            data-kind={ci.kind}
-                            data-start-date={ci.startDate}
-                            data-due-date={ci.dueDate}
-                            data-duration-days={String(durationDays)}
-                            data-draggable="false"
+                          <div
+                            data-contractor-bar-wrapper={ci.id}
+                            data-reschedule-preview={orderCascadePreview ? 'blocked_order' : undefined}
                             style={{
                               left: `${leftPercent}%`,
                               width: `${Math.max(2.2, widthPercent)}%`,
                             }}
-                            onClick={handleActivateContractor}
-                            disabled={!onOpenContractor}
-                            aria-label={itemAriaLabel}
-                            title={itemAriaLabel}
-                            className={`absolute h-9 rounded-md border shadow-xs flex items-center overflow-hidden text-left text-[11px] font-medium px-2.5 text-white ${
-                              ci.isOverdue
-                                ? 'bg-orange-800 border-rose-500 ring-2 ring-rose-500/70'
-                                : 'bg-orange-700 hover:bg-orange-800 border-orange-800 dark:border-orange-500'
-                            } ${onOpenContractor ? 'cursor-pointer' : 'cursor-default'}`}
+                            className={`absolute h-9 rounded-md ${
+                              isDragging || orderCascadePreview ? 'transition-none' : 'transition-all'
+                            } ${orderCascadePreview ? 'z-20' : ''}`}
                           >
-                            <div className="flex items-center justify-between w-full min-w-0 gap-1.5">
-                              <div className="flex flex-col min-w-0 leading-tight">
-                                <span className="truncate font-semibold text-[11px]">
-                                  {ci.contractorName} — {ci.title}
-                                </span>
-                                <span className="truncate text-[9px] font-mono opacity-95">
-                                  [{ci.projectKey}] {ci.label}
-                                  {amountText ? ` · ${amountText}` : ''}
+                            <button
+                              type="button"
+                              data-testid="gantt-contractor-bar"
+                              data-contractor-item-id={ci.id}
+                              data-kind={ci.kind}
+                              data-start-date={displayStartDate}
+                              data-due-date={displayDueDate}
+                              data-duration-days={String(durationDays)}
+                              data-locked={isContractorLocked ? ci.lockReason ?? ci.kind : undefined}
+                              data-draggable={ciCanDrag ? 'true' : 'false'}
+                              aria-disabled={isContractorLocked ? 'true' : undefined}
+                              onPointerDown={
+                                ciCanDrag ? (e) => handleContractorPointerDown(e, ci, 'move') : undefined
+                              }
+                              onPointerMove={ciCanDrag ? handleContractorPointerMove : undefined}
+                              onPointerUp={ciCanDrag ? handleContractorPointerUp : undefined}
+                              onPointerCancel={ciCanDrag ? handleContractorPointerCancel : undefined}
+                              onClick={handleActivateContractor}
+                              disabled={!canActivateContractor}
+                              aria-label={itemAriaLabel}
+                              title={itemTitleText}
+                              className={`relative w-full h-full rounded-md border shadow-xs flex items-center overflow-hidden text-left text-[11px] font-medium px-2.5 text-white ${
+                                ci.isOverdue
+                                  ? 'bg-orange-800 border-rose-500 ring-2 ring-rose-500/70'
+                                  : 'bg-orange-700 hover:bg-orange-800 border-orange-800 dark:border-orange-500'
+                              } ${
+                                orderCascadePreview ? 'ring-2 ring-orange-400' : ''
+                              } ${
+                                ciCanDrag
+                                  ? isSelfDraggedContractor && contractorDragOverlay?.mode === 'move'
+                                    ? 'cursor-grabbing touch-none'
+                                    : 'cursor-grab active:cursor-grabbing touch-none'
+                                  : isContractorLocked
+                                    ? 'cursor-not-allowed'
+                                    : canActivateContractor
+                                      ? 'cursor-pointer'
+                                      : 'cursor-default'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between w-full min-w-0 gap-1.5 pointer-events-none">
+                                <div className="flex flex-col min-w-0 leading-tight">
+                                  <span className="truncate font-semibold text-[11px]">
+                                    {ci.contractorName} — {ci.title}
+                                  </span>
+                                  <span className="truncate text-[9px] font-mono opacity-95">
+                                    [{ci.projectKey}] {ci.label}
+                                    {amountText ? ` · ${amountText}` : ''}
+                                  </span>
+                                </div>
+                                <span className="font-mono tabular-nums text-[10px] shrink-0">
+                                  {durationDays}d
                                 </span>
                               </div>
-                              <span className="font-mono tabular-nums text-[10px] shrink-0">
-                                {durationDays}d
-                              </span>
-                            </div>
-                          </button>
+                            </button>
+                            {ciCanDrag && (
+                              <>
+                                <div
+                                  data-testid={`gantt-contractor-handle-left-${ci.id}`}
+                                  aria-hidden="true"
+                                  onPointerDown={(e) =>
+                                    handleContractorPointerDown(e, ci, 'resize-start')
+                                  }
+                                  onPointerMove={handleContractorPointerMove}
+                                  onPointerUp={handleContractorPointerUp}
+                                  onPointerCancel={handleContractorPointerCancel}
+                                  className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize touch-none z-20 rounded-l-md hover:bg-white/30"
+                                />
+                                <div
+                                  data-testid={`gantt-contractor-handle-right-${ci.id}`}
+                                  aria-hidden="true"
+                                  onPointerDown={(e) =>
+                                    handleContractorPointerDown(e, ci, 'resize-end')
+                                  }
+                                  onPointerMove={handleContractorPointerMove}
+                                  onPointerUp={handleContractorPointerUp}
+                                  onPointerCancel={handleContractorPointerCancel}
+                                  className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize touch-none z-20 rounded-r-md hover:bg-white/30"
+                                />
+                              </>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -2058,17 +2468,20 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         </div>
       </ScrollRegion>
 
-      {dragOverlay && (
+      {(dragOverlay || contractorDragOverlay) && (
         <div
           data-testid="gantt-drag-tooltip"
           style={{
-            left: dragOverlay.cursorX + 14,
-            top: Math.max(8, dragOverlay.cursorY - 38),
+            left: (dragOverlay ?? contractorDragOverlay)!.cursorX + 14,
+            top: Math.max(8, (dragOverlay ?? contractorDragOverlay)!.cursorY - 38),
           }}
           className="fixed z-50 pointer-events-none rounded-md border border-slate-700 bg-slate-900 text-white px-2.5 py-1 text-[11px] font-mono tabular-nums shadow-lg whitespace-nowrap"
         >
-          {formatPolishDateRange(dragOverlay.startDate, dragOverlay.dueDate)} ·{' '}
-          {formatPolishDaysCount(dragOverlay.durationDays)}
+          {formatPolishDateRange(
+            (dragOverlay ?? contractorDragOverlay)!.startDate,
+            (dragOverlay ?? contractorDragOverlay)!.dueDate
+          )}{' '}
+          · {formatPolishDaysCount((dragOverlay ?? contractorDragOverlay)!.durationDays)}
         </div>
       )}
 
@@ -2076,6 +2489,8 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         task={pendingReschedule?.task ?? null}
         allTasks={tasks}
         taskStatuses={orderedStatuses}
+        orders={orderScheduleNodes}
+        projectRevisionsById={projectRevisionsById}
         startDate={pendingReschedule?.startDate ?? ''}
         dueDate={pendingReschedule?.dueDate ?? ''}
         onDatesChange={(nextStart, nextDue) =>
@@ -2085,6 +2500,21 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         }
         onCancel={() => setPendingReschedule(null)}
         onAccept={handleAcceptReschedule}
+      />
+
+      <GanttContractorModal
+        item={pendingContractorEdit?.item ?? null}
+        projectTasks={tasks}
+        initialDates={pendingContractorEdit?.initialDates ?? null}
+        isFromDrag={Boolean(pendingContractorEdit?.isFromDrag)}
+        onCancel={() => setPendingContractorEdit(null)}
+        onOpenContractor={onOpenContractor}
+        onSave={async (item, payload) => {
+          if (!onSaveContractorSchedule) {
+            return { ok: false, error: 'Zapis terminu zamówienia nie jest dostępny.' };
+          }
+          return onSaveContractorSchedule(item, payload);
+        }}
       />
 
       {debugWheelEnabled && (
