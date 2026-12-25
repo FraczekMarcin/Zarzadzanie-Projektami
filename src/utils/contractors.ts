@@ -2415,3 +2415,345 @@ export function parseContractorsCsv(
     errors,
   };
 }
+
+export type ContractorScheduleItemKind =
+  | 'execution'
+  | 'completed'
+  | 'delivered'
+  | 'payment_due'
+  | 'quotation_due'
+  | 'paid';
+
+export interface ContractorScheduleItem {
+  id: string;
+  kind: ContractorScheduleItemKind;
+  label: string;
+  projectId: string;
+  projectKey: string;
+  projectName: string;
+  companyId?: string;
+  companyName?: string;
+  costId: string;
+  quotationId?: string;
+  contractorId: string;
+  contractorName: string;
+  title: string;
+  orderStatus?: ContractorOrderStatus;
+  orderStatusLabel?: string;
+  isPaid?: boolean;
+  startDate: string;
+  dueDate: string;
+  isPoint: boolean;
+  isDiamond?: boolean;
+  isOverdue?: boolean;
+  orderedAt?: string;
+  deliveryDueDate?: string;
+  deliveredAt?: string;
+  paidAt?: string;
+  missingDate?: 'orderedAt' | 'deliveryDueDate';
+  dateSource?: 'deliveredAt' | 'paidAt' | 'cost' | 'quotation';
+  hasFinanceView: boolean;
+  amountNet?: number;
+  amountGross?: number;
+  vatRate?: number;
+}
+
+export interface ContractorScheduleResponse {
+  items: ContractorScheduleItem[];
+  summary: {
+    ordersCount: number;
+    itemsCount: number;
+    skippedScheduledPaymentsCount: number;
+  };
+}
+
+export function buildContractorScheduleItems(
+  appState: {
+    contractors?: Contractor[];
+    projects?: Project[];
+    trash?: any[];
+    tenders?: Tender[];
+    companies?: Company[];
+  },
+  user: ContractorAccessUser,
+  permConfig?: PermissionCheckContext,
+  options: {
+    projectId?: string;
+    todayIso?: string;
+  } = {}
+): ContractorScheduleResponse {
+  const todayIso = options.todayIso ?? getTodayIso();
+  const accessibleContractors = filterContractorsForUser(
+    appState.contractors,
+    user,
+    appState,
+    permConfig
+  );
+  if (accessibleContractors.length === 0) {
+    return {
+      items: [],
+      summary: { ordersCount: 0, itemsCount: 0, skippedScheduledPaymentsCount: 0 },
+    };
+  }
+
+  const contractorMap = new Map<string, Contractor>();
+  for (const ctr of accessibleContractors) {
+    contractorMap.set(ctr.id, ctr);
+  }
+
+  const companyMap = new Map<string, Company>();
+  for (const comp of Array.isArray(appState.companies) ? appState.companies : []) {
+    if (comp && comp.id) companyMap.set(comp.id, comp);
+  }
+
+  const accessibleProjects = (Array.isArray(appState.projects) ? appState.projects : []).filter(
+    (p) => {
+      if (!p || !canUserAccessProject(user, p, permConfig)) return false;
+      if (options.projectId && p.id !== options.projectId) return false;
+      return true;
+    }
+  );
+
+  const items: ContractorScheduleItem[] = [];
+  let ordersCount = 0;
+  let skippedScheduledPaymentsCount = 0;
+
+  for (const proj of accessibleProjects) {
+    const costs = Array.isArray(proj.costs) ? proj.costs : [];
+    if (costs.length === 0) continue;
+
+    const quotations = Array.isArray(proj.quotations) ? proj.quotations : [];
+    const quoteById = new Map(quotations.filter((q) => q && q.id).map((q) => [q.id, q]));
+    const quoteByLinkedCostId = new Map(
+      quotations
+        .filter((q) => q && typeof q.linkedCostId === 'string' && q.linkedCostId.trim())
+        .map((q) => [q.linkedCostId!.trim(), q])
+    );
+
+    const projectFinanceView = canUserViewProjectFinance(user, proj, permConfig);
+    const comp = proj.companyId ? companyMap.get(proj.companyId) : undefined;
+    const projectName = getProjectDisplayName(proj) || proj.name || '';
+
+    const matchingCosts = costs
+      .filter((c) => c && c.contractorId && contractorMap.has(c.contractorId))
+      .sort((a, b) => {
+        const aDue = isValidIsoCalendarDate(a.deliveryDueDate) ? a.deliveryDueDate.trim() : '9999-12-31';
+        const bDue = isValidIsoCalendarDate(b.deliveryDueDate) ? b.deliveryDueDate.trim() : '9999-12-31';
+        if (aDue !== bDue) return aDue.localeCompare(bDue);
+        const aCtr = contractorMap.get(a.contractorId!)?.name || '';
+        const bCtr = contractorMap.get(b.contractorId!)?.name || '';
+        const cCmp = aCtr.localeCompare(bCtr, 'pl', { sensitivity: 'base' });
+        if (cCmp !== 0) return cCmp;
+        return (a.title || '').localeCompare(b.title || '', 'pl', { sensitivity: 'base' });
+      });
+
+    for (const c of matchingCosts) {
+      const ctr = contractorMap.get(c.contractorId!)!;
+      const linkedQuote =
+        (typeof c.sourceQuotationId === 'string' && c.sourceQuotationId.trim()
+          ? quoteById.get(c.sourceQuotationId.trim())
+          : undefined) || quoteByLinkedCostId.get(c.id);
+
+      ordersCount += 1;
+
+      const orderedAt = isValidIsoCalendarDate(c.orderedAt) ? c.orderedAt.trim() : undefined;
+      const deliveryDueDate = isValidIsoCalendarDate(c.deliveryDueDate)
+        ? c.deliveryDueDate.trim()
+        : undefined;
+      const deliveredAt = isValidIsoCalendarDate(c.deliveredAt) ? c.deliveredAt.trim() : undefined;
+      const costDueDate = isValidIsoCalendarDate(c.dueDate) ? c.dueDate.trim() : undefined;
+      const quoteDueDate = isValidIsoCalendarDate(linkedQuote?.dueDate)
+        ? linkedQuote!.dueDate!.trim()
+        : undefined;
+      const costPaidAt = isValidIsoCalendarDate(c.paidAt) ? c.paidAt.trim() : undefined;
+      const quotePaidAt = isValidIsoCalendarDate(linkedQuote?.paidAt)
+        ? linkedQuote!.paidAt!.trim()
+        : undefined;
+      const effectivePaidAt = costPaidAt || quotePaidAt;
+
+      const isFullyPaid = Boolean(c.isPaid === true || c.status === 'paid' || linkedQuote?.isPaid === true);
+      const hasScheduledPaymentTask = Boolean(
+        (typeof c.scheduledTaskId === 'string' && c.scheduledTaskId.trim()) ||
+          (typeof linkedQuote?.scheduledTaskId === 'string' && linkedQuote.scheduledTaskId.trim())
+      );
+
+      const base: Omit<
+        ContractorScheduleItem,
+        'id' | 'kind' | 'label' | 'startDate' | 'dueDate' | 'isPoint'
+      > = {
+        projectId: proj.id,
+        projectKey: proj.key || '',
+        projectName,
+        ...(proj.companyId ? { companyId: proj.companyId } : {}),
+        ...(comp?.name ? { companyName: comp.name } : {}),
+        costId: c.id,
+        ...(linkedQuote?.id ? { quotationId: linkedQuote.id } : {}),
+        contractorId: ctr.id,
+        contractorName: ctr.name,
+        title: c.title,
+        ...(c.orderStatus ? { orderStatus: c.orderStatus } : {}),
+        ...(c.orderStatus ? { orderStatusLabel: CONTRACTOR_ORDER_STATUS_LABELS[c.orderStatus] } : {}),
+        ...(c.isPaid !== undefined || linkedQuote?.isPaid !== undefined ? { isPaid: isFullyPaid } : {}),
+        ...(orderedAt ? { orderedAt } : {}),
+        ...(deliveryDueDate ? { deliveryDueDate } : {}),
+        ...(deliveredAt ? { deliveredAt } : {}),
+        ...(effectivePaidAt ? { paidAt: effectivePaidAt } : {}),
+        hasFinanceView: projectFinanceView,
+        ...(projectFinanceView
+          ? {
+              amountNet: c.amountNet,
+              amountGross: c.amountGross,
+              ...(c.vatRate !== undefined ? { vatRate: c.vatRate } : {}),
+            }
+          : {}),
+      };
+
+      // 1. Pasek czasu opracowania (orderedAt -> deliveryDueDate) lub punkt przy braku jednej daty
+      if (orderedAt && deliveryDueDate) {
+        const rangeStart = orderedAt <= deliveryDueDate ? orderedAt : deliveryDueDate;
+        const rangeEnd = orderedAt <= deliveryDueDate ? deliveryDueDate : orderedAt;
+        const isSameDay = rangeStart === rangeEnd;
+        const isOverdue = isContractorOrderOverdue(c.orderStatus, deliveryDueDate, todayIso);
+        items.push({
+          ...base,
+          id: `ctr-sched-${proj.id}-${c.id}-execution`,
+          kind: 'execution',
+          label: isSameDay ? 'Realizacja zamówienia' : 'Czas opracowania',
+          startDate: rangeStart,
+          dueDate: rangeEnd,
+          isPoint: isSameDay,
+          ...(isOverdue ? { isOverdue: true } : {}),
+        });
+      } else if (orderedAt) {
+        items.push({
+          ...base,
+          id: `ctr-sched-${proj.id}-${c.id}-execution`,
+          kind: 'execution',
+          label: 'Złożenie zamówienia',
+          startDate: orderedAt,
+          dueDate: orderedAt,
+          isPoint: true,
+          missingDate: 'deliveryDueDate',
+        });
+      } else if (deliveryDueDate) {
+        const isOverdue = isContractorOrderOverdue(c.orderStatus, deliveryDueDate, todayIso);
+        items.push({
+          ...base,
+          id: `ctr-sched-${proj.id}-${c.id}-execution`,
+          kind: 'execution',
+          label: 'Termin dostawy',
+          startDate: deliveryDueDate,
+          dueDate: deliveryDueDate,
+          isPoint: true,
+          missingDate: 'orderedAt',
+          ...(isOverdue ? { isOverdue: true } : {}),
+        });
+      }
+
+      // 2. Zakończone zamówienie -> pomarańczowy romb (deliveredAt, a przy braku: paidAt)
+      let completedDate: string | undefined;
+      if (c.orderStatus === 'accepted') {
+        if (deliveredAt) {
+          completedDate = deliveredAt;
+          items.push({
+            ...base,
+            id: `ctr-sched-${proj.id}-${c.id}-completed`,
+            kind: 'completed',
+            label: 'Zamówienie zakończone',
+            startDate: deliveredAt,
+            dueDate: deliveredAt,
+            isPoint: true,
+            isDiamond: true,
+            dateSource: 'deliveredAt',
+          });
+        } else if (effectivePaidAt) {
+          completedDate = effectivePaidAt;
+          items.push({
+            ...base,
+            id: `ctr-sched-${proj.id}-${c.id}-completed`,
+            kind: 'completed',
+            label: 'Zamówienie zakończone',
+            startDate: effectivePaidAt,
+            dueDate: effectivePaidAt,
+            isPoint: true,
+            isDiamond: true,
+            dateSource: 'paidAt',
+          });
+        }
+      } else if (deliveredAt) {
+        items.push({
+          ...base,
+          id: `ctr-sched-${proj.id}-${c.id}-delivered`,
+          kind: 'delivered',
+          label: 'Dostarczono',
+          startDate: deliveredAt,
+          dueDate: deliveredAt,
+          isPoint: true,
+          dateSource: 'deliveredAt',
+        });
+      }
+
+      // 3. Termin płatności zamówienia / powiązanej wyceny (pomijany, gdy istnieje scheduledTaskId)
+      const primaryPaymentDue = costDueDate || quoteDueDate;
+      if (primaryPaymentDue) {
+        if (hasScheduledPaymentTask) {
+          skippedScheduledPaymentsCount += 1;
+        } else {
+          items.push({
+            ...base,
+            id: `ctr-sched-${proj.id}-${c.id}-payment-due`,
+            kind: 'payment_due',
+            label: 'Termin płatności',
+            startDate: primaryPaymentDue,
+            dueDate: primaryPaymentDue,
+            isPoint: true,
+            dateSource: costDueDate ? 'cost' : 'quotation',
+            ...(!isFullyPaid && primaryPaymentDue < todayIso ? { isOverdue: true } : {}),
+          });
+        }
+      }
+
+      if (costDueDate && quoteDueDate && quoteDueDate !== costDueDate) {
+        if (hasScheduledPaymentTask) {
+          skippedScheduledPaymentsCount += 1;
+        } else {
+          items.push({
+            ...base,
+            id: `ctr-sched-${proj.id}-${c.id}-quotation-due`,
+            kind: 'quotation_due',
+            label: 'Termin płatności wyceny',
+            startDate: quoteDueDate,
+            dueDate: quoteDueDate,
+            isPoint: true,
+            dateSource: 'quotation',
+            ...(!isFullyPaid && quoteDueDate < todayIso ? { isOverdue: true } : {}),
+          });
+        }
+      }
+
+      // 4. Data zapłaty (jeśli nie została już użyta jako jedyny romb zakończenia)
+      if (effectivePaidAt && (!completedDate || effectivePaidAt !== completedDate)) {
+        items.push({
+          ...base,
+          id: `ctr-sched-${proj.id}-${c.id}-paid`,
+          kind: 'paid',
+          label: 'Zapłacono',
+          startDate: effectivePaidAt,
+          dueDate: effectivePaidAt,
+          isPoint: true,
+          dateSource: 'paidAt',
+        });
+      }
+    }
+  }
+
+  return {
+    items,
+    summary: {
+      ordersCount,
+      itemsCount: items.length,
+      skippedScheduledPaymentsCount,
+    },
+  };
+}
+

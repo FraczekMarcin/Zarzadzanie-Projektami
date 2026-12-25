@@ -2161,8 +2161,17 @@ export default function App() {
               users={users}
               currentUser={currentUser}
               selectedProjectId={selectedProjectId}
+              stateRevision={stateRevision}
               showCancelledTasks={showCancelledTasks}
               onToggleShowCancelledTasks={handleToggleShowCancelledTasks}
+              onOpenContractor={
+                canViewContractors
+                  ? (contractorId) => {
+                      setPendingContractorDetailId(contractorId);
+                      setActiveView('contractors');
+                    }
+                  : undefined
+              }
               onSelectTask={handleSelectTask}
               onOpenNewTask={() => handleOpenNewTask()}
               onRescheduleTask={rescheduleTaskOnServer}

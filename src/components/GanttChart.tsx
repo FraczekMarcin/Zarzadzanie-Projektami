@@ -16,6 +16,9 @@ import {
   Briefcase,
   Calendar,
   Ban,
+  Truck,
+  CreditCard,
+  PackageCheck,
 } from 'lucide-react';
 import { isApproachingOfficialDeadline, getBusinessDaysRemaining } from '../utils/businessDays';
 import { getTodayIso, parseIsoDate } from '../utils/today';
@@ -55,6 +58,11 @@ import { GanttWheelDebugOverlay } from './GanttWheelDebugOverlay';
 import { getTaskLockBarLabel, isTaskLocked } from '../utils/taskReschedule';
 import { GanttRescheduleModal } from './GanttRescheduleModal';
 import type { FormSubmitResult } from '../hooks/useFormSubmit';
+import {
+  canViewContractorsModule,
+  type ContractorScheduleItem,
+} from '../utils/contractors';
+import { formatPln } from '../utils/economy';
 
 const ROW_HEIGHT = 56;
 const HEADER_HEIGHT = 64;
@@ -67,8 +75,11 @@ interface GanttChartProps {
   users: User[];
   currentUser?: User | null;
   selectedProjectId: string | null;
+  stateRevision?: number;
   showCancelledTasks?: boolean;
   onToggleShowCancelledTasks?: (show: boolean) => void;
+  contractorScheduleItems?: ContractorScheduleItem[];
+  onOpenContractor?: (contractorId: string) => void;
   onSelectTask: (task: Task) => void;
   onOpenNewTask: () => void;
   onRescheduleTask?: (
@@ -119,8 +130,11 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   users,
   currentUser,
   selectedProjectId,
+  stateRevision = 0,
   showCancelledTasks,
   onToggleShowCancelledTasks,
+  contractorScheduleItems: contractorScheduleItemsProp,
+  onOpenContractor,
   onSelectTask,
   onOpenNewTask,
   onRescheduleTask,
@@ -133,6 +147,8 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   );
   const [priorityFilter, setPriorityFilter] = useState<Priority | 'all'>('all');
   const [zoomLevel, setZoomLevel] = useState<'days' | 'weeks'>('days');
+  const [showContractorItems, setShowContractorItems] = useState<boolean>(true);
+  const [fetchedContractorItems, setFetchedContractorItems] = useState<ContractorScheduleItem[]>([]);
   const [localShowCancelled, setLocalShowCancelled] = useState<boolean>(() =>
     getShowCancelledTasksPreference()
   );
@@ -180,6 +196,111 @@ export const GanttChart: React.FC<GanttChartProps> = ({
     });
   }, [tasks, selectedProjectId, priorityFilter, effectiveShowCancelled]);
 
+  const canViewContractors = useMemo(
+    () => Boolean(contractorScheduleItemsProp !== undefined || canViewContractorsModule(currentUser)),
+    [contractorScheduleItemsProp, currentUser]
+  );
+
+  const projectRevisionDigest = useMemo(
+    () =>
+      projects
+        .map((p) => `${p.id}:${p.revision ?? 0}`)
+        .sort()
+        .join(','),
+    [projects]
+  );
+
+  useEffect(() => {
+    if (contractorScheduleItemsProp !== undefined) return;
+    if (!currentUser || !canViewContractorsModule(currentUser)) {
+      setFetchedContractorItems([]);
+      return;
+    }
+    const controller = new AbortController();
+    const qs = selectedProjectId ? `?projectId=${encodeURIComponent(selectedProjectId)}` : '';
+    fetch(`/api/contractors/schedule${qs}`, {
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (controller.signal.aborted) return;
+        if (!res.ok) {
+          setFetchedContractorItems([]);
+          return;
+        }
+        const data = await res.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        setFetchedContractorItems(Array.isArray(data?.items) ? data.items : []);
+      })
+      .catch((err: any) => {
+        if (controller.signal.aborted || err?.name === 'AbortError') return;
+        setFetchedContractorItems([]);
+      });
+    return () => controller.abort();
+  }, [contractorScheduleItemsProp, currentUser, selectedProjectId, stateRevision, projectRevisionDigest]);
+
+  const allContractorItems = contractorScheduleItemsProp ?? fetchedContractorItems;
+
+  const visibleProjectIds = useMemo(
+    () => new Set(projects.map((p) => p.id)),
+    [projects]
+  );
+
+  const scopedContractorItems = useMemo(() => {
+    return allContractorItems.filter((item) => {
+      if (selectedProjectId && item.projectId !== selectedProjectId) return false;
+      if (!visibleProjectIds.has(item.projectId)) return false;
+      return true;
+    });
+  }, [allContractorItems, selectedProjectId, visibleProjectIds]);
+
+  const visibleContractorItems = useMemo(() => {
+    if (!showContractorItems || priorityFilter !== 'all') return [];
+    return scopedContractorItems;
+  }, [showContractorItems, priorityFilter, scopedContractorItems]);
+
+  const contractorItemsByProject = useMemo(() => {
+    const map = new Map<string, ContractorScheduleItem[]>();
+    for (const item of visibleContractorItems) {
+      const list = map.get(item.projectId);
+      if (list) list.push(item);
+      else map.set(item.projectId, [item]);
+    }
+    return map;
+  }, [visibleContractorItems]);
+
+  const ganttRows = useMemo(() => {
+    type GanttRowEntry =
+      | { kind: 'task'; task: Task }
+      | { kind: 'contractor'; item: ContractorScheduleItem };
+    const rows: GanttRowEntry[] = [];
+    const lastTaskIndexByProject = new Map<string, number>();
+    filteredTasks.forEach((task, idx) => {
+      lastTaskIndexByProject.set(task.projectId, idx);
+    });
+    const insertedProjects = new Set<string>();
+    filteredTasks.forEach((task, idx) => {
+      rows.push({ kind: 'task', task });
+      if (lastTaskIndexByProject.get(task.projectId) === idx) {
+        const cItems = contractorItemsByProject.get(task.projectId);
+        if (cItems && cItems.length > 0) {
+          insertedProjects.add(task.projectId);
+          for (const item of cItems) {
+            rows.push({ kind: 'contractor', item });
+          }
+        }
+      }
+    });
+    // Projekty bez zadań w bieżącym filtrze (np. gdy priorityFilter === 'all' i są same zamówienia)
+    for (const [projectId, cItems] of contractorItemsByProject.entries()) {
+      if (insertedProjects.has(projectId)) continue;
+      for (const item of cItems) {
+        rows.push({ kind: 'contractor', item });
+      }
+    }
+    return rows;
+  }, [filteredTasks, contractorItemsByProject]);
+
   const todayStr = getTodayIso();
   const todayDate = useMemo(() => parseIsoDate(todayStr), [todayStr]);
 
@@ -196,6 +317,19 @@ export const GanttChart: React.FC<GanttChartProps> = ({
       }
       if (t.dueDate) {
         const e = parseIsoDate(t.dueDate);
+        if (e < earliest) earliest = e;
+        if (e > latest) latest = e;
+      }
+    });
+
+    visibleContractorItems.forEach((ci) => {
+      if (ci.startDate) {
+        const s = parseIsoDate(ci.startDate);
+        if (s < earliest) earliest = s;
+        if (s > latest) latest = s;
+      }
+      if (ci.dueDate) {
+        const e = parseIsoDate(ci.dueDate);
         if (e < earliest) earliest = e;
         if (e > latest) latest = e;
       }
@@ -255,7 +389,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
       daysList: days,
       monthsList: Array.from(monthsMap.values()),
     };
-  }, [filteredTasks, todayDate]);
+  }, [filteredTasks, visibleContractorItems, todayDate]);
 
   const todayIdx = daysList.findIndex((d) => d.dateStr === todayStr);
   const todayOffsetDays = todayIdx !== -1 ? todayIdx : Math.floor(
@@ -787,6 +921,14 @@ export const GanttChart: React.FC<GanttChartProps> = ({
               </span>
               <span className="text-slate-500 dark:text-slate-400" aria-hidden="true">·</span>
               <span className="text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">{filteredTasks.length} zadań</span>
+              {visibleContractorItems.length > 0 && (
+                <>
+                  <span className="text-slate-500 dark:text-slate-400" aria-hidden="true">·</span>
+                  <span className="text-xs text-orange-800 dark:text-orange-300 font-mono tabular-nums">
+                    {visibleContractorItems.length} terminów kontrahentów
+                  </span>
+                </>
+              )}
             </div>
 
             <div className="hidden sm:flex items-center gap-1 ml-2 bg-slate-200/70 dark:bg-slate-800 p-0.5 rounded-md">
@@ -860,16 +1002,30 @@ export const GanttChart: React.FC<GanttChartProps> = ({
               <option value="low">Niski priorytet (P4)</option>
             </select>
           </div>
-          <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={effectiveShowCancelled}
-              onChange={(e) => handleToggleCancelled(e.target.checked)}
-              data-testid="toggle-show-cancelled-tasks"
-              className="rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500"
-            />
-            <span>Pokaż anulowane ({cancelledCount})</span>
-          </label>
+          <div className="flex flex-wrap items-center gap-4">
+            {canViewContractors && (
+              <label className="inline-flex items-center gap-1.5 text-xs text-orange-900 dark:text-orange-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={showContractorItems}
+                  onChange={(e) => setShowContractorItems(e.target.checked)}
+                  data-testid="toggle-show-contractor-items"
+                  className="rounded border-orange-400 dark:border-orange-600 text-orange-700 focus:ring-orange-600"
+                />
+                <span>Pokaż terminy kontrahentów ({scopedContractorItems.length})</span>
+              </label>
+            )}
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={effectiveShowCancelled}
+                onChange={(e) => handleToggleCancelled(e.target.checked)}
+                data-testid="toggle-show-cancelled-tasks"
+                className="rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500"
+              />
+              <span>Pokaż anulowane ({cancelledCount})</span>
+            </label>
+          </div>
         </div>
       }
       footer={
@@ -905,6 +1061,25 @@ export const GanttChart: React.FC<GanttChartProps> = ({
               <Diamond className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 fill-amber-500" aria-hidden="true" />
               <span className="dark:text-slate-300">Kamień milowy</span>
             </div>
+            {canViewContractors && (
+              <>
+                <div className="flex items-center gap-1.5">
+                  <span className="w-3.5 h-3 rounded bg-orange-700 inline-block" aria-hidden="true" />
+                  <span className="text-orange-900 dark:text-orange-200">Zamówienie kontrahenta</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="w-3 h-3 rounded-full bg-orange-700 ring-2 ring-orange-300 inline-block" aria-hidden="true" />
+                  <span className="text-orange-900 dark:text-orange-200">Termin płatności / dostawy</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className="w-3 h-3 rotate-45 bg-orange-50 dark:bg-orange-950 border-2 border-dashed border-orange-700 dark:border-orange-400 inline-block mx-0.5"
+                    aria-hidden="true"
+                  />
+                  <span className="text-orange-900 dark:text-orange-200">Zakończone zamówienie kontrahenta</span>
+                </div>
+              </>
+            )}
           </div>
 
           <div className="text-slate-600 dark:text-slate-400 text-[11px] hidden lg:block">
@@ -1031,7 +1206,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
               </div>
             )}
 
-            {filteredTasks.length === 0 ? (
+            {ganttRows.length === 0 ? (
               <div className="flex">
                 <div
                   style={{ width: LEFT_COL_WIDTH, minWidth: LEFT_COL_WIDTH }}
@@ -1042,7 +1217,273 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                 <div style={{ minWidth: chartWidthPx }} className="flex-1 p-8" />
               </div>
             ) : (
-              filteredTasks.map((task) => {
+              ganttRows.map((entry) => {
+                if (entry.kind === 'contractor') {
+                  const ci = entry.item;
+                  const cProject = projects.find((p) => p.id === ci.projectId);
+                  const cComp = cProject?.companyId
+                    ? companies.find((c) => c.id === cProject.companyId)
+                    : undefined;
+                  const sIdx = daysList.findIndex((d) => d.dateStr === ci.startDate);
+                  const eIdx = daysList.findIndex((d) => d.dateStr === ci.dueDate);
+                  const startOffset =
+                    sIdx !== -1
+                      ? sIdx
+                      : Math.max(
+                          0,
+                          Math.floor(
+                            (parseIsoDate(ci.startDate).getTime() - minDate.getTime()) /
+                              (1000 * 60 * 60 * 24)
+                          )
+                        );
+                  const durationDays =
+                    !ci.isPoint && eIdx !== -1 && eIdx >= startOffset
+                      ? eIdx - startOffset + 1
+                      : !ci.isPoint
+                        ? Math.max(
+                            1,
+                            (diffCalendarDays(ci.dueDate, ci.startDate) ?? 0) + 1
+                          )
+                        : 1;
+                  const leftPercent = totalDays > 0 ? Math.max(0, (startOffset / totalDays) * 100) : 0;
+                  const widthPercent =
+                    totalDays > 0 ? Math.min(100 - leftPercent, (durationDays / totalDays) * 100) : 0;
+                  const amountText =
+                    ci.hasFinanceView && typeof ci.amountNet === 'number'
+                      ? formatPln(ci.amountNet)
+                      : null;
+                  const dateSourceNote =
+                    ci.kind === 'completed'
+                      ? ci.dateSource === 'deliveredAt'
+                        ? 'data dostarczenia'
+                        : 'data zapłaty'
+                      : undefined;
+                  const itemAriaLabel = [
+                    `${ci.label}: ${ci.title}`,
+                    `Kontrahent: ${ci.contractorName}`,
+                    `Projekt: ${ci.projectKey}`,
+                    ci.isPoint ? `Data: ${ci.startDate}` : `Zakres: ${ci.startDate}–${ci.dueDate}`,
+                    dateSourceNote ? `(${dateSourceNote})` : '',
+                    ci.missingDate === 'orderedAt'
+                      ? '(brak daty zamówienia)'
+                      : ci.missingDate === 'deliveryDueDate'
+                        ? '(brak terminu dostawy)'
+                        : '',
+                    amountText ? `Kwota netto: ${amountText}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(', ');
+                  const handleActivateContractor = () => {
+                    if (onOpenContractor) onOpenContractor(ci.contractorId);
+                  };
+                  const ItemIcon =
+                    ci.kind === 'completed'
+                      ? PackageCheck
+                      : ci.kind === 'payment_due' || ci.kind === 'quotation_due' || ci.kind === 'paid'
+                        ? CreditCard
+                        : Truck;
+
+                  return (
+                    <div
+                      key={ci.id}
+                      data-testid="gantt-contractor-row"
+                      data-contractor-item-id={ci.id}
+                      data-contractor-kind={ci.kind}
+                      data-project-id={ci.projectId}
+                      data-cost-id={ci.costId}
+                      style={{ height: ROW_HEIGHT }}
+                      className="flex transition-colors group relative bg-orange-50/40 dark:bg-orange-950/20 hover:bg-orange-50/80 dark:hover:bg-orange-950/35"
+                    >
+                      <div
+                        style={{ width: LEFT_COL_WIDTH, minWidth: LEFT_COL_WIDTH }}
+                        className="shrink-0 sticky left-0 z-20 h-full border-r border-orange-200 dark:border-orange-900/70 bg-orange-50/90 dark:bg-slate-900 shadow-[2px_0_5px_rgba(0,0,0,0.03)]"
+                      >
+                        <button
+                          type="button"
+                          onClick={handleActivateContractor}
+                          disabled={!onOpenContractor}
+                          aria-label={itemAriaLabel}
+                          title={itemAriaLabel}
+                          style={{ scrollMarginTop: HEADER_HEIGHT, scrollMarginBottom: 8 }}
+                          onFocus={handleTaskItemFocus}
+                          className={`w-full h-full px-3 pl-5 text-left flex items-center justify-between transition-colors ${
+                            onOpenContractor
+                              ? 'cursor-pointer hover:bg-orange-100/80 dark:hover:bg-orange-950/50'
+                              : 'cursor-default'
+                          }`}
+                        >
+                          <div className="flex flex-col justify-center min-w-0 pr-2 flex-1">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <ItemIcon
+                                className="w-3.5 h-3.5 text-orange-700 dark:text-orange-400 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span className="text-[10px] font-bold uppercase tracking-tight px-1 rounded border border-orange-300 dark:border-orange-700 bg-orange-100 dark:bg-orange-950/80 text-orange-950 dark:text-orange-100 shrink-0">
+                                {ci.label}
+                              </span>
+                              <span
+                                className="text-xs font-medium truncate text-slate-900 dark:text-slate-100"
+                                title={ci.title}
+                              >
+                                {ci.title}
+                              </span>
+                              {ci.isOverdue && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1 rounded border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/70 text-rose-800 dark:text-rose-200 shrink-0">
+                                  Po terminie
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-orange-950 dark:text-orange-200 truncate pl-5 flex items-center gap-1">
+                              <span className="font-semibold truncate max-w-[120px]">
+                                {ci.contractorName}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono font-semibold">{ci.projectKey}</span>
+                              {cComp && (
+                                <span
+                                  style={getCompanyBadgeColors(cComp, isDark ? 'dark' : 'light')}
+                                  title={cComp.name}
+                                  className="font-mono text-[9px] font-bold px-1 py-0.2 rounded border shrink-0"
+                                >
+                                  {cComp.letter}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex flex-col items-end justify-center shrink-0 text-[10px] font-mono tabular-nums text-orange-950 dark:text-orange-200">
+                            {!ci.isPoint ? (
+                              <span>{durationDays}d</span>
+                            ) : (
+                              <span>{ci.startDate.slice(5)}</span>
+                            )}
+                            {amountText && (
+                              <span className="font-semibold whitespace-nowrap">{amountText}</span>
+                            )}
+                          </div>
+                        </button>
+                      </div>
+
+                      <div
+                        data-testid="gantt-timeline-cell"
+                        style={{ minWidth: chartWidthPx }}
+                        className="flex-1 h-full relative flex items-center"
+                      >
+                        {ci.isDiamond ? (
+                          <button
+                            type="button"
+                            data-testid="gantt-contractor-diamond"
+                            data-contractor-item-id={ci.id}
+                            data-kind={ci.kind}
+                            data-date-source={ci.dateSource}
+                            data-start-date={ci.startDate}
+                            data-due-date={ci.dueDate}
+                            data-draggable="false"
+                            style={{ left: `${leftPercent}%` }}
+                            onClick={handleActivateContractor}
+                            disabled={!onOpenContractor}
+                            aria-label={itemAriaLabel}
+                            title={itemAriaLabel}
+                            className={`absolute z-10 -ml-3 flex items-center group/bar ${
+                              onOpenContractor ? 'cursor-pointer' : 'cursor-default'
+                            }`}
+                          >
+                            <div className="w-6 h-6 rotate-45 shadow-sm bg-orange-50 dark:bg-orange-950 border-2 border-dashed border-orange-700 dark:border-orange-400 ring-2 ring-orange-300 dark:ring-orange-700 flex items-center justify-center">
+                              <PackageCheck
+                                className="w-3.5 h-3.5 text-orange-800 dark:text-orange-200 -rotate-45"
+                                aria-hidden="true"
+                              />
+                            </div>
+                            <span className="ml-2 text-xs font-semibold px-1.5 py-0.5 rounded border border-dashed border-orange-600 dark:border-orange-400 bg-orange-50 dark:bg-orange-950 text-orange-950 dark:text-orange-100 whitespace-nowrap shadow-xs inline-flex items-center gap-1">
+                              <span>Zamówienie zakończone</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-medium">{ci.contractorName}</span>
+                              {amountText && (
+                                <span className="font-mono text-[10px]">({amountText})</span>
+                              )}
+                            </span>
+                          </button>
+                        ) : ci.isPoint ? (
+                          <button
+                            type="button"
+                            data-testid="gantt-contractor-point"
+                            data-contractor-item-id={ci.id}
+                            data-kind={ci.kind}
+                            data-missing-date={ci.missingDate}
+                            data-start-date={ci.startDate}
+                            data-due-date={ci.dueDate}
+                            data-draggable="false"
+                            style={{ left: `${leftPercent}%` }}
+                            onClick={handleActivateContractor}
+                            disabled={!onOpenContractor}
+                            aria-label={itemAriaLabel}
+                            title={itemAriaLabel}
+                            className={`absolute z-10 -ml-2 flex items-center group/bar ${
+                              onOpenContractor ? 'cursor-pointer' : 'cursor-default'
+                            }`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={`w-4 h-4 rounded-full border-2 border-white dark:border-slate-900 shrink-0 ${
+                                ci.isOverdue
+                                  ? 'bg-orange-800 ring-2 ring-rose-500'
+                                  : 'bg-orange-700 ring-2 ring-orange-300 dark:ring-orange-600'
+                              }`}
+                            />
+                            <span className="ml-2 text-xs font-medium px-1.5 py-0.5 rounded border border-orange-300 dark:border-orange-700 bg-orange-50 dark:bg-orange-950 text-orange-950 dark:text-orange-100 whitespace-nowrap shadow-xs inline-flex items-center gap-1">
+                              <span className="font-semibold">{ci.label}:</span>
+                              <span>{ci.contractorName}</span>
+                              <span className="opacity-85">— {ci.title}</span>
+                              {amountText && (
+                                <span className="font-mono text-[10px]">({amountText})</span>
+                              )}
+                            </span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid="gantt-contractor-bar"
+                            data-contractor-item-id={ci.id}
+                            data-kind={ci.kind}
+                            data-start-date={ci.startDate}
+                            data-due-date={ci.dueDate}
+                            data-duration-days={String(durationDays)}
+                            data-draggable="false"
+                            style={{
+                              left: `${leftPercent}%`,
+                              width: `${Math.max(2.2, widthPercent)}%`,
+                            }}
+                            onClick={handleActivateContractor}
+                            disabled={!onOpenContractor}
+                            aria-label={itemAriaLabel}
+                            title={itemAriaLabel}
+                            className={`absolute h-9 rounded-md border shadow-xs flex items-center overflow-hidden text-left text-[11px] font-medium px-2.5 text-white ${
+                              ci.isOverdue
+                                ? 'bg-orange-800 border-rose-500 ring-2 ring-rose-500/70'
+                                : 'bg-orange-700 hover:bg-orange-800 border-orange-800 dark:border-orange-500'
+                            } ${onOpenContractor ? 'cursor-pointer' : 'cursor-default'}`}
+                          >
+                            <div className="flex items-center justify-between w-full min-w-0 gap-1.5">
+                              <div className="flex flex-col min-w-0 leading-tight">
+                                <span className="truncate font-semibold text-[11px]">
+                                  {ci.contractorName} — {ci.title}
+                                </span>
+                                <span className="truncate text-[9px] font-mono opacity-95">
+                                  [{ci.projectKey}] {ci.label}
+                                  {amountText ? ` · ${amountText}` : ''}
+                                </span>
+                              </div>
+                              <span className="font-mono tabular-nums text-[10px] shrink-0">
+                                {durationDays}d
+                              </span>
+                            </div>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+
+                const task = entry.task;
                 const assignee = users.find((u) => u.id === task.assigneeId);
                 const taskProject = projects.find((p) => p.id === task.projectId);
                 const isWaiting = task.status === 'waiting';

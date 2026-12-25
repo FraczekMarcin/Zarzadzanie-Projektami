@@ -6,6 +6,7 @@ import {
   CONTRACTOR_LIMITS,
   buildContractorDetailWithOrders,
   buildContractorOrdersFeed,
+  buildContractorScheduleItems,
   buildContractorSummaryList,
   canEditContractor,
   canEditContractorsModule,
@@ -130,6 +131,45 @@ export function registerContractorRoutes(
     } catch (err: any) {
       logger.error('[Contractors] Błąd pobierania listy zamówień kontrahentów:', err?.message || err);
       return res.status(500).json({ error: 'Nie udało się pobrać zamówień kontrahentów.' });
+    }
+  });
+
+  // GET /api/contractors/schedule (przed /:id) — wyliczane terminy zamówień do harmonogramu (P169)
+  app.get('/api/contractors/schedule', requireAuth, (req, res) => {
+    try {
+      const caller = (req as any).user;
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+
+      if (!canViewContractorsModule(caller, permConfig)) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do przeglądania terminów kontrahentów.',
+        });
+      }
+
+      const rawProjectId = typeof req.query.projectId === 'string' ? req.query.projectId.trim() : '';
+      if (rawProjectId) {
+        const projectsList: any[] = Array.isArray(appState.projects) ? appState.projects : [];
+        const targetProject = projectsList.find((p) => p && p.id === rawProjectId);
+        if (!targetProject) {
+          return res.status(404).json({
+            error: `Projekt o ID "${rawProjectId}" nie został znaleziony.`,
+          });
+        }
+        if (!canAccessProject(caller, targetProject, permConfig)) {
+          return res.status(403).json({
+            error: 'Brak uprawnień do przeglądania terminów kontrahentów w tym projekcie.',
+          });
+        }
+      }
+
+      const schedule = buildContractorScheduleItems(appState, caller, permConfig, {
+        ...(rawProjectId ? { projectId: rawProjectId } : {}),
+      });
+      return res.json(schedule);
+    } catch (err: any) {
+      logger.error('[Contractors] Błąd pobierania terminów kontrahentów do harmonogramu:', err?.message || err);
+      return res.status(500).json({ error: 'Nie udało się pobrać terminów kontrahentów do harmonogramu.' });
     }
   });
 
