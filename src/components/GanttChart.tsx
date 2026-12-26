@@ -44,6 +44,15 @@ import {
   setShowCancelledTasksPreference,
 } from '../utils/taskCancelUi';
 import {
+  collectCompletedContractorOrderKeys,
+  countGanttCompletedItems,
+  filterGanttVisibleContractorItems,
+  filterGanttVisibleTasks,
+  getContractorOrderKey,
+  getShowCompletedTasksPreference,
+  setShowCompletedTasksPreference,
+} from '../utils/ganttCompletedUi';
+import {
   buildGanttReschedulePreview,
   computeDraggedDateRange,
   formatPolishDateRange,
@@ -237,6 +246,13 @@ export const GanttChart: React.FC<GanttChartProps> = ({
       setShowCancelledTasksPreference(next);
     }
   };
+  const [showCompletedTasks, setShowCompletedTasks] = useState<boolean>(() =>
+    getShowCompletedTasksPreference()
+  );
+  const handleToggleCompleted = useCallback((next: boolean) => {
+    setShowCompletedTasks(next);
+    setShowCompletedTasksPreference(next);
+  }, []);
 
   const canCreateTask = useMemo(() => {
     if (!currentUser) return true;
@@ -261,15 +277,25 @@ export const GanttChart: React.FC<GanttChartProps> = ({
     [tasks, selectedProjectId]
   );
 
-  // Filter tasks based on selected project and priority
-  const filteredTasks = useMemo(() => {
-    return tasks.filter((task) => {
-      if (selectedProjectId && task.projectId !== selectedProjectId) return false;
-      if (priorityFilter !== 'all' && task.priority !== priorityFilter) return false;
-      if (!effectiveShowCancelled && isTaskCancelled(task)) return false;
-      return true;
-    });
-  }, [tasks, selectedProjectId, priorityFilter, effectiveShowCancelled]);
+  // Filter tasks based on selected project, priority, cancelled, and completed toggles
+  const filteredTasks = useMemo(
+    () =>
+      filterGanttVisibleTasks(tasks, {
+        selectedProjectId,
+        priorityFilter,
+        showCancelledTasks: effectiveShowCancelled,
+        showCompletedTasks,
+        taskStatuses: rawTaskStatuses,
+      }),
+    [
+      tasks,
+      selectedProjectId,
+      priorityFilter,
+      effectiveShowCancelled,
+      showCompletedTasks,
+      rawTaskStatuses,
+    ]
+  );
 
   const canViewContractors = useMemo(
     () => Boolean(contractorScheduleItemsProp !== undefined || canViewContractorsModule(currentUser)),
@@ -407,10 +433,39 @@ export const GanttChart: React.FC<GanttChartProps> = ({
     });
   }, [allContractorItems, selectedProjectId, visibleProjectIds]);
 
-  const visibleContractorItems = useMemo(() => {
-    if (!showContractorItems || priorityFilter !== 'all') return [];
-    return scopedContractorItems;
-  }, [showContractorItems, priorityFilter, scopedContractorItems]);
+  const completedContractorOrderKeys = useMemo(
+    () => collectCompletedContractorOrderKeys(allContractorItems),
+    [allContractorItems]
+  );
+
+  const completedCounts = useMemo(
+    () =>
+      countGanttCompletedItems({
+        tasks,
+        contractorItems: scopedContractorItems,
+        selectedProjectId,
+        canViewContractors,
+        taskStatuses: rawTaskStatuses,
+      }),
+    [tasks, scopedContractorItems, selectedProjectId, canViewContractors, rawTaskStatuses]
+  );
+
+  const visibleContractorItems = useMemo(
+    () =>
+      filterGanttVisibleContractorItems(scopedContractorItems, {
+        showContractorItems,
+        priorityFilter,
+        showCompletedTasks,
+        completedOrderKeys: completedContractorOrderKeys,
+      }),
+    [
+      scopedContractorItems,
+      showContractorItems,
+      priorityFilter,
+      showCompletedTasks,
+      completedContractorOrderKeys,
+    ]
+  );
 
   const contractorItemsByProject = useMemo(() => {
     const map = new Map<string, ContractorScheduleItem[]>();
@@ -618,12 +673,25 @@ export const GanttChart: React.FC<GanttChartProps> = ({
     if (!contractorScheduleLoaded) return;
 
     const { projectId, costId } = pendingFocusContractorOrder;
+    const isTargetCompleted = scopedContractorItems.some(
+      (item) =>
+        item.projectId === projectId &&
+        item.costId === costId &&
+        completedContractorOrderKeys.has(getContractorOrderKey(item))
+    );
+    if (isTargetCompleted && !showCompletedTasks) {
+      handleToggleCompleted(true);
+      return;
+    }
+
     const matches = visibleContractorItems.filter(
       (item) => item.projectId === projectId && item.costId === costId
     );
     if (matches.length === 0) {
       // Jeśli filtr priorytetu lub toggle właśnie się przełącza, daj jeszcze jeden render
-      if (!showContractorItems || priorityFilter !== 'all') return;
+      if (!showContractorItems || priorityFilter !== 'all' || (isTargetCompleted && !showCompletedTasks)) {
+        return;
+      }
       onConsumePendingFocusContractorOrder?.();
       onOrderNotInGantt?.(projectId, costId);
       return;
@@ -699,8 +767,12 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   }, [
     pendingFocusContractorOrder,
     contractorScheduleLoaded,
+    scopedContractorItems,
+    completedContractorOrderKeys,
     visibleContractorItems,
     showContractorItems,
+    showCompletedTasks,
+    handleToggleCompleted,
     priorityFilter,
     daysList,
     minDate,
@@ -1412,7 +1484,11 @@ export const GanttChart: React.FC<GanttChartProps> = ({
       testId="gantt-root"
       label="Harmonogram Gantta"
       contentMode="custom"
-      activeFiltersCount={(priorityFilter !== 'all' ? 1 : 0) + (!effectiveShowCancelled ? 1 : 0)}
+      activeFiltersCount={
+        (priorityFilter !== 'all' ? 1 : 0) +
+        (!effectiveShowCancelled ? 1 : 0) +
+        (!showCompletedTasks ? 1 : 0)
+      }
       className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-sm overflow-hidden transition-colors !gap-0"
       headerClassName="p-3 sm:p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70"
       header={
@@ -1521,6 +1597,16 @@ export const GanttChart: React.FC<GanttChartProps> = ({
             <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
               <input
                 type="checkbox"
+                checked={showCompletedTasks}
+                onChange={(e) => handleToggleCompleted(e.target.checked)}
+                data-testid="toggle-show-completed-tasks"
+                className="rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500"
+              />
+              <span>Pokaż zakończone ({completedCounts.totalCount})</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
                 checked={effectiveShowCancelled}
                 onChange={(e) => handleToggleCancelled(e.target.checked)}
                 data-testid="toggle-show-cancelled-tasks"
@@ -1562,10 +1648,6 @@ export const GanttChart: React.FC<GanttChartProps> = ({
             <div className="flex items-center gap-1.5">
               <span className="w-3.5 h-3 rounded bg-rose-100 dark:bg-rose-950/60 border border-rose-400 dark:border-rose-800 animate-official-deadline inline-block" aria-hidden="true" />
               <span className="font-semibold text-rose-700 dark:text-rose-400">Termin urzędowy (alarm ≤ 3 dni robocze)</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Diamond className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 fill-amber-500" aria-hidden="true" />
-              <span className="dark:text-slate-300">Kamień milowy</span>
             </div>
             {canViewContractors && (
               <>
