@@ -405,3 +405,33 @@ fi
 echo "[\$(date '+%Y-%m-%d %H:%M:%S')] Kopia zapasowa gotowa: \$TARGET_GZ"
 `;
 }
+
+export const RESTORE_TEST_CMD = 'bash /opt/zarzadzanie-projektami/restore-test.sh';
+
+export const ENCRYPTED_APP_BACKUP_RESTORE_TEST_CMD = `(
+  set -euo pipefail
+  umask 077
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  cd /opt/zarzadzanie-projektami
+  latest=$(docker compose exec -T app sh -c 'ls -1t /app/data/backups/*.json.gz.enc 2>/dev/null | head -n 1 || true' | tr -d '\\r')
+  if [ -z "$latest" ]; then
+    echo "Brak zaszyfrowanej kopii (*.json.gz.enc) w /app/data/backups usługi app." >&2
+    exit 1
+  fi
+  backup_file="$tmp/$(basename "$latest")"
+  docker compose cp "app:\${latest}" "$backup_file"
+  IFS= read -rs -p 'Fraza szyfrowania z Ustawień: ' p
+  echo
+  if [ -z "$p" ]; then
+    echo "BŁĄD: Fraza szyfrowania nie może być pusta." >&2
+    exit 1
+  fi
+  printf '%s\\n' "$p" > "$tmp/pass"
+  chmod 600 "$tmp/pass"
+  unset p
+  BACKUP_PASSPHRASE_FILE="$tmp/pass" bash restore-test.sh "$backup_file"
+)`;
+

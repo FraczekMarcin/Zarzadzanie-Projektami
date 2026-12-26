@@ -28,10 +28,12 @@ import {
   BackupTargetTestResponse,
   computeNextScheduledBackupLabel,
   DAYS_OF_WEEK_PL,
+  ENCRYPTED_APP_BACKUP_RESTORE_TEST_CMD,
   formatBytes,
   formatTimestampPl,
   LocalBackupFileEntry,
   PublicBackupTarget,
+  RESTORE_TEST_CMD,
   TARGET_TYPE_LABELS,
 } from '../../utils/backupHelpers';
 import { copyToClipboard } from '../../utils/clipboard';
@@ -665,8 +667,8 @@ export const BackupTab: React.FC<BackupTabProps> = ({
     'gzip -dc /opt/zarzadzanie-projektami/backups/app_state_RRRR-MM-DD_GGMMSS.json.gz > /tmp/restore_state.json';
   const restoreApplyCmd =
     'jq empty /tmp/restore_state.json && docker cp /tmp/restore_state.json zarzadzanie_app:/app/data/app_state.json && docker compose restart app';
-  const restoreTestCmd =
-    '/opt/zarzadzanie-projektami/restore-test.sh';
+  const restoreTestCmd = RESTORE_TEST_CMD;
+  const encryptedAppRestoreTestCmd = ENCRYPTED_APP_BACKUP_RESTORE_TEST_CMD;
 
   if (!isAdmin) {
     return (
@@ -1382,7 +1384,7 @@ export const BackupTab: React.FC<BackupTabProps> = ({
               <span>Jak odtworzyć kopię</span>
             </h5>
             <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-              Kopie tworzone w tym module są archiwami stanu serwera (<code className="font-mono">app_state.json</code>). Odtworzenie wykonuje się po stronie hosta Docker:
+              Kopie tworzone w tym module są archiwami stanu serwera (<code className="font-mono">app_state.json</code>). Odtworzenie wykonuje się po stronie hosta Docker. Wymagany pakiet na hoście: <code className="font-mono">jq</code> (<code className="font-mono">sudo apt install jq</code>).
             </p>
 
             <div className="space-y-2.5 text-[11px]">
@@ -1446,7 +1448,7 @@ export const BackupTab: React.FC<BackupTabProps> = ({
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-slate-700 dark:text-slate-300">
-                    3. Okresowy test odtwarzania w izolowanym kontenerze (zalecane raz w miesiącu):
+                    3. Okresowy test odtwarzania w izolowanym kontenerze (zalecane raz w miesiącu, wymaga <code className="font-mono">jq</code>):
                   </span>
                   <button
                     type="button"
@@ -1459,6 +1461,29 @@ export const BackupTab: React.FC<BackupTabProps> = ({
                 </div>
                 <ScrollRegion label="Polecenie okresowego testu odtwarzania" className="p-2.5 rounded-lg bg-slate-900 overflow-x-auto">
                   <pre className="text-emerald-300 font-mono whitespace-pre">{restoreTestCmd}</pre>
+                </ScrollRegion>
+              </div>
+
+              <div className="space-y-1.5 pt-1" data-testid="backup-restore-step-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-700 dark:text-slate-300">
+                    4. Test zaszyfrowanej kopii z harmonogramu aplikacji (fraza z Ustawień)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyCommand(encryptedAppRestoreTestCmd, 'testEncryptedApp')}
+                    aria-label="Kopiuj polecenie testu zaszyfrowanej kopii z harmonogramu aplikacji"
+                    className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 hover:underline font-semibold shrink-0"
+                  >
+                    {copiedHelpKey === 'testEncryptedApp' ? <Check className="w-3 h-3" aria-hidden="true" /> : <Copy className="w-3 h-3" aria-hidden="true" />}
+                    <span>{copiedHelpKey === 'testEncryptedApp' ? 'Skopiowano' : 'Kopiuj'}</span>
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                  Kopie tworzone przez harmonogram aplikacji są zapisywane w kontenerze w <code className="font-mono">/app/data/backups</code> i różnią się od kopii tworzonych przez <code className="font-mono">backup.sh</code> na hoście (<code className="font-mono">/opt/zarzadzanie-projektami/backups</code>). Wklej poniższy blok jako <code className="font-mono">root</code>; fraza nie jest pobierana z serwera ani zapisywana na dysku po zakończeniu testu:
+                </p>
+                <ScrollRegion label="Polecenie testu zaszyfrowanej kopii z harmonogramu aplikacji" className="p-2.5 rounded-lg bg-slate-900 overflow-x-auto">
+                  <pre className="text-emerald-300 font-mono whitespace-pre">{encryptedAppRestoreTestCmd}</pre>
                 </ScrollRegion>
               </div>
             </div>

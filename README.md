@@ -248,7 +248,7 @@ W razie potrzeby odtworzenia stanu pracowni z archiwalnej kopii zapasowej (utwor
      | gunzip > /tmp/restore_state.json
    ```
 
-3. **Zweryfikuj integralność pliku JSON (upewnij się, że plik nie jest uszkodzony):**
+3. **Zweryfikuj integralność pliku JSON (upewnij się, że plik nie jest uszkodzony; wymaga `jq`: `sudo apt install jq`):**
    ```bash
    jq empty /tmp/restore_state.json
    ```
@@ -358,26 +358,56 @@ Zamiast podawać dane logowania SMB bezpośrednio w konfiguracji celu w aplikacj
 
 ## 🧪 Test przywracania
 
-Skrypt `restore-test.sh` automatycznie weryfikuje, czy kopia zapasowa rzeczywiście uruchamia aplikację i poprawnie odszyfrowuje sekrety 2FA:
+Skrypt `restore-test.sh` automatycznie weryfikuje, czy kopia zapasowa rzeczywiście uruchamia aplikację i poprawnie odszyfrowuje sekrety 2FA. Wymagania na hoście: Docker Compose oraz `jq` (`sudo apt install jq`).
 
-1. Pobiera najnowszą kopię z `BACKUP_DIR` (lub plik wskazany w argumencie: `/bin/bash /opt/zarzadzanie-projektami/restore-test.sh /ścieżka/do/kopii`).
+1. Pobiera najnowszą kopię z `BACKUP_DIR` (lub plik wskazany w argumencie: `bash /opt/zarzadzanie-projektami/restore-test.sh /ścieżka/do/kopii`).
 2. Jeśli kopia ma rozszerzenie `.enc`, odszyfrowuje ją z użyciem `BACKUP_PASSPHRASE_FILE`.
 3. Rozpakowuje archiwum, sprawdza poprawność JSON (`jq` lub `node`), wgrywa `app_state.json` do tymczasowego wolumenu Dockera i uruchamia izolowany kontener bez publikowania portów (z `APP_SECRET` z `.env`).
 4. Sprawdza endpoint `/api/health`, brak błędów odszyfrowania sekretów oraz odczytuje z logów liczbę zadań i użytkowników, a następnie zawsze usuwa tymczasowy kontener i wolumen.
 
-Ręczne uruchomienie testu:
+Ręczne uruchomienie testu (dla kopii tworzonych przez `backup.sh` w `/opt/zarzadzanie-projektami/backups`):
 ```bash
 # Kopia niezaszyfrowana:
-/opt/zarzadzanie-projektami/restore-test.sh
+bash /opt/zarzadzanie-projektami/restore-test.sh
 
 # Kopia zaszyfrowana:
-BACKUP_PASSPHRASE_FILE=/opt/zarzadzanie-projektami/backup.key /opt/zarzadzanie-projektami/restore-test.sh
+BACKUP_PASSPHRASE_FILE=/opt/zarzadzanie-projektami/backup.key bash /opt/zarzadzanie-projektami/restore-test.sh
+```
+
+Test najnowszej zaszyfrowanej kopii z **harmonogramu aplikacji** (pliki w kontenerze w `/app/data/backups`, różniące się od kopii z `backup.sh`; uruchomić jako `root`, fraza z Ustawień nie jest zapisywana na dysku po zakończeniu):
+```bash
+(
+  set -euo pipefail
+  umask 077
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  cd /opt/zarzadzanie-projektami
+  latest=$(docker compose exec -T app sh -c 'ls -1t /app/data/backups/*.json.gz.enc 2>/dev/null | head -n 1 || true' | tr -d '\r')
+  if [ -z "$latest" ]; then
+    echo "Brak zaszyfrowanej kopii (*.json.gz.enc) w /app/data/backups usługi app." >&2
+    exit 1
+  fi
+  backup_file="$tmp/$(basename "$latest")"
+  docker compose cp "app:${latest}" "$backup_file"
+  IFS= read -rs -p 'Fraza szyfrowania z Ustawień: ' p
+  echo
+  if [ -z "$p" ]; then
+    echo "BŁĄD: Fraza szyfrowania nie może być pusta." >&2
+    exit 1
+  fi
+  printf '%s\n' "$p" > "$tmp/pass"
+  chmod 600 "$tmp/pass"
+  unset p
+  BACKUP_PASSPHRASE_FILE="$tmp/pass" bash restore-test.sh "$backup_file"
+)
 ```
 
 Zaleca się uruchamianie `restore-test.sh` automatycznie **raz w miesiącu z crona** (np. w `/etc/cron.d/zarzadzanie-projektami-restore-test`, 1. dnia każdego miesiąca o 04:00):
 ```cron
 # Comiesięczny test przywracania kopii zapasowej (1. dnia miesiąca o 04:00)
-0 4 1 * * root BACKUP_PASSPHRASE_FILE=/opt/zarzadzanie-projektami/backup.key /opt/zarzadzanie-projektami/restore-test.sh >> /var/log/zp-restore-test.log 2>&1
+0 4 1 * * root BACKUP_PASSPHRASE_FILE=/opt/zarzadzanie-projektami/backup.key bash /opt/zarzadzanie-projektami/restore-test.sh >> /var/log/zp-restore-test.log 2>&1
 ```
 *(Jeśli szyfrowanie kopii nie jest używane, pomiń zmienną `BACKUP_PASSPHRASE_FILE=...` w powyższym wpisie.)*
 
