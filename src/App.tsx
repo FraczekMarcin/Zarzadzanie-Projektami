@@ -307,6 +307,17 @@ export default function App() {
   const [pendingDetailProjectId, setPendingDetailProjectId] = useState<string | null>(null);
   const [pendingTenderDetailId, setPendingTenderDetailId] = useState<string | null>(null);
   const [pendingContractorDetailId, setPendingContractorDetailId] = useState<string | null>(null);
+  const [pendingGanttContractorOrder, setPendingGanttContractorOrder] = useState<{
+    projectId: string;
+    costId: string;
+    requestId: number;
+  } | null>(null);
+  const [pendingEconomyPaymentNav, setPendingEconomyPaymentNav] = useState<{
+    projectId: string;
+    paymentId: string;
+    sourceType: 'koszt';
+    requestId: number;
+  } | null>(null);
   const [tendersUpcoming7dCount, setTendersUpcoming7dCount] = useState<number>(0);
   const [smtpConfigured, setSmtpConfigured] = useState<boolean | null>(null);
   const [isSmtpBannerDismissed, setIsSmtpBannerDismissed] = useState<boolean>(() => {
@@ -360,6 +371,8 @@ export default function App() {
       setPendingDetailProjectId(null);
       setPendingTenderDetailId(null);
       setPendingContractorDetailId(null);
+      setPendingGanttContractorOrder(null);
+      setPendingEconomyPaymentNav(null);
       setSelectedTaskDetail(null);
       setDependencyEventsModal(null);
       setIsTaskFilterModalOpen(false);
@@ -2236,6 +2249,24 @@ export default function App() {
                     }
                   : undefined
               }
+              pendingFocusContractorOrder={pendingGanttContractorOrder}
+              onConsumePendingFocusContractorOrder={() => setPendingGanttContractorOrder(null)}
+              onOrderNotInGantt={(projectId, costId) => {
+                if (canViewEconomy) {
+                  setPendingEconomyPaymentNav({
+                    projectId,
+                    paymentId: costId,
+                    sourceType: 'koszt',
+                    requestId: Date.now(),
+                  });
+                  setActiveView('economy');
+                } else {
+                  setNotificationToast({
+                    message: 'Pozycja zamówienia nie jest widoczna na osi czasu i wymaga dostępu do ekonomii projektu.',
+                    type: 'info',
+                  });
+                }
+              }}
               canViewTenders={canViewTenders}
               onOpenTender={
                 canViewTenders
@@ -2393,6 +2424,8 @@ export default function App() {
                 handleUpdateStatus(taskId, newStatus, true)
               }
               onOpenTask={handleSelectTask}
+              pendingExternalPaymentNav={pendingEconomyPaymentNav}
+              onConsumePendingExternalPaymentNav={() => setPendingEconomyPaymentNav(null)}
               onNotify={(msg, type = 'info') =>
                 setNotificationToast({ message: msg, type })
               }
@@ -2455,6 +2488,27 @@ export default function App() {
                     }
                   : undefined
               }
+              canViewEconomy={canViewEconomy}
+              onOpenOrderInGantt={(order) => {
+                setSelectedProjectId(null);
+                setProjectFilters({ ...DEFAULT_PROJECT_FILTERS });
+                setPendingGanttContractorOrder({
+                  projectId: order.projectId,
+                  costId: order.costId,
+                  requestId: Date.now(),
+                });
+                setActiveView('gantt');
+              }}
+              onOpenOrderInEconomy={(order) => {
+                setProjectFilters({ ...DEFAULT_PROJECT_FILTERS });
+                setPendingEconomyPaymentNav({
+                  projectId: order.projectId,
+                  paymentId: order.costId,
+                  sourceType: 'koszt',
+                  requestId: Date.now(),
+                });
+                setActiveView('economy');
+              }}
               onNotify={(msg, type = 'info') =>
                 setNotificationToast({ message: msg, type })
               }

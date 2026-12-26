@@ -119,6 +119,9 @@ interface GanttChartProps {
   onToggleShowCancelledTasks?: (show: boolean) => void;
   contractorScheduleItems?: ContractorScheduleItem[];
   onOpenContractor?: (contractorId: string) => void;
+  pendingFocusContractorOrder?: { projectId: string; costId: string; requestId: number } | null;
+  onConsumePendingFocusContractorOrder?: () => void;
+  onOrderNotInGantt?: (projectId: string, costId: string) => void;
   canViewTenders?: boolean;
   tenderScheduleItems?: TenderScheduleItem[];
   onOpenTender?: (tenderId: string) => void;
@@ -182,6 +185,9 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   onToggleShowCancelledTasks,
   contractorScheduleItems: contractorScheduleItemsProp,
   onOpenContractor,
+  pendingFocusContractorOrder,
+  onConsumePendingFocusContractorOrder,
+  onOrderNotInGantt,
   canViewTenders: canViewTendersProp,
   tenderScheduleItems: tenderScheduleItemsProp,
   onOpenTender,
@@ -200,6 +206,13 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   const [zoomLevel, setZoomLevel] = useState<'days' | 'weeks'>('days');
   const [showContractorItems, setShowContractorItems] = useState<boolean>(true);
   const [fetchedContractorItems, setFetchedContractorItems] = useState<ContractorScheduleItem[]>([]);
+  const [contractorScheduleLoaded, setContractorScheduleLoaded] = useState<boolean>(
+    () => contractorScheduleItemsProp !== undefined
+  );
+  const [highlightedContractorItemId, setHighlightedContractorItemId] = useState<string | null>(
+    null
+  );
+  const contractorHighlightTimerRef = useRef<number | null>(null);
   const [fetchedTenderItems, setFetchedTenderItems] = useState<TenderScheduleItem[]>([]);
   const [tenderBlinkPaused, setTenderBlinkPaused] = useState<boolean>(() =>
     readTenderBlinkPausedPreference()
@@ -273,11 +286,16 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   );
 
   useEffect(() => {
-    if (contractorScheduleItemsProp !== undefined) return;
-    if (!currentUser || !canViewContractorsModule(currentUser)) {
-      setFetchedContractorItems([]);
+    if (contractorScheduleItemsProp !== undefined) {
+      setContractorScheduleLoaded(true);
       return;
     }
+    if (!currentUser || !canViewContractorsModule(currentUser)) {
+      setFetchedContractorItems([]);
+      setContractorScheduleLoaded(true);
+      return;
+    }
+    setContractorScheduleLoaded(false);
     const controller = new AbortController();
     const qs = selectedProjectId ? `?projectId=${encodeURIComponent(selectedProjectId)}` : '';
     fetch(`/api/contractors/schedule${qs}`, {
@@ -288,15 +306,18 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         if (controller.signal.aborted) return;
         if (!res.ok) {
           setFetchedContractorItems([]);
+          setContractorScheduleLoaded(true);
           return;
         }
         const data = await res.json().catch(() => null);
         if (controller.signal.aborted) return;
         setFetchedContractorItems(Array.isArray(data?.items) ? data.items : []);
+        setContractorScheduleLoaded(true);
       })
       .catch((err: any) => {
         if (controller.signal.aborted || err?.name === 'AbortError') return;
         setFetchedContractorItems([]);
+        setContractorScheduleLoaded(true);
       });
     return () => controller.abort();
   }, [contractorScheduleItemsProp, currentUser, selectedProjectId, stateRevision, projectRevisionDigest]);
@@ -578,12 +599,124 @@ export const GanttChart: React.FC<GanttChartProps> = ({
     [chartWidthPx, daysList, minDate, totalDays]
   );
 
+  const hasActivePendingFocus = Boolean(pendingFocusContractorOrder);
+  const skipAutoScrollTodayRef = useRef<boolean>(hasActivePendingFocus);
+
   useEffect(() => {
+    if (skipAutoScrollTodayRef.current || pendingFocusContractorOrder) return;
     const timer = setTimeout(() => {
       scrollTimelineToDate(todayStr, 'auto');
     }, 60);
     return () => clearTimeout(timer);
-  }, [scrollTimelineToDate, todayStr]);
+  }, [scrollTimelineToDate, todayStr, pendingFocusContractorOrder]);
+
+  useEffect(() => {
+    if (!pendingFocusContractorOrder) return;
+    skipAutoScrollTodayRef.current = true;
+    setShowContractorItems(true);
+    setPriorityFilter('all');
+    if (!contractorScheduleLoaded) return;
+
+    const { projectId, costId } = pendingFocusContractorOrder;
+    const matches = visibleContractorItems.filter(
+      (item) => item.projectId === projectId && item.costId === costId
+    );
+    if (matches.length === 0) {
+      // Jeśli filtr priorytetu lub toggle właśnie się przełącza, daj jeszcze jeden render
+      if (!showContractorItems || priorityFilter !== 'all') return;
+      onConsumePendingFocusContractorOrder?.();
+      onOrderNotInGantt?.(projectId, costId);
+      return;
+    }
+
+    const preferred =
+      matches.find((m) => m.kind === 'execution') ||
+      matches.find((m) => m.kind === 'completed') ||
+      matches.find((m) => m.kind === 'delivered') ||
+      matches[0];
+
+    let innerRafId: number | null = null;
+    const outerRafId = window.requestAnimationFrame(() => {
+      innerRafId = window.requestAnimationFrame(() => {
+        setHighlightedContractorItemId(preferred.id);
+        const prefersReducedMotion =
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const behavior: ScrollBehavior = prefersReducedMotion ? 'auto' : 'smooth';
+
+        const container = scrollContainerRef.current;
+        const rowEl = ganttRootRef.current?.querySelector<HTMLElement>(
+          `[data-testid="gantt-contractor-row"][data-contractor-item-id="${preferred.id.replace(/["\\]/g, '\\$&')}"]`
+        );
+        if (container && totalDays > 0) {
+          const idx = daysList.findIndex((d) => d.dateStr === preferred.startDate);
+          const offsetDays =
+            idx !== -1
+              ? idx
+              : Math.floor(
+                  (parseIsoDate(preferred.startDate).getTime() - minDate.getTime()) /
+                    (1000 * 60 * 60 * 24)
+                );
+          const clampedOffset = Math.max(0, Math.min(totalDays, offsetDays));
+          const targetPx = (clampedOffset / totalDays) * chartWidthPx;
+          const timelineViewportWidth = Math.max(100, container.clientWidth - LEFT_COL_WIDTH);
+          const targetLeft = Math.max(0, targetPx - timelineViewportWidth / 2);
+
+          let targetTop = container.scrollTop;
+          if (rowEl) {
+            const containerRect = container.getBoundingClientRect();
+            const rowRect = rowEl.getBoundingClientRect();
+            const relTop = rowRect.top - containerRect.top + container.scrollTop;
+            const visibleH = Math.max(ROW_HEIGHT, container.clientHeight - HEADER_HEIGHT);
+            targetTop = Math.max(0, relTop - HEADER_HEIGHT - (visibleH - rowRect.height) / 2);
+          }
+          container.scrollTo({ left: targetLeft, top: targetTop, behavior });
+        } else if (rowEl) {
+          rowEl.scrollIntoView({ behavior, block: 'center' });
+        }
+
+        if (rowEl) {
+          const focusBtn = rowEl.querySelector<HTMLButtonElement>('button');
+          focusBtn?.focus({ preventScroll: true });
+        }
+
+        if (contractorHighlightTimerRef.current !== null) {
+          window.clearTimeout(contractorHighlightTimerRef.current);
+        }
+        contractorHighlightTimerRef.current = window.setTimeout(() => {
+          setHighlightedContractorItemId((prev) => (prev === preferred.id ? null : prev));
+          contractorHighlightTimerRef.current = null;
+        }, 4000);
+
+        onConsumePendingFocusContractorOrder?.();
+      });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(outerRafId);
+      if (innerRafId !== null) window.cancelAnimationFrame(innerRafId);
+    };
+  }, [
+    pendingFocusContractorOrder,
+    contractorScheduleLoaded,
+    visibleContractorItems,
+    showContractorItems,
+    priorityFilter,
+    daysList,
+    minDate,
+    totalDays,
+    chartWidthPx,
+    onConsumePendingFocusContractorOrder,
+    onOrderNotInGantt,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (contractorHighlightTimerRef.current !== null) {
+        window.clearTimeout(contractorHighlightTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleContainerKeyDown: React.KeyboardEventHandler<HTMLDivElement> = (e) => {
     const container = scrollContainerRef.current;
@@ -1399,7 +1532,10 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         </div>
       }
       footer={
-        <div className="p-2.5 sm:p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex flex-wrap items-center justify-between text-xs text-slate-600 dark:text-slate-400 gap-2 sm:gap-3">
+        <div
+          data-testid="gantt-legend"
+          className="p-2.5 sm:p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex flex-wrap items-center justify-between text-xs text-slate-600 dark:text-slate-400 gap-2 sm:gap-3"
+        >
           <div className="flex items-center gap-3 sm:gap-4 flex-wrap">
             <div className="flex items-center gap-1.5">
               <span className="w-3.5 h-3 rounded bg-sky-700 inline-block" aria-hidden="true" />
@@ -1434,35 +1570,53 @@ export const GanttChart: React.FC<GanttChartProps> = ({
             {canViewContractors && (
               <>
                 <div className="flex items-center gap-1.5">
-                  <span className="w-3.5 h-3 rounded bg-orange-700 inline-block" aria-hidden="true" />
-                  <span className="text-orange-900 dark:text-orange-200">Zamówienie kontrahenta</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-3 h-3 rounded-full bg-orange-700 ring-2 ring-orange-300 inline-block" aria-hidden="true" />
-                  <span className="text-orange-900 dark:text-orange-200">Termin płatności / dostawy</span>
+                  <span
+                    className="w-4 h-3 rounded-md bg-orange-700 border border-orange-800 dark:border-orange-500 inline-block shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="text-orange-950 dark:text-orange-200 font-medium">
+                    Czas opracowania
+                  </span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <span
-                    className="w-3 h-3 rotate-45 bg-orange-50 dark:bg-orange-950 border-2 border-dashed border-orange-700 dark:border-orange-400 inline-block mx-0.5"
+                    className="w-3.5 h-3.5 rounded-full bg-orange-700 border border-white dark:border-slate-900 ring-2 ring-orange-300 dark:ring-orange-600 inline-block shrink-0"
                     aria-hidden="true"
                   />
-                  <span className="text-orange-900 dark:text-orange-200">Zakończone zamówienie kontrahenta</span>
+                  <span className="text-orange-950 dark:text-orange-200 font-medium">
+                    Termin płatności
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className="w-3 h-3 rotate-45 bg-orange-50 dark:bg-orange-950 border-2 border-dashed border-orange-700 dark:border-orange-400 ring-1 ring-orange-300 dark:ring-orange-700 inline-block mx-0.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="text-orange-950 dark:text-orange-200 font-medium">
+                    Zamówienie zakończone
+                  </span>
                 </div>
               </>
             )}
-            {effectiveCanViewTenders && visibleTenderItems.length > 0 && (
+            {effectiveCanViewTenders && (
               <div className="flex items-center gap-2 flex-wrap">
                 <div className="flex items-center gap-1.5">
-                  <span className="w-3.5 h-3 rounded tender-neon-marker tender-neon-marker-submission inline-block" aria-hidden="true" />
-                  <span className="text-fuchsia-950 dark:text-fuchsia-200 font-medium">Przetarg: składanie ofert</span>
+                  <span className="w-3.5 h-3 rounded-sm tender-neon-marker tender-neon-marker-submission inline-block shrink-0" aria-hidden="true" />
+                  <span className="text-fuchsia-950 dark:text-fuchsia-200 font-medium">
+                    Przetargi: składanie ofert
+                  </span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <span className="w-3.5 h-3 rounded tender-neon-marker tender-neon-marker-resolution inline-block" aria-hidden="true" />
-                  <span className="text-violet-950 dark:text-violet-200 font-medium">Rozstrzygnięcie</span>
+                  <span className="w-3.5 h-3 rounded-sm tender-neon-marker tender-neon-marker-resolution inline-block shrink-0" aria-hidden="true" />
+                  <span className="text-violet-950 dark:text-violet-200 font-medium">
+                    Rozstrzygnięcie
+                  </span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <span className="w-3.5 h-3 rounded tender-neon-marker tender-neon-marker-execution inline-block" aria-hidden="true" />
-                  <span className="text-cyan-950 dark:text-cyan-200 font-medium">Planowane wykonanie</span>
+                  <span className="w-3.5 h-3 rounded-sm tender-neon-marker tender-neon-marker-execution inline-block shrink-0" aria-hidden="true" />
+                  <span className="text-cyan-950 dark:text-cyan-200 font-medium">
+                    Planowane wykonanie
+                  </span>
                 </div>
               </div>
             )}
@@ -1931,6 +2085,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                     ? `${itemAriaLabel} — ${contractorLockLabel}`
                     : itemAriaLabel;
 
+                  const isContractorHighlighted = highlightedContractorItemId === ci.id;
                   return (
                     <div
                       key={ci.id}
@@ -1939,13 +2094,25 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                       data-contractor-kind={ci.kind}
                       data-project-id={ci.projectId}
                       data-cost-id={ci.costId}
+                      data-highlighted={isContractorHighlighted ? 'true' : undefined}
                       data-locked={isContractorLocked ? ci.lockReason ?? ci.kind : undefined}
                       style={{ height: ROW_HEIGHT }}
-                      className="flex transition-colors group relative bg-orange-50/40 dark:bg-orange-950/20 hover:bg-orange-50/80 dark:hover:bg-orange-950/35"
+                      className={`flex transition-colors group relative ${
+                        isContractorHighlighted
+                          ? 'bg-orange-100/90 dark:bg-orange-950/60 ring-2 ring-inset ring-orange-600 dark:ring-orange-400 z-10'
+                          : 'bg-orange-50/40 dark:bg-orange-950/20 hover:bg-orange-50/80 dark:hover:bg-orange-950/35'
+                      }`}
                     >
+                      {isContractorHighlighted && (
+                        <span className="sr-only">Wybrane zamówienie</span>
+                      )}
                       <div
                         style={{ width: LEFT_COL_WIDTH, minWidth: LEFT_COL_WIDTH }}
-                        className="shrink-0 sticky left-0 z-20 h-full border-r border-orange-200 dark:border-orange-900/70 bg-orange-50/90 dark:bg-slate-900 shadow-[2px_0_5px_rgba(0,0,0,0.03)]"
+                        className={`shrink-0 sticky left-0 z-20 h-full border-r border-orange-200 dark:border-orange-900/70 shadow-[2px_0_5px_rgba(0,0,0,0.03)] ${
+                          isContractorHighlighted
+                            ? 'bg-orange-100 dark:bg-orange-950'
+                            : 'bg-orange-50/90 dark:bg-slate-900'
+                        }`}
                       >
                         <button
                           type="button"

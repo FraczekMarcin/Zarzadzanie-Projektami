@@ -123,7 +123,7 @@ const PAGE_SIZE = 50;
 const PAYMENT_NOT_FOUND_TEXT = 'Nie znaleziono tej płatności';
 const PAYMENT_HIGHLIGHT_DURATION_MS = 4000;
 
-interface PaymentNavTarget {
+export interface PaymentNavTarget {
   projectId: string;
   paymentId: string;
   sourceType: PaymentSourceType | ExpectedPaymentSourceType;
@@ -205,6 +205,8 @@ interface EconomyViewProps {
   onTaskCreatedFromEconomy?: (createdTask: Task, revision?: number) => void;
   onUpdateTaskStatus?: (taskId: string, newStatus: TaskStatus) => void | Promise<void>;
   onOpenTask?: (task: Task) => void;
+  pendingExternalPaymentNav?: (PaymentNavTarget & { requestId?: number }) | null;
+  onConsumePendingExternalPaymentNav?: () => void;
   onNotify?: (message: string, type?: 'success' | 'info' | 'error') => void;
 }
 
@@ -227,6 +229,8 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   onTaskCreatedFromEconomy,
   onUpdateTaskStatus,
   onOpenTask,
+  pendingExternalPaymentNav,
+  onConsumePendingExternalPaymentNav,
   onNotify,
 }) => {
   const { taskTypes, projectStatuses, projectTypes, projectDeadline, taskStatuses } = useVariables();
@@ -632,6 +636,26 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
     setPendingPaymentNav(target);
     setSelectedDetailProjectId(target.projectId);
   };
+
+  useEffect(() => {
+    if (!pendingExternalPaymentNav) return;
+    const targetProject = projects.find((p) => p.id === pendingExternalPaymentNav.projectId);
+    setCompanyFilter('all');
+    setClientFilter('');
+    setYearFilter('all');
+    setStatusFilter('all');
+    setTypeFilter('all');
+    setSearchQuery('');
+    setShowArchived(Boolean(targetProject?.isArchived));
+    setCurrentPage(1);
+    handleOpenPaymentTarget({
+      projectId: pendingExternalPaymentNav.projectId,
+      paymentId: pendingExternalPaymentNav.paymentId,
+      sourceType: pendingExternalPaymentNav.sourceType,
+    });
+    onConsumePendingExternalPaymentNav?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingExternalPaymentNav]);
 
   const handleOpenPaymentInProject = (payment: PaymentEntry) => {
     handleOpenPaymentTarget({

@@ -17,6 +17,7 @@ import {
   canEditContractorsModule,
   canViewContractorsModule,
   createDefaultContractorReminders,
+  hasContractorOrderScheduleDate,
   isContractorOrderOpen,
   matchesContractorOrderFilter,
   matchesContractorSummaryFilter,
@@ -55,6 +56,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ArrowUpRight,
   Bell,
   BellOff,
   Briefcase,
@@ -235,6 +237,9 @@ export interface ContractorsViewProps {
   onConsumePendingContractor?: () => void;
   onOpenSettingsTab?: () => void;
   onOpenTender?: (tenderId: string) => void;
+  canViewEconomy?: boolean;
+  onOpenOrderInGantt?: (order: ContractorOrderView) => void;
+  onOpenOrderInEconomy?: (order: ContractorOrderView) => void;
   onNotify?: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -269,6 +274,9 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
   onConsumePendingContractor,
   onOpenSettingsTab,
   onOpenTender,
+  canViewEconomy = false,
+  onOpenOrderInGantt,
+  onOpenOrderInEconomy,
   onNotify,
 }) => {
   const uid = useId();
@@ -2781,9 +2789,70 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                                         </div>
                                       </td>
                                       <td className="py-2 px-3 align-top">
-                                        <div className="font-semibold text-slate-900 dark:text-white">
-                                          {order.title}
-                                        </div>
+                                        {(() => {
+                                          const hasDate =
+                                            hasContractorOrderScheduleDate(order);
+                                          const targetView: 'gantt' | 'economy' = hasDate
+                                            ? 'gantt'
+                                            : 'economy';
+                                          const canOpen =
+                                            targetView === 'gantt'
+                                              ? Boolean(onOpenOrderInGantt)
+                                              : Boolean(onOpenOrderInEconomy && canViewEconomy);
+                                          const handleNavigateOrder = () => {
+                                            if (targetView === 'gantt' && onOpenOrderInGantt) {
+                                              onOpenOrderInGantt(order);
+                                            } else if (
+                                              targetView === 'economy' &&
+                                              onOpenOrderInEconomy &&
+                                              canViewEconomy
+                                            ) {
+                                              onOpenOrderInEconomy(order);
+                                            } else {
+                                              onNotify?.(
+                                                'Brak uprawnień do widoku ekonomii projektu dla zamówienia bez dat.',
+                                                'info'
+                                              );
+                                            }
+                                          };
+                                          const navLabel =
+                                            targetView === 'gantt'
+                                              ? `Otwórz zamówienie „${order.title}” w harmonogramie`
+                                              : `Otwórz zamówienie „${order.title}” w ekonomii projektu`;
+                                          return (
+                                            <div>
+                                              <button
+                                                type="button"
+                                                data-testid="contractor-order-open-link"
+                                                data-cost-id={order.costId}
+                                                data-project-id={order.projectId}
+                                                data-target-view={targetView}
+                                                onClick={handleNavigateOrder}
+                                                aria-label={navLabel}
+                                                disabled={!canOpen && targetView === 'gantt'}
+                                                className="text-left font-semibold text-sky-800 dark:text-sky-300 hover:underline rounded inline-flex items-center gap-1 cursor-pointer disabled:text-slate-900 disabled:dark:text-white disabled:cursor-default disabled:no-underline"
+                                              >
+                                                <span>{order.title}</span>
+                                                {targetView === 'gantt' ? (
+                                                  <Calendar
+                                                    className="w-3.5 h-3.5 shrink-0 text-orange-700 dark:text-orange-400"
+                                                    aria-hidden="true"
+                                                  />
+                                                ) : (
+                                                  <ArrowUpRight
+                                                    className="w-3.5 h-3.5 shrink-0 text-sky-700 dark:text-sky-400"
+                                                    aria-hidden="true"
+                                                  />
+                                                )}
+                                              </button>
+                                              <div className="text-[10px] text-slate-600 dark:text-slate-400 mt-0.5">
+                                                {targetView === 'gantt'
+                                                  ? 'Harmonogram'
+                                                  : 'Ekonomia projektu (brak dat)'}
+                                              </div>
+                                            </div>
+                                          );
+                                        })()}
                                         {order.notes && (
                                           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                                             {order.notes}

@@ -1523,6 +1523,7 @@ export interface ContractorOrderView {
   orderedAt?: string;
   deliveryDueDate?: string;
   deliveredAt?: string;
+  paidAt?: string;
   remindersMuted?: boolean;
   daysToDeadline: number | null;
   date: string;
@@ -1537,6 +1538,21 @@ export interface ContractorOrderView {
   hasFinanceView: boolean;
   canEditOrder: boolean;
   projectRevision: number;
+}
+
+export function hasContractorOrderScheduleDate(
+  order: Pick<
+    ContractorOrderView,
+    'orderedAt' | 'deliveryDueDate' | 'deliveredAt' | 'paidAt' | 'dueDate'
+  >
+): boolean {
+  return (
+    isValidIsoCalendarDate(order.orderedAt) ||
+    isValidIsoCalendarDate(order.deliveryDueDate) ||
+    isValidIsoCalendarDate(order.deliveredAt) ||
+    isValidIsoCalendarDate(order.paidAt) ||
+    isValidIsoCalendarDate(order.dueDate)
+  );
 }
 
 export interface ContractorOrdersFeedItem extends ContractorOrderView {
@@ -1871,6 +1887,7 @@ export function buildContractorDetailWithOrders(
         ...(c.orderedAt ? { orderedAt: c.orderedAt } : {}),
         ...(c.deliveryDueDate ? { deliveryDueDate: c.deliveryDueDate } : {}),
         ...(c.deliveredAt ? { deliveredAt: c.deliveredAt } : {}),
+        ...(isValidIsoCalendarDate(c.paidAt) ? { paidAt: c.paidAt.trim() } : {}),
         ...(c.remindersMuted ? { remindersMuted: true } : {}),
         daysToDeadline,
         date: c.date,
