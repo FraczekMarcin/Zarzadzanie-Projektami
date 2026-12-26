@@ -6,6 +6,7 @@ import type {
   Contractor,
   ContractorOrderStatus,
   ContractorReminderConfig,
+  Project,
   TenderStatus,
   User,
 } from '../types';
@@ -51,6 +52,11 @@ import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { parseApiErrorResponse, useFormSubmit } from '../hooks/useFormSubmit';
 import { FormError } from './FormError';
 import { ProjectNameLabel } from './ProjectNameLabel';
+import {
+  buildWorkspaceFilterEmptyMessage,
+  type ProjectCompanyFilter,
+} from '../utils/projectFilters';
+import { WorkspaceFilterEmptyState } from './projects/WorkspaceFilterEmptyState';
 import {
   AlertTriangle,
   ArrowDown,
@@ -231,6 +237,10 @@ function mergeOrderRowWithServerFields<T extends ContractorOrderView>(
 export interface ContractorsViewProps {
   currentUser: User | null;
   companies?: Company[];
+  projects?: Project[];
+  selectedProjectId?: string | null;
+  companyFilter?: ProjectCompanyFilter;
+  onResetWorkspaceFilters?: () => void;
   stateRevision?: number;
   onRefreshState?: () => Promise<void> | void;
   pendingContractorId?: string | null;
@@ -268,6 +278,11 @@ function orderDraftKey(projectId: string, costId: string): string {
 
 export const ContractorsView: React.FC<ContractorsViewProps> = ({
   currentUser,
+  companies = [],
+  projects = [],
+  selectedProjectId = null,
+  companyFilter = 'all',
+  onResetWorkspaceFilters,
   stateRevision = 0,
   onRefreshState,
   pendingContractorId,
@@ -638,11 +653,26 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
     );
   }, [contractors, subTab, ordersFeed.length, feedSummary]);
 
+  const selectedProject = useMemo(
+    () => (selectedProjectId ? projects.find((p) => p.id === selectedProjectId) ?? null : null),
+    [projects, selectedProjectId]
+  );
+
   const filteredAndSortedContractors = useMemo(() => {
     const cleanQ = normalizeClientSearchText(searchQuery);
     const tokens = cleanQ ? cleanQ.split(' ').filter(Boolean) : [];
 
     const filtered = contractors.filter((c) => {
+      if (selectedProjectId) {
+        const pIds = Array.isArray(c.projectIds) ? c.projectIds : [];
+        if (!pIds.includes(selectedProjectId)) return false;
+      }
+      if (companyFilter === 'none') {
+        if (!c.hasUnassignedCompanyOrder) return false;
+      } else if (companyFilter !== 'all') {
+        const cIds = Array.isArray(c.companyIds) ? c.companyIds : [];
+        if (!cIds.includes(companyFilter)) return false;
+      }
       if (categoryFilter !== 'all') {
         const cats = Array.isArray(c.categoryIds) ? c.categoryIds : [];
         if (!cats.includes(categoryFilter)) return false;
@@ -692,6 +722,8 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
     });
   }, [
     contractors,
+    selectedProjectId,
+    companyFilter,
     searchQuery,
     categoryFilter,
     activeFilter,
@@ -1420,6 +1452,14 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
   // Filtered feed for "Wg terminów"
   const filteredFeedOrders = useMemo(() => {
     return ordersFeed.filter((o) => {
+      if (selectedProjectId && o.projectId !== selectedProjectId) {
+        return false;
+      }
+      if (companyFilter === 'none') {
+        if (o.companyId) return false;
+      } else if (companyFilter !== 'all') {
+        if (o.companyId !== companyFilter) return false;
+      }
       if (feedCategoryFilter !== 'all' && !o.contractorCategoryIds.includes(feedCategoryFilter)) {
         return false;
       }
@@ -1431,7 +1471,7 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
       }
       return true;
     });
-  }, [ordersFeed, feedCategoryFilter, feedContractorFilter, feedStatusFilter, todayIso]);
+  }, [ordersFeed, selectedProjectId, companyFilter, feedCategoryFilter, feedContractorFilter, feedStatusFilter, todayIso]);
 
   const handleExportFeedCsv = () => {
     const includeFinance = filteredFeedOrders.some((o) => o.hasFinanceView);
@@ -1941,7 +1981,24 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                         colSpan={anyFinancialAccess ? 7 : 6}
                         className="py-10 text-center text-slate-600 dark:text-slate-400"
                       >
-                        Brak kontrahentów spełniających wybrane kryteria.
+                        {(() => {
+                          const msg = buildWorkspaceFilterEmptyMessage({
+                            subject: 'kontrahentów',
+                            selectedProject,
+                            companyFilter,
+                            companies,
+                          });
+                          if (msg) {
+                            return (
+                              <WorkspaceFilterEmptyState
+                                message={msg}
+                                onResetFilters={onResetWorkspaceFilters}
+                                compact
+                              />
+                            );
+                          }
+                          return 'Brak kontrahentów spełniających wybrane kryteria.';
+                        })()}
                       </td>
                     </tr>
                   ) : (
@@ -2128,7 +2185,24 @@ export const ContractorsView: React.FC<ContractorsViewProps> = ({
                         colSpan={feedShowsAmounts ? 7 : 6}
                         className="py-10 text-center text-slate-600 dark:text-slate-400"
                       >
-                        Brak zamówień dla wybranych filtrów.
+                        {(() => {
+                          const msg = buildWorkspaceFilterEmptyMessage({
+                            subject: 'zamówień kontrahentów',
+                            selectedProject,
+                            companyFilter,
+                            companies,
+                          });
+                          if (msg) {
+                            return (
+                              <WorkspaceFilterEmptyState
+                                message={msg}
+                                onResetFilters={onResetWorkspaceFilters}
+                                compact
+                              />
+                            );
+                          }
+                          return 'Brak zamówień dla wybranych filtrów.';
+                        })()}
                       </td>
                     </tr>
                   ) : (

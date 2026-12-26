@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect, useId, Suspense, lazy } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useId, useCallback, Suspense, lazy } from 'react';
 import { ScrollRegion } from './ScrollRegion';
 import { ViewShell } from './ViewShell';
 import type {
@@ -90,6 +90,11 @@ import {
 import { VatLimitBreakdownModal } from './VatLimitBreakdownModal';
 import { ExpectedPaymentsBreakdownModal } from './ExpectedPaymentsBreakdownModal';
 import { EconomyPaymentsSection } from './EconomyPaymentsSection';
+import {
+  buildWorkspaceFilterEmptyMessage,
+  type ProjectCompanyFilter,
+} from '../utils/projectFilters';
+import { WorkspaceFilterEmptyState } from './projects/WorkspaceFilterEmptyState';
 import type { PaymentEntry, PaymentSourceType } from '../utils/paymentsSummary';
 import {
   AlertTriangle,
@@ -187,6 +192,10 @@ interface EconomyViewProps {
   onClientCreated?: (client: Client) => void;
   contractors?: Contractor[];
   onContractorCreated?: (contractor: Contractor) => void;
+  selectedProjectId?: string | null;
+  companyFilter?: ProjectCompanyFilter;
+  onCompanyFilterChange?: (next: ProjectCompanyFilter) => void;
+  onResetWorkspaceFilters?: () => void;
   onOpenContractor?: (contractorId: string) => void;
   onOpenTender?: (tenderId: string) => void;
   stateRevision?: number;
@@ -217,6 +226,10 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   onClientCreated,
   contractors = [],
   onContractorCreated,
+  selectedProjectId = null,
+  companyFilter: controlledCompanyFilter,
+  onCompanyFilterChange,
+  onResetWorkspaceFilters,
   onOpenContractor,
   onOpenTender,
   stateRevision = 0,
@@ -247,8 +260,16 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   const uidPrefix = useId();
   const todayIso = getTodayIsoInTimezone(appTimezone);
 
-  // Filtry i preferencje
-  const [companyFilter, setCompanyFilter] = useState<EconomyCompanyFilter>('all');
+  // Filtry i preferencje (firma zsynchronizowana ze wspólnym stanem P176)
+  const [localCompanyFilter, setLocalCompanyFilter] = useState<EconomyCompanyFilter>('all');
+  const companyFilter: EconomyCompanyFilter = controlledCompanyFilter ?? localCompanyFilter;
+  const setCompanyFilter = useCallback(
+    (next: EconomyCompanyFilter) => {
+      if (onCompanyFilterChange) onCompanyFilterChange(next);
+      else setLocalCompanyFilter(next);
+    },
+    [onCompanyFilterChange]
+  );
   const [clientFilter, setClientFilter] = useState<string>('');
   const [yearFilter, setYearFilter] = useState<number | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<Project['status'] | 'all'>('all');
@@ -390,18 +411,24 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
 
   const availableYears = useMemo(() => getAvailableEconomyYears(baseRows), [baseRows]);
 
+  const selectedProject = useMemo(
+    () => (selectedProjectId ? projects.find((p) => p.id === selectedProjectId) ?? null : null),
+    [projects, selectedProjectId]
+  );
+
   const filteredRows = useMemo(
     () =>
       filterEconomyRows(baseRows, {
         companyFilter,
+        projectId: selectedProjectId,
         ...(clientFilter ? { clientId: clientFilter } : {}),
         year: yearFilter,
         status: statusFilter,
         ...(typeFilter !== 'all' ? { typeId: typeFilter } : {}),
-        showArchived,
+        showArchived: showArchived || Boolean(selectedProjectId),
         search: searchQuery,
       }),
-    [baseRows, companyFilter, clientFilter, yearFilter, statusFilter, typeFilter, showArchived, searchQuery]
+    [baseRows, companyFilter, selectedProjectId, clientFilter, yearFilter, statusFilter, typeFilter, showArchived, searchQuery]
   );
 
   const sortedRows = useMemo(
@@ -640,7 +667,7 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
   useEffect(() => {
     if (!pendingExternalPaymentNav) return;
     const targetProject = projects.find((p) => p.id === pendingExternalPaymentNav.projectId);
-    setCompanyFilter('all');
+    setCompanyFilter(targetProject?.companyId || 'all');
     setClientFilter('');
     setYearFilter('all');
     setStatusFilter('all');
@@ -3095,7 +3122,32 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
               {paginatedRows.length === 0 ? (
                 <tr>
                   <td colSpan={10} className="px-4 py-8 text-center text-xs text-slate-600 dark:text-slate-400">
-                    Brak projektów spełniających wybrane kryteria filtrowania.
+                    {(() => {
+                      const filterEmptyMsg = buildWorkspaceFilterEmptyMessage({
+                        subject: 'projektów',
+                        selectedProject,
+                        companyFilter,
+                        companies,
+                      });
+                      if (filterEmptyMsg) {
+                        return (
+                          <WorkspaceFilterEmptyState
+                            message={filterEmptyMsg}
+                            onResetFilters={() => {
+                              setClientFilter('');
+                              setYearFilter('all');
+                              setStatusFilter('all');
+                              setTypeFilter('all');
+                              setSearchQuery('');
+                              if (onResetWorkspaceFilters) onResetWorkspaceFilters();
+                              else setCompanyFilter('all');
+                            }}
+                            compact
+                          />
+                        );
+                      }
+                      return 'Brak projektów spełniających wybrane kryteria filtrowania.';
+                    })()}
                   </td>
                 </tr>
               ) : (
@@ -4018,6 +4070,10 @@ export const EconomyView: React.FC<EconomyViewProps> = ({
           companies={companies}
           projects={projects}
           todayIso={todayIso}
+          selectedProjectId={selectedProjectId}
+          companyFilter={companyFilter}
+          onCompanyFilterChange={setCompanyFilter}
+          onResetWorkspaceFilters={onResetWorkspaceFilters}
           canViewUnassignedCompany={hasGlobalFinanceAccess}
           stateRevision={stateRevision}
           onNotify={onNotify}

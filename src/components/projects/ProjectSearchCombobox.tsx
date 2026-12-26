@@ -6,6 +6,8 @@ import { getCompanyBadgeColors } from '../../utils/colorContrast';
 import {
   computeComboboxNextIndex,
   filterProjectSearchSuggestions,
+  formatSelectedProjectLabel,
+  shouldSelectComboboxOptionOnTab,
   type ProjectCompanyFilter,
 } from '../../utils/projectFilters';
 import {
@@ -24,6 +26,7 @@ export interface ProjectSearchComboboxProps {
   value: string;
   onChange: (query: string) => void;
   onSelectProject: (project: Project) => void;
+  onClearSelection?: () => void;
   currentUser: User | null | undefined;
   isDarkTheme?: boolean;
   placeholder?: string;
@@ -75,6 +78,7 @@ export const ProjectSearchCombobox: React.FC<ProjectSearchComboboxProps> = ({
   value,
   onChange,
   onSelectProject,
+  onClearSelection,
   currentUser,
   isDarkTheme = false,
   placeholder = 'Szukaj projektu (numer, nazwa, skrót)...',
@@ -90,7 +94,27 @@ export const ProjectSearchCombobox: React.FC<ProjectSearchComboboxProps> = ({
   const suppressNextFocusOpenRef = useRef(false);
 
   const [isOpen, setIsOpen] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(0);
+
+  const selectedProject = useMemo(
+    () =>
+      selectedProjectId
+        ? projects.find((p) => p && p.id === selectedProjectId) ?? null
+        : null,
+    [projects, selectedProjectId]
+  );
+
+  const selectedProjectLabel = useMemo(
+    () => (selectedProject ? formatSelectedProjectLabel(selectedProject) : ''),
+    [selectedProject]
+  );
+
+  // Gdy projekt jest wybrany i użytkownik nie wpisuje nowej frazy,
+  // pole pokazuje „[numer] nazwa”, ale ta etykieta nie filtruje listy.
+  const isShowingSelectedLabel = Boolean(selectedProject && !isEditing);
+  const displayValue = isShowingSelectedLabel ? selectedProjectLabel : value;
+  const effectiveSearchQuery = isShowingSelectedLabel ? '' : value;
 
   const companiesById = useMemo(() => {
     const map = new Map<string, Company>();
@@ -102,17 +126,17 @@ export const ProjectSearchCombobox: React.FC<ProjectSearchComboboxProps> = ({
 
   const matchingProjects = useMemo(
     () =>
-      filterProjectSearchSuggestions(projects, value, {
+      filterProjectSearchSuggestions(projects, effectiveSearchQuery, {
         companyFilter,
         currentUser,
       }),
-    [projects, value, companyFilter, currentUser]
+    [projects, effectiveSearchQuery, companyFilter, currentUser]
   );
 
   useEffect(() => {
     if (!isOpen) return;
     setHighlightedIndex(matchingProjects.length > 0 ? 0 : -1);
-  }, [isOpen, value, companyFilter, matchingProjects.length]);
+  }, [isOpen, effectiveSearchQuery, companyFilter, matchingProjects.length]);
 
   useEffect(() => {
     if (!isOpen || highlightedIndex < 0) return;
@@ -128,19 +152,32 @@ export const ProjectSearchCombobox: React.FC<ProjectSearchComboboxProps> = ({
       const target = e.target as Node | null;
       if (containerRef.current && target && !containerRef.current.contains(target)) {
         setIsOpen(false);
+        if (isEditing) {
+          setIsEditing(false);
+          if (selectedProjectId && value !== '') {
+            onChange('');
+          }
+        }
       }
     };
     document.addEventListener('pointerdown', handlePointerDown);
     return () => document.removeEventListener('pointerdown', handlePointerDown);
-  }, [isOpen]);
+  }, [isOpen, isEditing, selectedProjectId, value, onChange]);
 
   const handleSelectProject = (project: Project) => {
-    onSelectProject(project);
+    setIsEditing(false);
     setIsOpen(false);
+    if (value !== '') {
+      onChange('');
+    }
+    onSelectProject(project);
   };
 
   const handleClear = () => {
+    setIsEditing(false);
+    setIsOpen(false);
     onChange('');
+    onClearSelection?.();
     setHighlightedIndex(0);
     inputRef.current?.focus();
   };
@@ -196,6 +233,22 @@ export const ProjectSearchCombobox: React.FC<ProjectSearchComboboxProps> = ({
       return;
     }
     if (e.key === 'Tab') {
+      if (
+        shouldSelectComboboxOptionOnTab({
+          isOpen,
+          shiftKey: e.shiftKey,
+          query: effectiveSearchQuery,
+          optionsCount: matchingProjects.length,
+        })
+      ) {
+        const safeIdx = Math.min(Math.max(0, highlightedIndex), matchingProjects.length - 1);
+        const target = matchingProjects[safeIdx];
+        if (target) {
+          // Bez preventDefault — fokus przechodzi naturalnie dalej
+          handleSelectProject(target);
+          return;
+        }
+      }
       if (isOpen) {
         setIsOpen(false);
       }
@@ -228,13 +281,13 @@ export const ProjectSearchCombobox: React.FC<ProjectSearchComboboxProps> = ({
           aria-controls={listboxId}
           aria-activedescendant={activeOptionId}
           placeholder={placeholder}
-          value={value}
+          value={displayValue}
           onFocus={() => {
             if (suppressNextFocusOpenRef.current) {
               suppressNextFocusOpenRef.current = false;
               return;
             }
-            if (value.trim()) {
+            if (effectiveSearchQuery.trim()) {
               setIsOpen(true);
             }
           }}
@@ -244,8 +297,22 @@ export const ProjectSearchCombobox: React.FC<ProjectSearchComboboxProps> = ({
               setIsOpen(true);
             }
           }}
+          onBlur={(e) => {
+            const nextTarget = e.relatedTarget as Node | null;
+            if (containerRef.current && nextTarget && containerRef.current.contains(nextTarget)) {
+              return;
+            }
+            setIsOpen(false);
+            if (isEditing) {
+              setIsEditing(false);
+              if (selectedProjectId && value !== '') {
+                onChange('');
+              }
+            }
+          }}
           onChange={(e) => {
             const nextVal = e.target.value;
+            setIsEditing(true);
             onChange(nextVal);
             if (!isOpen) {
               setIsOpen(true);
@@ -253,12 +320,12 @@ export const ProjectSearchCombobox: React.FC<ProjectSearchComboboxProps> = ({
           }}
           onKeyDown={handleKeyDown}
           className={`w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 pl-8 ${
-            value ? 'pr-14' : 'pr-8'
+            displayValue ? 'pr-14' : 'pr-8'
           } ${pyClass} text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-600`}
         />
 
         <div className="absolute right-1.5 flex items-center gap-0.5">
-          {value && (
+          {displayValue && (
             <button
               type="button"
               data-testid="workspace-project-search-clear"
@@ -332,10 +399,10 @@ export const ProjectSearchCombobox: React.FC<ProjectSearchComboboxProps> = ({
                   <div className="flex items-center justify-between gap-2 min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="font-mono text-[11px] font-bold text-slate-700 dark:text-slate-300 shrink-0">
-                        <HighlightedProjectText text={project.key} query={value} />
+                        <HighlightedProjectText text={project.key} query={effectiveSearchQuery} />
                       </span>
                       <span className="font-semibold text-slate-900 dark:text-white truncate">
-                        <HighlightedProjectText text={displayName} query={value} />
+                        <HighlightedProjectText text={displayName} query={effectiveSearchQuery} />
                       </span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -370,7 +437,7 @@ export const ProjectSearchCombobox: React.FC<ProjectSearchComboboxProps> = ({
                       <>
                         <span aria-hidden="true">·</span>
                         <span className="truncate">
-                          <HighlightedProjectText text={project.name} query={value} />
+                          <HighlightedProjectText text={project.name} query={effectiveSearchQuery} />
                         </span>
                       </>
                     )}

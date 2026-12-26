@@ -36,6 +36,11 @@ import {
   getShowCancelledTasksPreference,
   setShowCancelledTasksPreference,
 } from '../utils/taskCancelUi';
+import {
+  buildWorkspaceFilterEmptyMessage,
+  type ProjectCompanyFilter,
+} from '../utils/projectFilters';
+import { WorkspaceFilterEmptyState } from './projects/WorkspaceFilterEmptyState';
 
 interface CalendarViewProps {
   tasks: Task[];
@@ -44,6 +49,8 @@ interface CalendarViewProps {
   users: User[];
   currentUser?: User | null;
   selectedProjectId: string | null;
+  companyFilter?: ProjectCompanyFilter;
+  onResetWorkspaceFilters?: () => void;
   showCancelledTasks?: boolean;
   onToggleShowCancelledTasks?: (show: boolean) => void;
   onSelectTask: (task: Task) => void;
@@ -64,6 +71,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   users,
   currentUser,
   selectedProjectId,
+  companyFilter = 'all',
+  onResetWorkspaceFilters,
   showCancelledTasks,
   onToggleShowCancelledTasks,
   onSelectTask,
@@ -286,6 +295,25 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         </div>
       }
     >
+      {filteredTasks.length === 0 && (() => {
+        const msg = buildWorkspaceFilterEmptyMessage({
+          subject: 'zadań',
+          selectedProject: activeProject ?? null,
+          companyFilter,
+          companies,
+        });
+        if (!msg) return null;
+        return (
+          <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
+            <WorkspaceFilterEmptyState
+              message={msg}
+              onResetFilters={onResetWorkspaceFilters}
+              compact
+            />
+          </div>
+        );
+      })()}
+
       {/* Weekdays Header */}
       <div className="sticky top-0 z-10 grid grid-cols-7 border-b border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300">
         {DAY_NAMES_PL.map((name) => (

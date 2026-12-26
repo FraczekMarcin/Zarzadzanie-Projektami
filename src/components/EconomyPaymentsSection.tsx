@@ -38,11 +38,17 @@ import {
 } from '../utils/paymentsUi';
 import { ScrollRegion } from './ScrollRegion';
 import { SearchableSelect, type SearchableSelectOption } from './SearchableSelect';
+import { buildWorkspaceFilterEmptyMessage } from '../utils/projectFilters';
+import { WorkspaceFilterEmptyState } from './projects/WorkspaceFilterEmptyState';
 
 export interface EconomyPaymentsSectionProps {
   companies: readonly Company[];
   projects: readonly Project[];
   todayIso: string;
+  selectedProjectId?: string | null;
+  companyFilter?: PaymentsCompanyFilter;
+  onCompanyFilterChange?: (next: PaymentsCompanyFilter) => void;
+  onResetWorkspaceFilters?: () => void;
   canViewUnassignedCompany: boolean;
   stateRevision?: number;
   onNotify?: (message: string, type?: 'success' | 'info' | 'error') => void;
@@ -223,6 +229,10 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
   companies,
   projects,
   todayIso,
+  selectedProjectId = null,
+  companyFilter: controlledCompanyFilter,
+  onCompanyFilterChange,
+  onResetWorkspaceFilters,
   canViewUnassignedCompany,
   stateRevision = 0,
   onNotify,
@@ -241,7 +251,12 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
   const [dateFrom, setDateFrom] = useState<string>(() => `${currentYear}-01-01`);
   const [dateTo, setDateTo] = useState<string>(() => `${currentYear}-12-31`);
   const [dateSortDirection, setDateSortDirection] = useState<PaymentsDateSortDirection>('desc');
-  const [companyFilter, setCompanyFilter] = useState<PaymentsCompanyFilter>('all');
+  const [localCompanyFilter, setLocalCompanyFilter] = useState<PaymentsCompanyFilter>('all');
+  const companyFilter: PaymentsCompanyFilter = controlledCompanyFilter ?? localCompanyFilter;
+  const setCompanyFilter = (next: PaymentsCompanyFilter) => {
+    if (onCompanyFilterChange) onCompanyFilterChange(next);
+    else setLocalCompanyFilter(next);
+  };
   const [directionFilter, setDirectionFilter] = useState<PaymentsDirectionFilter>('all');
 
   const [payments, setPayments] = useState<PaymentEntry[]>([]);
@@ -297,11 +312,20 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
       return;
     }
 
+    if (companyFilter === 'none' && !canViewUnassignedCompany) {
+      setPayments([]);
+      setSummary(null);
+      setErrorMessage(null);
+      setIsLoading(false);
+      return;
+    }
+
     const controller = new AbortController();
     const qs = new URLSearchParams();
     if (dateFrom) qs.set('od', dateFrom);
     if (dateTo) qs.set('do', dateTo);
     if (companyFilter !== 'all') qs.set('firmaId', companyFilter);
+    if (selectedProjectId) qs.set('projektId', selectedProjectId);
     if (directionFilter !== 'all') qs.set('kierunek', directionFilter);
 
     setIsLoading(true);
@@ -346,7 +370,7 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
       });
 
     return () => controller.abort();
-  }, [dateFrom, dateTo, companyFilter, directionFilter, refreshSignature, isInvalidRange, currentYear]);
+  }, [dateFrom, dateTo, companyFilter, selectedProjectId, canViewUnassignedCompany, directionFilter, refreshSignature, isInvalidRange, currentYear]);
 
   const yearNumbers = useMemo(
     () => normalizePaymentYears(availableYears, currentYear),
@@ -725,7 +749,28 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
               data-testid="economy-payments-empty"
               className="py-8 text-center text-sm text-slate-600 dark:text-slate-300 border border-dashed border-slate-300 dark:border-slate-700 rounded-lg"
             >
-              {PAYMENTS_EMPTY_TEXT}
+              {(() => {
+                const selectedProj = selectedProjectId ? projectsById.get(selectedProjectId) ?? null : null;
+                const msg = buildWorkspaceFilterEmptyMessage({
+                  subject: 'płatności',
+                  selectedProject: selectedProj,
+                  companyFilter,
+                  companies,
+                });
+                if (msg) {
+                  return (
+                    <WorkspaceFilterEmptyState
+                      message={msg}
+                      onResetFilters={() => {
+                        if (onResetWorkspaceFilters) onResetWorkspaceFilters();
+                        else setCompanyFilter('all');
+                      }}
+                      compact
+                    />
+                  );
+                }
+                return PAYMENTS_EMPTY_TEXT;
+              })()}
             </div>
           ) : (
             <>
@@ -810,7 +855,28 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
               data-testid="economy-payments-empty"
               className="py-8 text-center text-sm text-slate-600 dark:text-slate-300 border border-dashed border-slate-300 dark:border-slate-700 rounded-lg"
             >
-              {PAYMENTS_EMPTY_TEXT}
+              {(() => {
+                const selectedProj = selectedProjectId ? projectsById.get(selectedProjectId) ?? null : null;
+                const msg = buildWorkspaceFilterEmptyMessage({
+                  subject: 'wykonanych płatności',
+                  selectedProject: selectedProj,
+                  companyFilter,
+                  companies,
+                });
+                if (msg) {
+                  return (
+                    <WorkspaceFilterEmptyState
+                      message={msg}
+                      onResetFilters={() => {
+                        if (onResetWorkspaceFilters) onResetWorkspaceFilters();
+                        else setCompanyFilter('all');
+                      }}
+                      compact
+                    />
+                  );
+                }
+                return PAYMENTS_EMPTY_TEXT;
+              })()}
             </div>
           ) : (
             <PaymentsTable
@@ -842,7 +908,28 @@ export const EconomyPaymentsSection: React.FC<EconomyPaymentsSectionProps> = ({
               data-testid="economy-payments-empty"
               className="py-8 text-center text-sm text-slate-600 dark:text-slate-300 border border-dashed border-slate-300 dark:border-slate-700 rounded-lg"
             >
-              {PAYMENTS_EMPTY_TEXT}
+              {(() => {
+                const selectedProj = selectedProjectId ? projectsById.get(selectedProjectId) ?? null : null;
+                const msg = buildWorkspaceFilterEmptyMessage({
+                  subject: 'płatności do zestawienia',
+                  selectedProject: selectedProj,
+                  companyFilter,
+                  companies,
+                });
+                if (msg) {
+                  return (
+                    <WorkspaceFilterEmptyState
+                      message={msg}
+                      onResetFilters={() => {
+                        if (onResetWorkspaceFilters) onResetWorkspaceFilters();
+                        else setCompanyFilter('all');
+                      }}
+                      compact
+                    />
+                  );
+                }
+                return PAYMENTS_EMPTY_TEXT;
+              })()}
             </div>
           ) : (
             <>

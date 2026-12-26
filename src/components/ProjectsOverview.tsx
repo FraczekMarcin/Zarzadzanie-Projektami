@@ -56,12 +56,14 @@ import {
 } from '../utils/projectMeta';
 import {
   DEFAULT_PROJECT_FILTERS,
+  buildWorkspaceFilterEmptyMessage,
   computeProjectStatusCounts,
   countActiveProjectFilters,
   filterProjects,
   hasActiveSecondaryProjectFilters,
   type ProjectFiltersState,
 } from '../utils/projectFilters';
+import { WorkspaceFilterEmptyState } from './projects/WorkspaceFilterEmptyState';
 import { isTaskCancelled, isTaskStatusClosed } from '../utils/taskMeta';
 import { useAppTimezone, useVariables } from '../hooks/useVariables';
 import type { FinancePatchSaveResult } from '../hooks/useServerSync';
@@ -165,8 +167,10 @@ interface ProjectsOverviewProps {
   tasks: Task[];
   users: User[];
   currentUser: User;
+  selectedProjectId?: string | null;
   projectFilters?: ProjectFiltersState;
   onProjectFiltersChange?: (next: ProjectFiltersState) => void;
+  onResetWorkspaceFilters?: () => void;
   onSelectProject: (projectId: string) => void;
   onAddProject: (
     newProject: Omit<Project, 'id' | 'key'> & {
@@ -212,8 +216,10 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   tasks,
   users,
   currentUser,
+  selectedProjectId = null,
   projectFilters: controlledFilters,
   onProjectFiltersChange,
+  onResetWorkspaceFilters,
   onSelectProject,
   onAddProject,
   onUpdateProject,
@@ -1276,25 +1282,32 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     [activeProjects, tasks, projectStatuses, taskStatuses]
   );
 
-  const displayedProjects = useMemo(
-    () =>
-      filterProjects(projects, projectFilters, {
-        scope: activeTab,
-        tasks,
-        projectStatuses,
-        taskStatuses,
-        currentUser,
-      }),
-    [
-      projects,
-      projectFilters,
-      activeTab,
+  const selectedProject = useMemo(
+    () => (selectedProjectId ? projects.find((p) => p.id === selectedProjectId) ?? null : null),
+    [projects, selectedProjectId]
+  );
+
+  const displayedProjects = useMemo(() => {
+    const source = selectedProjectId
+      ? projects.filter((p) => p.id === selectedProjectId)
+      : projects;
+    return filterProjects(source, projectFilters, {
+      scope: selectedProjectId ? 'all' : activeTab,
       tasks,
       projectStatuses,
       taskStatuses,
       currentUser,
-    ]
-  );
+    });
+  }, [
+    projects,
+    selectedProjectId,
+    projectFilters,
+    activeTab,
+    tasks,
+    projectStatuses,
+    taskStatuses,
+    currentUser,
+  ]);
 
   const todayIso = getTodayIsoInTimezone(appTimezone);
 
@@ -1605,20 +1618,44 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
         {sortedListProjects.length === 0 ? (
           <div className="p-12 bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-800 rounded-xl text-center space-y-3">
             <Archive className="w-8 h-8 text-slate-500 dark:text-slate-400 mx-auto" aria-hidden="true" />
-            <h3 className="font-bold text-slate-700 dark:text-slate-200 text-sm">
-              {hasActiveSecondaryProjectFilters(projectFilters)
-                ? 'Brak projektów spełniających kryteria filtrowania'
-                : activeTab === 'active'
-                  ? 'Brak aktywnych projektów'
-                  : 'Brak zarchiwizowanych projektów'}
-            </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-              {hasActiveSecondaryProjectFilters(projectFilters)
-                ? 'Zmień wyszukiwaną frazę lub wyczyść aktywne filtry.'
-                : activeTab === 'active'
-                  ? 'Zarejestruj nowy projekt za pomocą przycisku powyżej.'
-                  : 'Gdy ukończysz projekt, administrator może przenieść go do tego archiwum.'}
-            </p>
+            {(() => {
+              const filterEmptyMsg = buildWorkspaceFilterEmptyMessage({
+                subject: activeTab === 'archived' ? 'zarchiwizowanych projektów' : 'projektów',
+                selectedProject,
+                companyFilter: projectFilters.companyFilter,
+                companies,
+              });
+              if (filterEmptyMsg) {
+                return (
+                  <WorkspaceFilterEmptyState
+                    message={filterEmptyMsg}
+                    onResetFilters={() => {
+                      if (onResetWorkspaceFilters) onResetWorkspaceFilters();
+                      else setProjectFilters({ ...DEFAULT_PROJECT_FILTERS });
+                    }}
+                    compact
+                  />
+                );
+              }
+              return (
+                <>
+                  <h3 className="font-bold text-slate-700 dark:text-slate-200 text-sm">
+                    {hasActiveSecondaryProjectFilters(projectFilters)
+                      ? 'Brak projektów spełniających kryteria filtrowania'
+                      : activeTab === 'active'
+                        ? 'Brak aktywnych projektów'
+                        : 'Brak zarchiwizowanych projektów'}
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
+                    {hasActiveSecondaryProjectFilters(projectFilters)
+                      ? 'Zmień wyszukiwaną frazę lub wyczyść aktywne filtry.'
+                      : activeTab === 'active'
+                        ? 'Zarejestruj nowy projekt za pomocą przycisku powyżej.'
+                        : 'Gdy ukończysz projekt, administrator może przenieść go do tego archiwum.'}
+                  </p>
+                </>
+              );
+            })()}
           </div>
         ) : viewMode === 'tiles' ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 pb-2">

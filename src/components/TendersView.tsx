@@ -42,6 +42,11 @@ import {
   TenderSummary,
 } from '../utils/tenderUi';
 import {
+  buildWorkspaceFilterEmptyMessage,
+  type ProjectCompanyFilter,
+} from '../utils/projectFilters';
+import { WorkspaceFilterEmptyState } from './projects/WorkspaceFilterEmptyState';
+import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
@@ -81,6 +86,8 @@ interface TendersViewProps {
   onContractorCreated?: (contractor: Contractor) => void;
   projects: Project[];
   currentUser: User;
+  companyFilter?: ProjectCompanyFilter;
+  onResetWorkspaceFilters?: () => void;
   onProjectCreated: (params: {
     project: Project;
     tasks?: Task[];
@@ -117,6 +124,8 @@ export const TendersView: React.FC<TendersViewProps> = ({
   onContractorCreated,
   projects,
   currentUser,
+  companyFilter = 'all',
+  onResetWorkspaceFilters,
   onProjectCreated,
   onOpenProject,
   onNotify,
@@ -184,7 +193,16 @@ export const TendersView: React.FC<TendersViewProps> = ({
     setIsLoading(true);
     setLoadError(null);
     try {
-      const params = buildTenderQueryParams(filters, sortKey, sortOrder, page, pageSize);
+      const params = buildTenderQueryParams(
+        {
+          ...filters,
+          companyId: companyFilter !== 'all' ? companyFilter : undefined,
+        },
+        sortKey,
+        sortOrder,
+        page,
+        pageSize
+      );
       const res = await fetch(`/api/tenders?${params.toString()}`, {
         credentials: 'same-origin',
       });
@@ -210,7 +228,7 @@ export const TendersView: React.FC<TendersViewProps> = ({
         setIsLoading(false);
       }
     }
-  }, [filters, sortKey, sortOrder, page, pageSize]);
+  }, [filters, companyFilter, sortKey, sortOrder, page, pageSize]);
 
   const loadUpcoming = useCallback(async () => {
     try {
@@ -229,6 +247,10 @@ export const TendersView: React.FC<TendersViewProps> = ({
     }, 120);
     return () => window.clearTimeout(timer);
   }, [loadTenders]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [companyFilter]);
 
   useEffect(() => {
     loadUpcoming();
@@ -421,7 +443,16 @@ export const TendersView: React.FC<TendersViewProps> = ({
       let fetchedTotalPages = 1;
 
       do {
-        const params = buildTenderQueryParams(filters, sortKey, sortOrder, currentFetchPage, 100);
+        const params = buildTenderQueryParams(
+          {
+            ...filters,
+            companyId: companyFilter !== 'all' ? companyFilter : undefined,
+          },
+          sortKey,
+          sortOrder,
+          currentFetchPage,
+          100
+        );
         const res = await fetch(`/api/tenders?${params.toString()}`, {
           credentials: 'same-origin',
         });
@@ -882,31 +913,54 @@ export const TendersView: React.FC<TendersViewProps> = ({
             </div>
           ) : items.length === 0 ? (
             <div className="p-8 text-center space-y-3 text-xs">
-              <p className="text-slate-700 dark:text-slate-300 font-medium">
-                {hasActiveFilters
-                  ? 'Brak przetargów spełniających wybrane kryteria filtrowania.'
-                  : 'Nie zarejestrowano jeszcze żadnych przetargów.'}
-              </p>
-              <div className="flex justify-center gap-2">
-                {hasActiveFilters ? (
-                  <button
-                    type="button"
-                    onClick={handleResetFilters}
-                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold"
-                  >
-                    Wyczyść filtry
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setFormState({ isOpen: true, editingTender: null })}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-semibold"
-                  >
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Dodaj pierwszy przetarg</span>
-                  </button>
-                )}
-              </div>
+              {(() => {
+                const filterEmptyMsg = buildWorkspaceFilterEmptyMessage({
+                  subject: 'przetargów',
+                  companyFilter,
+                  companies,
+                });
+                if (filterEmptyMsg) {
+                  return (
+                    <WorkspaceFilterEmptyState
+                      message={filterEmptyMsg}
+                      onResetFilters={() => {
+                        handleResetFilters();
+                        onResetWorkspaceFilters?.();
+                      }}
+                      compact
+                    />
+                  );
+                }
+                return (
+                  <>
+                    <p className="text-slate-700 dark:text-slate-300 font-medium">
+                      {hasActiveFilters
+                        ? 'Brak przetargów spełniających wybrane kryteria filtrowania.'
+                        : 'Nie zarejestrowano jeszcze żadnych przetargów.'}
+                    </p>
+                    <div className="flex justify-center gap-2">
+                      {hasActiveFilters ? (
+                        <button
+                          type="button"
+                          onClick={handleResetFilters}
+                          className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold"
+                        >
+                          Wyczyść filtry
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setFormState({ isOpen: true, editingTender: null })}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-semibold"
+                        >
+                          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Dodaj pierwszy przetarg</span>
+                        </button>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           ) : (
             <table className="w-full text-left border-collapse text-xs">

@@ -134,6 +134,9 @@ import {
   DEFAULT_PROJECT_FILTERS,
   filterProjects,
   hasActiveProjectFilters,
+  reconcileProjectAndCompanySelection,
+  resolveCompanyFilterChange,
+  type ProjectCompanyFilter,
   type ProjectFiltersState,
 } from './utils/projectFilters';
 import { resolveHeaderStatusVariants } from './utils/headerStatusIndicators';
@@ -1279,7 +1282,66 @@ export default function App() {
     setIsTaskModalOpen(true);
   };
 
-  // Shared project filters across workspace toolbar & ProjectsOverview
+  // Shared project & company filter handlers (P176)
+  const handleSelectWorkspaceProject = useCallback((projectId: string | null) => {
+    setSelectedProjectId(projectId);
+    setProjectFilters((prev) => (prev.searchQuery ? { ...prev, searchQuery: '' } : prev));
+  }, []);
+
+  const handleCompanyFilterChange = useCallback(
+    (nextCompany: ProjectCompanyFilter) => {
+      const resolved = resolveCompanyFilterChange(
+        nextCompany,
+        selectedProjectId,
+        projectsWithProgress
+      );
+      setSelectedProjectId(resolved.selectedProjectId);
+      setProjectFilters((prev) => ({ ...prev, companyFilter: resolved.companyFilter }));
+    },
+    [selectedProjectId, projectsWithProgress]
+  );
+
+  const handleProjectFiltersChange = useCallback(
+    (nextFilters: ProjectFiltersState) => {
+      if (nextFilters.companyFilter !== projectFilters.companyFilter) {
+        const resolved = resolveCompanyFilterChange(
+          nextFilters.companyFilter,
+          selectedProjectId,
+          projectsWithProgress
+        );
+        setSelectedProjectId(resolved.selectedProjectId);
+        setProjectFilters({ ...nextFilters, companyFilter: resolved.companyFilter });
+      } else {
+        setProjectFilters(nextFilters);
+      }
+    },
+    [projectFilters.companyFilter, selectedProjectId, projectsWithProgress]
+  );
+
+  const handleResetWorkspaceFilters = useCallback(() => {
+    setSelectedProjectId(null);
+    setProjectFilters({ ...DEFAULT_PROJECT_FILTERS });
+  }, []);
+
+  // Auto-clean deleted or inaccessible selected project / company (P176)
+  useEffect(() => {
+    if (!hasLoadedState) return;
+    const reconciled = reconcileProjectAndCompanySelection(
+      selectedProjectId,
+      projectFilters.companyFilter,
+      projectsWithProgress,
+      companies
+    );
+    if (!reconciled.changed) return;
+    if (reconciled.selectedProjectId !== selectedProjectId) {
+      setSelectedProjectId(reconciled.selectedProjectId);
+    }
+    if (reconciled.companyFilter !== projectFilters.companyFilter) {
+      setProjectFilters((prev) => ({ ...prev, companyFilter: reconciled.companyFilter }));
+    }
+  }, [hasLoadedState, selectedProjectId, projectFilters.companyFilter, projectsWithProgress, companies]);
+
+  // Shared project filters across workspace toolbar & all views
   const hasFiltersActive = hasActiveProjectFilters(projectFilters);
 
   const filteredProjectsForViews = useMemo(() => {
@@ -1856,7 +1918,8 @@ export default function App() {
               onChange={(nextQuery) =>
                 setProjectFilters((prev) => ({ ...prev, searchQuery: nextQuery }))
               }
-              onSelectProject={(project) => setSelectedProjectId(project.id)}
+              onSelectProject={(project) => handleSelectWorkspaceProject(project.id)}
+              onClearSelection={() => setSelectedProjectId(null)}
               currentUser={currentUser}
               isDarkTheme={isDarkTheme}
               compact
@@ -1865,9 +1928,7 @@ export default function App() {
             <CompanyFilterButtons
               companies={companies}
               value={projectFilters.companyFilter}
-              onChange={(nextCompanyFilter) =>
-                setProjectFilters((prev) => ({ ...prev, companyFilter: nextCompanyFilter }))
-              }
+              onChange={handleCompanyFilterChange}
             />
           </div>
 
@@ -1897,7 +1958,7 @@ export default function App() {
                 <button
                   type="button"
                   data-testid="workspace-clear-project"
-                  onClick={() => setSelectedProjectId(null)}
+                  onClick={() => handleSelectWorkspaceProject(null)}
                   aria-label="Wyczyść wybór projektu i pokaż wszystkie projekty"
                   title="Pokaż wszystkie projekty"
                   className="ml-0.5 p-0.5 rounded hover:bg-sky-200/70 dark:hover:bg-sky-900/70 text-sky-800 dark:text-sky-200 transition-colors shrink-0"
@@ -2238,6 +2299,8 @@ export default function App() {
               users={users}
               currentUser={currentUser}
               selectedProjectId={selectedProjectId}
+              companyFilter={projectFilters.companyFilter}
+              onResetWorkspaceFilters={handleResetWorkspaceFilters}
               stateRevision={stateRevision}
               showCancelledTasks={showCancelledTasks}
               onToggleShowCancelledTasks={handleToggleShowCancelledTasks}
@@ -2253,6 +2316,12 @@ export default function App() {
               onConsumePendingFocusContractorOrder={() => setPendingGanttContractorOrder(null)}
               onOrderNotInGantt={(projectId, costId) => {
                 if (canViewEconomy) {
+                  const targetProj = projectsWithProgress.find((p) => p.id === projectId);
+                  setSelectedProjectId(targetProj ? targetProj.id : null);
+                  setProjectFilters({
+                    ...DEFAULT_PROJECT_FILTERS,
+                    companyFilter: targetProj?.companyId ? targetProj.companyId : 'all',
+                  });
                   setPendingEconomyPaymentNav({
                     projectId,
                     paymentId: costId,
@@ -2292,6 +2361,8 @@ export default function App() {
               users={users}
               currentUser={currentUser}
               selectedProjectId={selectedProjectId}
+              companyFilter={projectFilters.companyFilter}
+              onResetWorkspaceFilters={handleResetWorkspaceFilters}
               showCancelledTasks={showCancelledTasks}
               onToggleShowCancelledTasks={handleToggleShowCancelledTasks}
               onSelectTask={handleSelectTask}
@@ -2308,6 +2379,8 @@ export default function App() {
               users={users}
               currentUser={currentUser}
               selectedProjectId={selectedProjectId}
+              companyFilter={projectFilters.companyFilter}
+              onResetWorkspaceFilters={handleResetWorkspaceFilters}
               showCancelledTasks={showCancelledTasks}
               onToggleShowCancelledTasks={handleToggleShowCancelledTasks}
               onSelectTask={handleSelectTask}
@@ -2328,9 +2401,11 @@ export default function App() {
               users={users}
               currentUser={currentUser}
               selectedProjectId={selectedProjectId}
+              companyFilter={projectFilters.companyFilter}
+              onResetWorkspaceFilters={handleResetWorkspaceFilters}
               showCancelledTasks={showCancelledTasks}
               onToggleShowCancelledTasks={handleToggleShowCancelledTasks}
-              onSelectProject={(projId) => setSelectedProjectId(projId)}
+              onSelectProject={(projId) => handleSelectWorkspaceProject(projId)}
               onSelectTask={handleSelectTask}
               onAddTask={(projId, parentTaskId) => handleOpenNewTask(undefined, parentTaskId, projId)}
               onUpdateTaskStatus={handleUpdateStatus}
@@ -2347,6 +2422,8 @@ export default function App() {
               users={users}
               currentUser={currentUser}
               selectedProjectId={selectedProjectId}
+              companyFilter={projectFilters.companyFilter}
+              onResetWorkspaceFilters={handleResetWorkspaceFilters}
               showCancelledTasks={showCancelledTasks}
               onToggleShowCancelledTasks={handleToggleShowCancelledTasks}
               recentlyUnblockedTaskIds={recentlyUnblockedTaskIds}
@@ -2369,10 +2446,12 @@ export default function App() {
               tasks={sortedTasks}
               users={users}
               currentUser={currentUser}
+              selectedProjectId={selectedProjectId}
               projectFilters={projectFilters}
-              onProjectFiltersChange={setProjectFilters}
+              onProjectFiltersChange={handleProjectFiltersChange}
+              onResetWorkspaceFilters={handleResetWorkspaceFilters}
               onSelectProject={(projId) => {
-                setSelectedProjectId(projId);
+                handleSelectWorkspaceProject(projId);
                 setActiveView('gantt');
               }}
               onAddProject={handleAddProject}
@@ -2398,6 +2477,10 @@ export default function App() {
               onClientCreated={handleClientCreated}
               contractors={contractors}
               onContractorCreated={handleContractorCreated}
+              selectedProjectId={selectedProjectId}
+              companyFilter={projectFilters.companyFilter}
+              onCompanyFilterChange={handleCompanyFilterChange}
+              onResetWorkspaceFilters={handleResetWorkspaceFilters}
               onOpenContractor={(contractorId) => {
                 if (canViewContractors) {
                   setPendingContractorDetailId(contractorId);
@@ -2442,6 +2525,8 @@ export default function App() {
               onContractorCreated={handleContractorCreated}
               projects={projectsWithProgress}
               currentUser={currentUser}
+              companyFilter={projectFilters.companyFilter}
+              onResetWorkspaceFilters={handleResetWorkspaceFilters}
               stateRevision={stateRevision}
               pendingDetailTenderId={pendingTenderDetailId}
               onConsumePendingDetailTender={() => setPendingTenderDetailId(null)}
@@ -2453,7 +2538,7 @@ export default function App() {
               }}
               onProjectCreated={handleProjectCreatedFromTender}
               onOpenProject={(projectId) => {
-                setSelectedProjectId(projectId);
+                handleSelectWorkspaceProject(projectId);
                 setActiveView('projects');
                 setPendingDetailProjectId(projectId);
               }}
@@ -2472,6 +2557,10 @@ export default function App() {
               key={`contractors-${viewResetKey}`}
               currentUser={currentUser}
               companies={companies}
+              projects={projectsWithProgress}
+              selectedProjectId={selectedProjectId}
+              companyFilter={projectFilters.companyFilter}
+              onResetWorkspaceFilters={handleResetWorkspaceFilters}
               stateRevision={stateRevision}
               onRefreshState={() => fetchFreshState(false)}
               pendingContractorId={pendingContractorDetailId}
@@ -2490,8 +2579,12 @@ export default function App() {
               }
               canViewEconomy={canViewEconomy}
               onOpenOrderInGantt={(order) => {
-                setSelectedProjectId(null);
-                setProjectFilters({ ...DEFAULT_PROJECT_FILTERS });
+                const targetProj = projectsWithProgress.find((p) => p.id === order.projectId);
+                setSelectedProjectId(targetProj ? targetProj.id : null);
+                setProjectFilters({
+                  ...DEFAULT_PROJECT_FILTERS,
+                  companyFilter: targetProj?.companyId ? targetProj.companyId : 'all',
+                });
                 setPendingGanttContractorOrder({
                   projectId: order.projectId,
                   costId: order.costId,
@@ -2500,7 +2593,12 @@ export default function App() {
                 setActiveView('gantt');
               }}
               onOpenOrderInEconomy={(order) => {
-                setProjectFilters({ ...DEFAULT_PROJECT_FILTERS });
+                const targetProj = projectsWithProgress.find((p) => p.id === order.projectId);
+                setSelectedProjectId(targetProj ? targetProj.id : null);
+                setProjectFilters({
+                  ...DEFAULT_PROJECT_FILTERS,
+                  companyFilter: targetProj?.companyId ? targetProj.companyId : 'all',
+                });
                 setPendingEconomyPaymentNav({
                   projectId: order.projectId,
                   paymentId: order.costId,

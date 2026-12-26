@@ -359,6 +359,7 @@ export interface TenderListQuery {
   q?: string;
   authority?: string;
   clientId?: string;
+  companyId?: string;
   status?: string;
   from?: string;
   to?: string;
@@ -2739,6 +2740,7 @@ export function filterTenders(
   const qNorm = query.q ? normalizeTenderSearchText(query.q) : '';
   const authorityNorm = query.authority ? normalizeTenderSearchText(query.authority) : '';
   const clientIdFilter = query.clientId ? query.clientId.trim() : '';
+  const companyIdFilter = query.companyId ? query.companyId.trim() : '';
   const statusFilter = query.status ? query.status.trim() : '';
   const fromDate = query.from ? query.from.trim() : '';
   const toDate = query.to ? query.to.trim() : '';
@@ -2776,6 +2778,12 @@ export function filterTenders(
 
     if (clientIdFilter && tender.clientId !== clientIdFilter) {
       continue;
+    }
+
+    if (companyIdFilter === 'none') {
+      if (tender.companyId) continue;
+    } else if (companyIdFilter && companyIdFilter !== 'all') {
+      if (tender.companyId !== companyIdFilter) continue;
     }
 
     if (authorityNorm) {

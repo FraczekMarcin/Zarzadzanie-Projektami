@@ -86,6 +86,11 @@ import {
 import { formatPln } from '../utils/economy';
 import { canAccessTenders } from '../utils/tenderUi';
 import type { TenderScheduleItem, TenderScheduleDateKind } from '../utils/tenders';
+import {
+  buildWorkspaceFilterEmptyMessage,
+  type ProjectCompanyFilter,
+} from '../utils/projectFilters';
+import { WorkspaceFilterEmptyState } from './projects/WorkspaceFilterEmptyState';
 
 const TENDER_BLINK_PAUSED_STORAGE_KEY = 'zp_gantt_tender_blink_paused';
 const TENDER_SHORT_LABELS: Record<TenderScheduleDateKind, string> = {
@@ -123,6 +128,8 @@ interface GanttChartProps {
   users: User[];
   currentUser?: User | null;
   selectedProjectId: string | null;
+  companyFilter?: ProjectCompanyFilter;
+  onResetWorkspaceFilters?: () => void;
   stateRevision?: number;
   showCancelledTasks?: boolean;
   onToggleShowCancelledTasks?: (show: boolean) => void;
@@ -189,6 +196,8 @@ export const GanttChart: React.FC<GanttChartProps> = ({
   users,
   currentUser,
   selectedProjectId,
+  companyFilter = 'all',
+  onResetWorkspaceFilters,
   stateRevision = 0,
   showCancelledTasks,
   onToggleShowCancelledTasks,
@@ -2038,9 +2047,29 @@ export const GanttChart: React.FC<GanttChartProps> = ({
               <div className="flex">
                 <div
                   style={{ width: LEFT_COL_WIDTH, minWidth: LEFT_COL_WIDTH }}
-                  className="shrink-0 sticky left-0 z-20 p-8 text-center text-xs text-slate-600 dark:text-slate-400 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+                  className="shrink-0 sticky left-0 z-20 p-6 text-center text-xs text-slate-600 dark:text-slate-400 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
                 >
-                  Brak zadań w wybranym filtrze.
+                  {(() => {
+                    const selectedProj = selectedProjectId
+                      ? projects.find((p) => p.id === selectedProjectId) ?? null
+                      : null;
+                    const msg = buildWorkspaceFilterEmptyMessage({
+                      subject: 'zadań',
+                      selectedProject: selectedProj,
+                      companyFilter,
+                      companies,
+                    });
+                    if (msg) {
+                      return (
+                        <WorkspaceFilterEmptyState
+                          message={msg}
+                          onResetFilters={onResetWorkspaceFilters}
+                          compact
+                        />
+                      );
+                    }
+                    return 'Brak zadań w wybranym filtrze.';
+                  })()}
                 </div>
                 <div style={{ minWidth: chartWidthPx }} className="flex-1 p-8" />
               </div>

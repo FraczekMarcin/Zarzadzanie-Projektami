@@ -1,4 +1,5 @@
 import type {
+  Company,
   Project,
   ProjectStatusOption,
   Task,
@@ -6,7 +7,7 @@ import type {
   User,
 } from '../types';
 import { canViewFinance } from './access';
-import { isProjectStatusClosed, matchesProjectSearch } from './projectMeta';
+import { getProjectDisplayName, isProjectStatusClosed, matchesProjectSearch } from './projectMeta';
 import { isTaskCancelled, isTaskCompleted, isTaskStatusClosed } from './taskMeta';
 
 export type ProjectStatusGroupFilter =
@@ -284,3 +285,125 @@ export function computeComboboxNextIndex(
   }
   return (currentIndex - 1 + total) % total;
 }
+
+export function formatSelectedProjectLabel(
+  project: Pick<Project, 'key' | 'name' | 'shortName'>
+): string {
+  return `[${project.key}] ${getProjectDisplayName(project)}`;
+}
+
+export function shouldSelectComboboxOptionOnTab(params: {
+  isOpen: boolean;
+  shiftKey: boolean;
+  query: string;
+  optionsCount: number;
+}): boolean {
+  return (
+    params.isOpen &&
+    !params.shiftKey &&
+    params.query.trim().length > 0 &&
+    params.optionsCount > 0
+  );
+}
+
+export function doesProjectMatchCompanyFilter(
+  project: Pick<Project, 'companyId'>,
+  companyFilter: ProjectCompanyFilter
+): boolean {
+  if (companyFilter === 'all') return true;
+  if (companyFilter === 'none') return !project.companyId;
+  return project.companyId === companyFilter;
+}
+
+export function resolveCompanyFilterChange(
+  nextCompany: ProjectCompanyFilter,
+  selectedProjectId: string | null,
+  projects: readonly Project[]
+): { companyFilter: ProjectCompanyFilter; selectedProjectId: string | null } {
+  if (nextCompany === 'all') {
+    return { companyFilter: 'all', selectedProjectId: null };
+  }
+  if (!selectedProjectId) {
+    return { companyFilter: nextCompany, selectedProjectId: null };
+  }
+  const selected = projects.find((p) => p && p.id === selectedProjectId);
+  if (!selected || !doesProjectMatchCompanyFilter(selected, nextCompany)) {
+    return { companyFilter: nextCompany, selectedProjectId: null };
+  }
+  return { companyFilter: nextCompany, selectedProjectId };
+}
+
+export function reconcileProjectAndCompanySelection(
+  selectedProjectId: string | null,
+  companyFilter: ProjectCompanyFilter,
+  projects: readonly Project[],
+  companies: readonly Company[]
+): {
+  selectedProjectId: string | null;
+  companyFilter: ProjectCompanyFilter;
+  changed: boolean;
+} {
+  let nextCompany: ProjectCompanyFilter = companyFilter;
+  if (companyFilter !== 'all' && companyFilter !== 'none') {
+    const compExists = companies.some(
+      (c) => c && c.id === companyFilter && c.isActive !== false
+    );
+    if (!compExists) {
+      nextCompany = 'all';
+    }
+  }
+
+  let nextProjectId: string | null = selectedProjectId;
+  if (selectedProjectId) {
+    const proj = projects.find((p) => p && p.id === selectedProjectId);
+    if (!proj || !doesProjectMatchCompanyFilter(proj, nextCompany)) {
+      nextProjectId = null;
+    }
+  }
+
+  return {
+    selectedProjectId: nextProjectId,
+    companyFilter: nextCompany,
+    changed: nextProjectId !== selectedProjectId || nextCompany !== companyFilter,
+  };
+}
+
+export function resolveCompanyFilterLabel(
+  companyFilter: ProjectCompanyFilter,
+  companies: readonly Company[]
+): string | null {
+  if (companyFilter === 'all') return null;
+  if (companyFilter === 'none') return 'Bez firmy';
+  const comp = companies.find((c) => c && c.id === companyFilter);
+  return comp ? comp.name : null;
+}
+
+export function buildWorkspaceFilterEmptyMessage(params: {
+  subject: string;
+  selectedProject?: Project | null;
+  companyFilter: ProjectCompanyFilter;
+  companies: readonly Company[];
+}): string | null {
+  const { subject, selectedProject, companyFilter, companies } = params;
+  const companyLabel = resolveCompanyFilterLabel(companyFilter, companies);
+
+  if (selectedProject && companyFilter !== 'all') {
+    const projLabel = formatSelectedProjectLabel(selectedProject);
+    const compPart =
+      companyFilter === 'none'
+        ? 'Bez firmy'
+        : companyLabel || 'wybrana firma';
+    return `Brak ${subject} dla projektu „${projLabel}” (firma: ${compPart}).`;
+  }
+  if (selectedProject) {
+    return `Brak ${subject} dla projektu „${formatSelectedProjectLabel(selectedProject)}”.`;
+  }
+  if (companyFilter === 'none') {
+    return `Brak ${subject} dla opcji „Bez firmy”.`;
+  }
+  if (companyFilter !== 'all') {
+    return `Brak ${subject} dla firmy „${companyLabel || 'wybrana firma'}”.`;
+  }
+  return null;
+}
+

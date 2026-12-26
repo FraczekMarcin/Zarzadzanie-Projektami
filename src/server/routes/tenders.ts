@@ -135,6 +135,10 @@ export function registerTenderRoutes(
         typeof req.query.clientId === 'string' && req.query.clientId.trim()
           ? req.query.clientId.trim()
           : undefined;
+      const companyId =
+        typeof req.query.companyId === 'string' && req.query.companyId.trim()
+          ? req.query.companyId.trim()
+          : undefined;
       const status = typeof req.query.status === 'string' && req.query.status.trim()
         ? req.query.status.trim()
         : undefined;
@@ -196,6 +200,7 @@ export function registerTenderRoutes(
           q,
           authority,
           clientId,
+          companyId,
           status,
           from: rawFrom || undefined,
           to: rawTo || undefined,

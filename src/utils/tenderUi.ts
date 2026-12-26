@@ -87,6 +87,7 @@ export interface TenderFilterState {
   q: string;
   authority: string;
   clientId: string;
+  companyId?: string;
   status: '' | TenderStatus;
   from: string;
   to: string;
@@ -321,6 +322,9 @@ export function buildTenderQueryParams(
   const params = new URLSearchParams();
   if (filters.q.trim()) params.set('q', filters.q.trim());
   if (filters.clientId?.trim()) params.set('clientId', filters.clientId.trim());
+  if (filters.companyId?.trim() && filters.companyId.trim() !== 'all') {
+    params.set('companyId', filters.companyId.trim());
+  }
   if (filters.authority.trim()) params.set('authority', filters.authority.trim());
   if (filters.status) params.set('status', filters.status);
   if (filters.from.trim()) params.set('from', filters.from.trim());

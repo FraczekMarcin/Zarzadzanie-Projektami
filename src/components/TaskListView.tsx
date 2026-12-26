@@ -44,6 +44,11 @@ import {
   isTaskCompleted,
   isTaskStatusClosed,
 } from '../utils/taskMeta';
+import {
+  buildWorkspaceFilterEmptyMessage,
+  type ProjectCompanyFilter,
+} from '../utils/projectFilters';
+import { WorkspaceFilterEmptyState } from './projects/WorkspaceFilterEmptyState';
 
 interface TaskListViewProps {
   tasks: Task[];
@@ -52,6 +57,8 @@ interface TaskListViewProps {
   users: User[];
   currentUser?: User | null;
   selectedProjectId: string | null;
+  companyFilter?: ProjectCompanyFilter;
+  onResetWorkspaceFilters?: () => void;
   showCancelledTasks?: boolean;
   onToggleShowCancelledTasks?: (show: boolean) => void;
   onSelectTask: (task: Task) => void;
@@ -69,6 +76,8 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
   users,
   currentUser,
   selectedProjectId,
+  companyFilter = 'all',
+  onResetWorkspaceFilters,
   showCancelledTasks,
   onToggleShowCancelledTasks,
   onSelectTask,
@@ -493,9 +502,29 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
             {filteredTasks.length === 0 ? (
               <tr>
                 <td colSpan={10} className="py-12 text-center text-slate-600 dark:text-slate-400">
-                  {viewFilter === 'completed'
-                    ? 'Brak ukończonych zadań w tym widoku.'
-                    : 'Brak aktywnych zadań spełniających kryteria wyszukiwania.'}
+                  {(() => {
+                    const selectedProj = selectedProjectId
+                      ? projects.find((p) => p.id === selectedProjectId) ?? null
+                      : null;
+                    const msg = buildWorkspaceFilterEmptyMessage({
+                      subject: viewFilter === 'completed' ? 'ukończonych zadań' : 'zadań',
+                      selectedProject: selectedProj,
+                      companyFilter,
+                      companies,
+                    });
+                    if (msg) {
+                      return (
+                        <WorkspaceFilterEmptyState
+                          message={msg}
+                          onResetFilters={onResetWorkspaceFilters}
+                          compact
+                        />
+                      );
+                    }
+                    return viewFilter === 'completed'
+                      ? 'Brak ukończonych zadań w tym widoku.'
+                      : 'Brak aktywnych zadań spełniających kryteria wyszukiwania.';
+                  })()}
                 </td>
               </tr>
             ) : (

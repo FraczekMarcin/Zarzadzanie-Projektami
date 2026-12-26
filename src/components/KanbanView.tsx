@@ -47,6 +47,11 @@ import {
   getShowCancelledTasksPreference,
   setShowCancelledTasksPreference,
 } from '../utils/taskCancelUi';
+import {
+  buildWorkspaceFilterEmptyMessage,
+  type ProjectCompanyFilter,
+} from '../utils/projectFilters';
+import { WorkspaceFilterEmptyState } from './projects/WorkspaceFilterEmptyState';
 
 interface KanbanViewProps {
   tasks: Task[];
@@ -55,6 +60,8 @@ interface KanbanViewProps {
   users: User[];
   currentUser?: User | null;
   selectedProjectId: string | null;
+  companyFilter?: ProjectCompanyFilter;
+  onResetWorkspaceFilters?: () => void;
   showCancelledTasks?: boolean;
   onToggleShowCancelledTasks?: (show: boolean) => void;
   recentlyUnblockedTaskIds?: Set<string>;
@@ -70,6 +77,8 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
   users,
   currentUser,
   selectedProjectId,
+  companyFilter = 'all',
+  onResetWorkspaceFilters,
   showCancelledTasks,
   onToggleShowCancelledTasks,
   recentlyUnblockedTaskIds,
@@ -475,6 +484,28 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
         ) : undefined
       }
     >
+      {projectTasks.length === 0 && (() => {
+        const selectedProj = selectedProjectId
+          ? projects.find((p) => p.id === selectedProjectId) ?? null
+          : null;
+        const msg = buildWorkspaceFilterEmptyMessage({
+          subject: 'zadań',
+          selectedProject: selectedProj,
+          companyFilter,
+          companies,
+        });
+        if (!msg) return null;
+        return (
+          <div className="mb-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
+            <WorkspaceFilterEmptyState
+              message={msg}
+              onResetFilters={onResetWorkspaceFilters}
+              compact
+            />
+          </div>
+        );
+      })()}
+
       {/* VIEW TAB 1: KANBAN BOARD FOR ACTIVE TASKS */}
       {viewTab === 'active' && (
         <ScrollRegion

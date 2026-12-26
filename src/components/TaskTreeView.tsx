@@ -49,6 +49,11 @@ import {
   getShowCancelledTasksPreference,
   setShowCancelledTasksPreference,
 } from '../utils/taskCancelUi';
+import {
+  buildWorkspaceFilterEmptyMessage,
+  type ProjectCompanyFilter,
+} from '../utils/projectFilters';
+import { WorkspaceFilterEmptyState } from './projects/WorkspaceFilterEmptyState';
 
 interface TaskTreeViewProps {
   tasks: Task[];
@@ -57,6 +62,8 @@ interface TaskTreeViewProps {
   users: User[];
   currentUser?: User | null;
   selectedProjectId: string | null;
+  companyFilter?: ProjectCompanyFilter;
+  onResetWorkspaceFilters?: () => void;
   showCancelledTasks?: boolean;
   onToggleShowCancelledTasks?: (show: boolean) => void;
   onSelectProject: (projectId: string | null) => void;
@@ -82,6 +89,8 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
   users,
   currentUser,
   selectedProjectId,
+  companyFilter = 'all',
+  onResetWorkspaceFilters,
   showCancelledTasks,
   onToggleShowCancelledTasks,
   onSelectProject,
@@ -1200,8 +1209,32 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
       >
         {treeNodes.length === 0 ? (
           <div className="text-center py-12 text-slate-600 dark:text-slate-400 space-y-2">
-            <GitBranch className="w-8 h-8 mx-auto text-slate-400 dark:text-slate-600" aria-hidden="true" />
-            <p className="text-xs">Brak zadań w wybranym projekcie.</p>
+            {(() => {
+              const selectedProj = selectedProjectId
+                ? projects.find((p) => p.id === selectedProjectId) ?? null
+                : null;
+              const msg = buildWorkspaceFilterEmptyMessage({
+                subject: 'zadań',
+                selectedProject: selectedProj,
+                companyFilter,
+                companies,
+              });
+              if (msg) {
+                return (
+                  <WorkspaceFilterEmptyState
+                    message={msg}
+                    onResetFilters={onResetWorkspaceFilters}
+                    compact
+                  />
+                );
+              }
+              return (
+                <>
+                  <GitBranch className="w-8 h-8 mx-auto text-slate-400 dark:text-slate-600" aria-hidden="true" />
+                  <p className="text-xs">Brak zadań w wybranym projekcie.</p>
+                </>
+              );
+            })()}
             {currentProject && (
               <button
                 type="button"

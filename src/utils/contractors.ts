@@ -1488,6 +1488,9 @@ export interface ContractorListSummaryItem extends Contractor {
   totalNet: number | null;
   totalGross: number | null;
   hasFinancialAccess: boolean;
+  projectIds?: string[];
+  companyIds?: string[];
+  hasUnassignedCompanyOrder?: boolean;
 }
 
 export interface ContractorSentReminderItem {
@@ -1734,12 +1737,21 @@ export function buildContractorSummaryList(
     let nearestDeliveryDueDate: string | null = null;
     const visibleFinanceCosts: CostItem[] = [];
     let sawFinanceViewOnOrderProject = false;
+    const projectIdsSet = new Set<string>();
+    const companyIdsSet = new Set<string>();
+    let hasUnassignedCompanyOrder = false;
 
     for (const proj of accessibleProjects) {
       const matchingCosts = (Array.isArray(proj.costs) ? proj.costs : []).filter(
         (c) => c && c.contractorId === contractor.id
       );
       if (matchingCosts.length === 0) continue;
+      projectIdsSet.add(proj.id);
+      if (proj.companyId) {
+        companyIdsSet.add(proj.companyId);
+      } else {
+        hasUnassignedCompanyOrder = true;
+      }
       ordersCount += matchingCosts.length;
       for (const c of matchingCosts) {
         const bucket = getContractorOrderDeadlineBucket(c.orderStatus, c.deliveryDueDate, todayIso);
@@ -1778,6 +1790,9 @@ export function buildContractorSummaryList(
       totalNet: hasFinancialAccess ? sums.totalNet : null,
       totalGross: hasFinancialAccess ? sums.totalGross : null,
       hasFinancialAccess,
+      projectIds: Array.from(projectIdsSet),
+      companyIds: Array.from(companyIdsSet),
+      hasUnassignedCompanyOrder,
     };
   });
 }

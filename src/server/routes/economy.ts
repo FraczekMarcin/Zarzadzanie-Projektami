@@ -139,10 +139,21 @@ export function registerEconomyRoutes(
         }
       }
 
+      let projektId: string | undefined;
+      if (req.query.projektId !== undefined) {
+        if (typeof req.query.projektId !== 'string') {
+          return res.status(400).json({ error: 'Nieprawidłowy parametr "projektId".' });
+        }
+        const trimmed = req.query.projektId.trim();
+        if (trimmed) {
+          projektId = trimmed;
+        }
+      }
+
       const allProjects = Array.isArray(appState.projects) ? appState.projects : [];
       const companies = Array.isArray(appState.companies) ? appState.companies : [];
 
-      const visibleProjects = hasGlobal
+      const rbacVisibleProjects = hasGlobal
         ? allProjects
         : allProjects.filter((p: any) => {
             if (!p || !p.companyId) return false;
@@ -151,6 +162,10 @@ export function registerEconomyRoutes(
               can(caller, 'finance.view', { companyId: p.companyId }, permConfig)
             );
           });
+
+      const visibleProjects = projektId
+        ? rbacVisibleProjects.filter((p: any) => p && p.id === projektId)
+        : rbacVisibleProjects;
 
       const result = buildPaymentsSummary({
         projects: visibleProjects,

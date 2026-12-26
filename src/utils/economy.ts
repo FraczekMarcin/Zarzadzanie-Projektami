@@ -187,6 +187,7 @@ export interface EconomyProjectRow {
 
 export interface EconomyFilterOptions {
   companyFilter: EconomyCompanyFilter;
+  projectId?: string | null;
   clientId?: string;
   typeId?: string | 'all';
   year: number | 'all';
@@ -398,6 +399,9 @@ export function filterEconomyRows(
   const searchLower = filters.search.trim().toLowerCase();
 
   return rows.filter((row) => {
+    if (filters.projectId && row.project.id !== filters.projectId) {
+      return false;
+    }
     if (!filters.showArchived && row.project.isArchived) {
       return false;
     }
