@@ -1,6 +1,8 @@
 import React, { useState, useRef, useId, useEffect, useCallback, useMemo } from 'react';
 import { ScrollRegion } from './ScrollRegion';
-import { Task, Project, User, Priority, TaskStatus, Comment, ActivityLog } from '../types';
+import { Task, Project, User, Priority, TaskStatus, Comment, ActivityLog, TaskEvent } from '../types';
+import { TaskEventsSection } from './TaskEventsSection';
+import { shouldShowTaskEventsSection, type TaskEventInput } from '../utils/taskEvents';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { useFormSubmit, type FormSubmitResult } from '../hooks/useFormSubmit';
@@ -68,6 +70,19 @@ interface TaskDetailDrawerProps {
     taskId: string,
     text: string
   ) => Promise<FormSubmitResult<Comment> | void> | FormSubmitResult<Comment> | void;
+  onAddTaskEvent?: (
+    taskId: string,
+    input: TaskEventInput
+  ) => Promise<FormSubmitResult<TaskEvent>>;
+  onUpdateTaskEvent?: (
+    taskId: string,
+    eventId: string,
+    input: TaskEventInput
+  ) => Promise<FormSubmitResult<TaskEvent>>;
+  onDeleteTaskEvent?: (
+    taskId: string,
+    eventId: string
+  ) => Promise<FormSubmitResult<{ removedEventId: string }>>;
   comments?: { id: string; taskId: string; userId: string; content: string; createdAt: string }[];
   activityLogs?: ActivityLog[];
 }
@@ -98,6 +113,9 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   onUpdateProgress,
   onUpdateTaskFields,
   onAddComment,
+  onAddTaskEvent,
+  onUpdateTaskEvent,
+  onDeleteTaskEvent,
   comments = [],
   activityLogs = [],
 }) => {
@@ -1105,6 +1123,17 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                 ))}
               </div>
             </div>
+          )}
+
+          {/* Wydarzenia (P177) — bezpośrednio przed Historią zmian zadania */}
+          {shouldShowTaskEventsSection(task) && (
+            <TaskEventsSection
+              task={task}
+              canEdit={canEditThisTask && !isCancelled}
+              onAddEvent={onAddTaskEvent}
+              onUpdateEvent={onUpdateTaskEvent}
+              onDeleteEvent={onDeleteTaskEvent}
+            />
           )}
 
           {/* Task Activity History */}

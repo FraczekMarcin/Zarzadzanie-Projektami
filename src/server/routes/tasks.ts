@@ -41,6 +41,11 @@ import {
   collectContractorOrderScheduleNodes,
   removeBlockingTaskIdsFromOrders,
 } from '../../utils/contractors.js';
+import {
+  buildTaskEventHistoryEntry,
+  MAX_TASK_EVENTS,
+  validateTaskEventInput,
+} from '../../utils/taskEvents.js';
 import { getClientIp } from '../security.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
 import { SessionStore } from '../sessions.js';
@@ -2492,6 +2497,325 @@ export function registerTaskRoutes(
       }
       logger.error('[Server API] Błąd przesuwania terminów zadania:', err);
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  const checkTaskEventExpectedRevision = (
+    req: express.Request,
+    task: any,
+    appState: any,
+    body?: any
+  ): { ok: true } | { ok: false; payload: Record<string, unknown> } => {
+    const rawIfMatch =
+      req.headers['if-match'] ||
+      (body && body.expectedRevision !== undefined ? String(body.expectedRevision) : null) ||
+      (req.query && req.query.expectedRevision !== undefined
+        ? String(req.query.expectedRevision)
+        : null);
+    if (!rawIfMatch) return { ok: true };
+    const cleanMatch = String(rawIfMatch).replace(/["W\/]/g, '').trim();
+    const currentRev = String(task.revision !== undefined ? task.revision : 1);
+    if (cleanMatch !== '*' && cleanMatch !== currentRev) {
+      return {
+        ok: false,
+        payload: {
+          error: 'Konflikt wersji zadania (zostało zmodyfikowane przez innego użytkownika).',
+          currentTask: task,
+          revision: appState.revision,
+        },
+      };
+    }
+    return { ok: true };
+  };
+
+  const pushTaskEventActivityLog = (
+    appState: any,
+    caller: any,
+    task: any,
+    verb: 'added' | 'updated' | 'deleted',
+    event: { kind: any; date: string; title: string; officer?: string },
+    now: string
+  ) => {
+    const entry = buildTaskEventHistoryEntry(caller?.name || caller?.email || 'Użytkownik', task.code || task.id, verb, event);
+    if (!Array.isArray(appState.activityLogs)) {
+      appState.activityLogs = [];
+    }
+    const logItem = {
+      id: `log-${crypto.randomUUID()}`,
+      taskId: task.id,
+      projectId: task.projectId,
+      userId: caller?.id || '',
+      action: entry.action,
+      details: entry.details,
+      timestamp: now,
+    };
+    appState.activityLogs.unshift(logItem);
+    if (appState.activityLogs.length > 500) {
+      appState.activityLogs = appState.activityLogs.slice(0, 500);
+    }
+    return logItem;
+  };
+
+  app.post('/api/tasks/:id/events', requireAuth, async (req, res) => {
+    try {
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+      const caller = (req as any).user;
+      if (!canWrite(caller, permConfig)) {
+        return res.status(403).json({ error: 'Brak uprawnień do edycji zadań.' });
+      }
+      if (hasForbiddenKeys(req.body)) {
+        return res.status(400).json({ error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).' });
+      }
+
+      const task = (appState.tasks || []).find((t: any) => t.id === req.params.id);
+      if (!task) {
+        return res.status(404).json({ error: `Zadanie o ID "${req.params.id}" nie zostało znalezione.` });
+      }
+
+      const targetProject = (appState.projects || []).find((p: any) => p.id === task.projectId);
+      if (!can(caller, 'tasks.edit', { type: 'task', task, project: targetProject || null }, permConfig)) {
+        return res.status(403).json({ error: 'Brak uprawnień do edycji zadania w tym projekcie.' });
+      }
+
+      const revCheck = checkTaskEventExpectedRevision(req, task, appState, req.body);
+      if (!revCheck.ok) {
+        return res.status(409).json(revCheck.payload);
+      }
+
+      const validation = validateTaskEventInput(req.body);
+      if (!validation.ok || !validation.value) {
+        return res.status(400).json({
+          error: validation.error || 'Nieprawidłowe dane wydarzenia.',
+          ...(validation.field ? { field: validation.field } : {}),
+        });
+      }
+
+      const existingEvents = Array.isArray(task.events) ? task.events : [];
+      if (existingEvents.length >= MAX_TASK_EVENTS) {
+        return res.status(400).json({
+          error: `Zadanie może zawierać maksymalnie ${MAX_TASK_EVENTS} wydarzeń.`,
+        });
+      }
+
+      const now = new Date().toISOString();
+      const newEvent = {
+        id: `tev-${crypto.randomUUID()}`,
+        ...validation.value,
+        createdAt: now,
+        createdBy: caller.id,
+      };
+
+      const prevEvents = task.events;
+      const prevRevision = task.revision;
+      const prevUpdatedAt = task.updatedAt;
+      const prevAppRev = appState.revision || 0;
+      const prevLogsLen = Array.isArray(appState.activityLogs) ? appState.activityLogs.length : 0;
+      const prevLogsSnapshot = Array.isArray(appState.activityLogs) ? [...appState.activityLogs] : undefined;
+
+      task.events = [...existingEvents, newEvent];
+      task.revision = (task.revision !== undefined ? Number(task.revision) : 1) + 1;
+      task.updatedAt = now;
+      const activityLog = pushTaskEventActivityLog(appState, caller, task, 'added', newEvent, now);
+
+      let newRev = prevAppRev;
+      try {
+        newRev = stateStore.bumpStateRevision();
+        await stateStore.saveStateAtomicAsync();
+      } catch (saveErr) {
+        task.events = prevEvents;
+        task.revision = prevRevision;
+        task.updatedAt = prevUpdatedAt;
+        appState.revision = prevAppRev;
+        if (prevLogsSnapshot) {
+          appState.activityLogs = prevLogsSnapshot;
+        } else if (Array.isArray(appState.activityLogs) && appState.activityLogs.length !== prevLogsLen) {
+          appState.activityLogs = [];
+        }
+        throw saveErr;
+      }
+
+      return res.status(201).json({
+        success: true,
+        event: newEvent,
+        task,
+        activityLog,
+        revision: newRev,
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Server API] Błąd dodawania wydarzenia do zadania:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.patch('/api/tasks/:id/events/:eventId', requireAuth, async (req, res) => {
+    try {
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+      const caller = (req as any).user;
+      if (!canWrite(caller, permConfig)) {
+        return res.status(403).json({ error: 'Brak uprawnień do edycji zadań.' });
+      }
+      if (hasForbiddenKeys(req.body)) {
+        return res.status(400).json({ error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).' });
+      }
+
+      const task = (appState.tasks || []).find((t: any) => t.id === req.params.id);
+      if (!task) {
+        return res.status(404).json({ error: `Zadanie o ID "${req.params.id}" nie zostało znalezione.` });
+      }
+
+      const targetProject = (appState.projects || []).find((p: any) => p.id === task.projectId);
+      if (!can(caller, 'tasks.edit', { type: 'task', task, project: targetProject || null }, permConfig)) {
+        return res.status(403).json({ error: 'Brak uprawnień do edycji zadania w tym projekcie.' });
+      }
+
+      const revCheck = checkTaskEventExpectedRevision(req, task, appState, req.body);
+      if (!revCheck.ok) {
+        return res.status(409).json(revCheck.payload);
+      }
+
+      const existingEvents = Array.isArray(task.events) ? task.events : [];
+      const eventIndex = existingEvents.findIndex((e: any) => e && e.id === req.params.eventId);
+      if (eventIndex === -1) {
+        return res.status(404).json({ error: `Wydarzenie o ID "${req.params.eventId}" nie zostało znalezione.` });
+      }
+      const existingEvent = existingEvents[eventIndex];
+
+      const validation = validateTaskEventInput(req.body);
+      if (!validation.ok || !validation.value) {
+        return res.status(400).json({
+          error: validation.error || 'Nieprawidłowe dane wydarzenia.',
+          ...(validation.field ? { field: validation.field } : {}),
+        });
+      }
+
+      const now = new Date().toISOString();
+      const updatedEvent = {
+        id: existingEvent.id,
+        ...validation.value,
+        createdAt: existingEvent.createdAt,
+        createdBy: existingEvent.createdBy,
+      };
+
+      const prevEvents = task.events;
+      const prevRevision = task.revision;
+      const prevUpdatedAt = task.updatedAt;
+      const prevAppRev = appState.revision || 0;
+      const prevLogsSnapshot = Array.isArray(appState.activityLogs) ? [...appState.activityLogs] : undefined;
+
+      task.events = existingEvents.map((e: any, idx: number) => (idx === eventIndex ? updatedEvent : e));
+      task.revision = (task.revision !== undefined ? Number(task.revision) : 1) + 1;
+      task.updatedAt = now;
+      const activityLog = pushTaskEventActivityLog(appState, caller, task, 'updated', updatedEvent, now);
+
+      let newRev = prevAppRev;
+      try {
+        newRev = stateStore.bumpStateRevision();
+        await stateStore.saveStateAtomicAsync();
+      } catch (saveErr) {
+        task.events = prevEvents;
+        task.revision = prevRevision;
+        task.updatedAt = prevUpdatedAt;
+        appState.revision = prevAppRev;
+        if (prevLogsSnapshot) {
+          appState.activityLogs = prevLogsSnapshot;
+        }
+        throw saveErr;
+      }
+
+      return res.json({
+        success: true,
+        event: updatedEvent,
+        task,
+        activityLog,
+        revision: newRev,
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Server API] Błąd aktualizacji wydarzenia w zadaniu:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.delete('/api/tasks/:id/events/:eventId', requireAuth, async (req, res) => {
+    try {
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+      const caller = (req as any).user;
+      if (!canWrite(caller, permConfig)) {
+        return res.status(403).json({ error: 'Brak uprawnień do edycji zadań.' });
+      }
+      if (hasForbiddenKeys(req.body)) {
+        return res.status(400).json({ error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).' });
+      }
+
+      const task = (appState.tasks || []).find((t: any) => t.id === req.params.id);
+      if (!task) {
+        return res.status(404).json({ error: `Zadanie o ID "${req.params.id}" nie zostało znalezione.` });
+      }
+
+      const targetProject = (appState.projects || []).find((p: any) => p.id === task.projectId);
+      if (!can(caller, 'tasks.edit', { type: 'task', task, project: targetProject || null }, permConfig)) {
+        return res.status(403).json({ error: 'Brak uprawnień do edycji zadania w tym projekcie.' });
+      }
+
+      const revCheck = checkTaskEventExpectedRevision(req, task, appState, req.body);
+      if (!revCheck.ok) {
+        return res.status(409).json(revCheck.payload);
+      }
+
+      const existingEvents = Array.isArray(task.events) ? task.events : [];
+      const removedEvent = existingEvents.find((e: any) => e && e.id === req.params.eventId);
+      if (!removedEvent) {
+        return res.status(404).json({ error: `Wydarzenie o ID "${req.params.eventId}" nie zostało znalezione.` });
+      }
+
+      const now = new Date().toISOString();
+      const prevEvents = task.events;
+      const prevRevision = task.revision;
+      const prevUpdatedAt = task.updatedAt;
+      const prevAppRev = appState.revision || 0;
+      const prevLogsSnapshot = Array.isArray(appState.activityLogs) ? [...appState.activityLogs] : undefined;
+
+      task.events = existingEvents.filter((e: any) => !e || e.id !== req.params.eventId);
+      task.revision = (task.revision !== undefined ? Number(task.revision) : 1) + 1;
+      task.updatedAt = now;
+      const activityLog = pushTaskEventActivityLog(appState, caller, task, 'deleted', removedEvent, now);
+
+      let newRev = prevAppRev;
+      try {
+        newRev = stateStore.bumpStateRevision();
+        await stateStore.saveStateAtomicAsync();
+      } catch (saveErr) {
+        task.events = prevEvents;
+        task.revision = prevRevision;
+        task.updatedAt = prevUpdatedAt;
+        appState.revision = prevAppRev;
+        if (prevLogsSnapshot) {
+          appState.activityLogs = prevLogsSnapshot;
+        }
+        throw saveErr;
+      }
+
+      return res.json({
+        success: true,
+        removedEventId: req.params.eventId,
+        task,
+        activityLog,
+        revision: newRev,
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Server API] Błąd usuwania wydarzenia z zadania:', err);
+      return res.status(500).json({ error: err.message });
     }
   });
 }

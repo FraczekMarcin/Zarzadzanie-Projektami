@@ -1,5 +1,6 @@
 import { FIELD_LIMITS, hasForbiddenKeys } from './access.js';
 import { USER_ROLES } from './permissions.js';
+import { validateImportedTaskEvents } from './taskEvents.js';
 
 const USER_ROLE_SET = new Set<string>(USER_ROLES);
 
@@ -294,6 +295,7 @@ export function validateImportedState(
       shortFields: ['title', 'code', 'status', 'priority', 'type', 'cancelReason'],
       longFields: ['description', 'notes'],
       limits,
+      extraCheck: (task, label) => validateImportedTaskEvents(task.events, label),
     });
     if (err) return { ok: false, error: err };
   }

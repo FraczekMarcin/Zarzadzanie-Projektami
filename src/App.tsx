@@ -771,6 +771,9 @@ export default function App() {
     handleReparentTask,
     rescheduleTaskOnServer,
     handleAddComment,
+    handleAddTaskEvent,
+    handleUpdateTaskEvent,
+    handleDeleteTaskEvent,
   } = useTaskActions({
     tasks,
     setTasks,
@@ -783,6 +786,7 @@ export default function App() {
     selectedTaskDetail,
     setSelectedTaskDetail,
     setComments,
+    setActivityLogs,
     setIsAuthenticated,
     setNotificationToast,
     applyRevision,
@@ -2669,6 +2673,9 @@ export default function App() {
             onUpdateProgress={handleUpdateProgress}
             onUpdateTaskFields={handleUpdateTaskFields}
             onAddComment={handleAddComment}
+            onAddTaskEvent={handleAddTaskEvent}
+            onUpdateTaskEvent={handleUpdateTaskEvent}
+            onDeleteTaskEvent={handleDeleteTaskEvent}
             comments={comments}
             activityLogs={activityLogs}
             onNavigateToTask={handleSelectTask}

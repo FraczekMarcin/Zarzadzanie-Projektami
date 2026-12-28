@@ -466,6 +466,44 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
         });
         if (!customTaskRes.ok) return { step: 'customTask', status: customTaskRes.status };
 
+        const uzgodnieniaRes = await fetch('/api/tasks', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            projectId,
+            title: 'Uzgodnienia referencyjne A11y',
+            type: 'uzgodnienia',
+            status: 'in_progress',
+            priority: 'normal',
+            startDate: '2026-04-05',
+            dueDate: '2026-04-20',
+            durationDays: 15,
+            progress: 30,
+          }),
+        });
+        if (!uzgodnieniaRes.ok) return { step: 'uzgodnieniaTask', status: uzgodnieniaRes.status };
+        const uzgData = await uzgodnieniaRes.json();
+        const uzgEventRes = await fetch(`/api/tasks/${uzgData.task.id}/events`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'If-Match': String(uzgData.task.revision ?? 1),
+          },
+          body: JSON.stringify({
+            kind: 'pismo',
+            date: '2026-04-12',
+            title: 'Wezwanie referencyjne A11y',
+            description: 'Proszę o uzupełnienie załącznika graficznego.',
+            officer: 'Anna Nowak',
+            phone: '+48 500 200 300',
+            email: 'anna.nowak@urzad.pl',
+            expectedRevision: uzgData.task.revision ?? 1,
+          }),
+        });
+        if (!uzgEventRes.ok) return { step: 'uzgodnieniaEvent', status: uzgEventRes.status };
+
         return { step: 'ok', status: 201 };
       },
       { parentId: refTaskId, projectId: refProjectId }
@@ -787,6 +825,15 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
       await scanView(page, scanResults, 'task-detail', 'Szczegóły zadania', theme);
       await drawer.getByRole('button', { name: 'Zamknij szczegóły zadania' }).click();
       await expect(drawer).toHaveCount(0);
+
+      // 3b. Szczegóły zadania typu uzgodnienia z sekcją Wydarzenia (P177)
+      await page.getByRole('button', { name: 'Uzgodnienia referencyjne A11y', exact: true }).click();
+      const eventsDrawer = page.getByRole('dialog', { name: 'Uzgodnienia referencyjne A11y' });
+      await expect(eventsDrawer).toBeVisible();
+      await expect(eventsDrawer.getByTestId('task-events-section')).toBeVisible();
+      await scanView(page, scanResults, 'task-detail-events', 'Szczegóły zadania: Wydarzenia', theme);
+      await eventsDrawer.getByRole('button', { name: 'Zamknij szczegóły zadania' }).click();
+      await expect(eventsDrawer).toHaveCount(0);
 
       // 4. Okno zadania (TaskModal)
       await page.getByRole('button', { name: 'Nowe zadanie' }).first().click();

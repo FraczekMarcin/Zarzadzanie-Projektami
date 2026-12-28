@@ -1,0 +1,181 @@
+import React, { useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Mail } from 'lucide-react';
+import type { Project, Task, TaskStatusOption } from '../types';
+import {
+  formatTaskEventTooltipPreview,
+  getTaskEventKindLabel,
+} from '../utils/taskEvents';
+import {
+  formatWaitingTaskDeadlineText,
+  getTaskStatusMeta,
+  isTaskCancelled,
+} from '../utils/taskMeta';
+import { formatTaskCancelledDate } from '../utils/taskCancelUi';
+import { getProjectDisplayName } from '../utils/projectMeta';
+
+export interface GanttTooltipAnchor {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+interface GanttTaskTooltipProps {
+  task: Task;
+  project?: Project;
+  taskStatuses?: readonly TaskStatusOption[];
+  lockLabel?: string | null;
+  anchorRect: GanttTooltipAnchor;
+  tooltipId: string;
+}
+
+const VIEWPORT_PADDING = 10;
+const ANCHOR_GAP = 8;
+
+export const GanttTaskTooltip: React.FC<GanttTaskTooltipProps> = ({
+  task,
+  project,
+  taskStatuses,
+  lockLabel,
+  anchorRect,
+  tooltipId,
+}) => {
+  const tooltipRef = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<{ left: number; top: number }>({
+    left: Math.max(VIEWPORT_PADDING, anchorRect.left),
+    top: Math.max(VIEWPORT_PADDING, anchorRect.bottom + ANCHOR_GAP),
+  });
+
+  const isCancelled = isTaskCancelled(task);
+  const isWaiting = task.status === 'waiting';
+  const statusLabel = getTaskStatusMeta(task.status, taskStatuses).label;
+  const eventPreview = formatTaskEventTooltipPreview(task.events, 3);
+
+  useLayoutEffect(() => {
+    const el = tooltipRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    let left = anchorRect.left;
+    if (left + rect.width > vw - VIEWPORT_PADDING) {
+      left = Math.max(VIEWPORT_PADDING, vw - VIEWPORT_PADDING - rect.width);
+    }
+    if (left < VIEWPORT_PADDING) {
+      left = VIEWPORT_PADDING;
+    }
+
+    let top = anchorRect.bottom + ANCHOR_GAP;
+    if (top + rect.height > vh - VIEWPORT_PADDING) {
+      const aboveTop = anchorRect.top - ANCHOR_GAP - rect.height;
+      if (aboveTop >= VIEWPORT_PADDING) {
+        top = aboveTop;
+      } else {
+        top = Math.max(VIEWPORT_PADDING, vh - VIEWPORT_PADDING - rect.height);
+      }
+    }
+
+    setPosition({ left, top });
+  }, [anchorRect, task.id, eventPreview.totalCount]);
+
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      ref={tooltipRef}
+      id={tooltipId}
+      role="tooltip"
+      data-testid="gantt-task-tooltip"
+      style={{ left: position.left, top: position.top }}
+      className="fixed z-[70] pointer-events-none w-[min(340px,calc(100vw-20px))] rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xl p-3 text-xs space-y-2"
+    >
+      <div className="space-y-0.5">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <span className="font-mono text-[11px] font-bold text-sky-800 dark:text-sky-300 mr-1.5">
+              {task.code}
+            </span>
+            <span className="font-semibold break-words">{task.title}</span>
+          </div>
+          <span className="font-mono tabular-nums text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 shrink-0">
+            {task.progress ?? 0}%
+          </span>
+        </div>
+        {project && (
+          <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+            [{project.key}] {getProjectDisplayName(project)}
+          </p>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-700 dark:text-slate-300 border-t border-slate-200 dark:border-slate-700 pt-1.5">
+        <span>
+          Status: <strong className="text-slate-900 dark:text-white">{statusLabel}</strong>
+        </span>
+        {isCancelled ? (
+          <span>Anulowano {formatTaskCancelledDate(task)}</span>
+        ) : isWaiting ? (
+          <span>{formatWaitingTaskDeadlineText(task.durationDays)}</span>
+        ) : (
+          <span className="font-mono tabular-nums">
+            {task.startDate || '—'} → {task.dueDate || '—'} ({task.durationDays || 1}d)
+          </span>
+        )}
+        {lockLabel && (
+          <span className="text-amber-800 dark:text-amber-300 font-medium">{lockLabel}</span>
+        )}
+      </div>
+
+      {eventPreview.totalCount > 0 && (
+        <div
+          data-testid="gantt-task-tooltip-events"
+          className="border-t border-orange-200 dark:border-orange-800/80 pt-2 space-y-1.5"
+        >
+          <div className="flex items-center gap-1.5 text-[11px] font-bold text-orange-900 dark:text-orange-300">
+            <Mail className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Wydarzenia ({eventPreview.totalCount})</span>
+          </div>
+          <ul className="space-y-1.5">
+            {eventPreview.items.map((ev) => (
+              <li
+                key={ev.id}
+                data-testid="gantt-task-tooltip-event-item"
+                className="rounded border border-orange-200/80 dark:border-orange-800/70 bg-orange-50/70 dark:bg-orange-950/40 px-2 py-1.5 space-y-0.5 text-[11px]"
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
+                    {ev.date}
+                  </span>
+                  <span className="font-semibold text-orange-900 dark:text-orange-200">
+                    {getTaskEventKindLabel(ev.kind)}
+                  </span>
+                </div>
+                <p className="font-semibold text-slate-900 dark:text-white break-words">
+                  {ev.title}
+                </p>
+                {(ev.officer || ev.phone || ev.email) && (
+                  <div className="text-[10px] text-slate-700 dark:text-slate-300 space-y-0.5">
+                    {ev.officer && <div>Prowadzący: {ev.officer}</div>}
+                    {ev.phone && <div>Tel.: {ev.phone}</div>}
+                    {ev.email && <div className="break-all">E-mail: {ev.email}</div>}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+          {eventPreview.remainingCount > 0 && (
+            <p
+              data-testid="gantt-task-tooltip-events-more"
+              className="text-[11px] font-semibold text-orange-900 dark:text-orange-300"
+            >
+              + {eventPreview.remainingCount} więcej
+            </p>
+          )}
+        </div>
+      )}
+    </div>,
+    document.body
+  );
+};

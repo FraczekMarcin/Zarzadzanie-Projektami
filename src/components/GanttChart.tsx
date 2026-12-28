@@ -22,6 +22,7 @@ import {
   Gavel,
   Pause,
   Play,
+  Mail,
 } from 'lucide-react';
 import { isApproachingOfficialDeadline, getBusinessDaysRemaining } from '../utils/businessDays';
 import { getTodayIso, parseIsoDate } from '../utils/today';
@@ -91,6 +92,12 @@ import {
   type ProjectCompanyFilter,
 } from '../utils/projectFilters';
 import { WorkspaceFilterEmptyState } from './projects/WorkspaceFilterEmptyState';
+import { GanttTaskTooltip, type GanttTooltipAnchor } from './GanttTaskTooltip';
+import {
+  getTaskEventKindLabel,
+  groupTaskEventsByDate,
+  isValidEventDate,
+} from '../utils/taskEvents';
 
 const TENDER_BLINK_PAUSED_STORAGE_KEY = 'zp_gantt_tender_blink_paused';
 const TENDER_SHORT_LABELS: Record<TenderScheduleDateKind, string> = {
@@ -231,6 +238,31 @@ export const GanttChart: React.FC<GanttChartProps> = ({
     null
   );
   const contractorHighlightTimerRef = useRef<number | null>(null);
+  const [taskTooltip, setTaskTooltip] = useState<{
+    taskId: string;
+    anchorRect: GanttTooltipAnchor;
+  } | null>(null);
+  const taskTooltipId = 'gantt-active-task-tooltip';
+  const showTaskTooltip = useCallback((taskId: string, el: HTMLElement | null) => {
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setTaskTooltip({
+      taskId,
+      anchorRect: {
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
+      },
+    });
+  }, []);
+  const hideTaskTooltip = useCallback((taskId?: string) => {
+    setTaskTooltip((prev) => {
+      if (!prev) return null;
+      if (taskId && prev.taskId !== taskId) return prev;
+      return null;
+    });
+  }, []);
   const [fetchedTenderItems, setFetchedTenderItems] = useState<TenderScheduleItem[]>([]);
   const [tenderBlinkPaused, setTenderBlinkPaused] = useState<boolean>(() =>
     readTenderBlinkPausedPreference()
@@ -536,6 +568,15 @@ export const GanttChart: React.FC<GanttChartProps> = ({
         const e = parseIsoDate(t.dueDate);
         if (e < earliest) earliest = e;
         if (e > latest) latest = e;
+      }
+      if (Array.isArray(t.events)) {
+        t.events.forEach((ev) => {
+          if (ev && isValidEventDate(ev.date)) {
+            const evDate = parseIsoDate(ev.date);
+            if (evDate < earliest) earliest = evDate;
+            if (evDate > latest) latest = evDate;
+          }
+        });
       }
     });
 
@@ -1452,6 +1493,32 @@ export const GanttChart: React.FC<GanttChartProps> = ({
 
   const isDragging = Boolean(dragOverlay || contractorDragOverlay);
 
+  useEffect(() => {
+    if (isDragging) {
+      setTaskTooltip(null);
+    }
+  }, [isDragging]);
+
+  useEffect(() => {
+    if (!taskTooltip) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setTaskTooltip(null);
+      }
+    };
+    const handleScrollOrResize = () => {
+      setTaskTooltip(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', handleScrollOrResize);
+    window.addEventListener('scroll', handleScrollOrResize, true);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', handleScrollOrResize);
+      window.removeEventListener('scroll', handleScrollOrResize, true);
+    };
+  }, [taskTooltip]);
+
   const handleTaskItemFocus = (e: React.FocusEvent<HTMLElement>) => {
     const el = e.currentTarget;
     if (typeof el.scrollIntoView === 'function') {
@@ -1657,6 +1724,17 @@ export const GanttChart: React.FC<GanttChartProps> = ({
             <div className="flex items-center gap-1.5">
               <span className="w-3.5 h-3 rounded bg-rose-100 dark:bg-rose-950/60 border border-rose-400 dark:border-rose-800 animate-official-deadline inline-block" aria-hidden="true" />
               <span className="font-semibold text-rose-700 dark:text-rose-400">Termin urzędowy (alarm ≤ 3 dni robocze)</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span
+                className="w-4 h-4 rounded bg-orange-700 border border-orange-800 dark:border-orange-300 inline-flex items-center justify-center shrink-0"
+                aria-hidden="true"
+              >
+                <Mail className="w-2.5 h-2.5 text-white" aria-hidden="true" />
+              </span>
+              <span className="text-orange-950 dark:text-orange-200 font-medium">
+                Wydarzenie (np. pismo)
+              </span>
             </div>
             {canViewContractors && (
               <>
@@ -2578,14 +2656,25 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                         tabIndex={0}
                         data-testid="gantt-task-cell"
                         style={{ scrollMarginTop: HEADER_HEIGHT, scrollMarginBottom: 8 }}
-                        onFocus={handleTaskItemFocus}
-                        onClick={() => onSelectTask(task)}
+                        onMouseEnter={(e) => showTaskTooltip(task.id, e.currentTarget)}
+                        onMouseLeave={() => hideTaskTooltip(task.id)}
+                        onFocus={(e) => {
+                          handleTaskItemFocus(e);
+                          showTaskTooltip(task.id, e.currentTarget);
+                        }}
+                        onBlur={() => hideTaskTooltip(task.id)}
+                        onClick={() => {
+                          hideTaskTooltip(task.id);
+                          onSelectTask(task);
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
+                            hideTaskTooltip(task.id);
                             onSelectTask(task);
                           }
                         }}
+                        aria-describedby={taskTooltip?.taskId === task.id ? taskTooltipId : undefined}
                         aria-label={`Zadanie ${task.code}: ${task.title}`}
                         className={`w-full h-full px-3 flex items-center justify-between cursor-pointer transition-colors ${
                           isCancelled
@@ -2755,13 +2844,22 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                           className={`absolute z-10 -ml-3 flex items-center cursor-pointer group/bar ${
                             isOfficialWarning ? 'animate-official-deadline rounded' : ''
                           }`}
-                          onClick={() => onSelectTask(task)}
+                          onMouseEnter={(e) => showTaskTooltip(task.id, e.currentTarget)}
+                          onMouseLeave={() => hideTaskTooltip(task.id)}
+                          onFocus={(e) => showTaskTooltip(task.id, e.currentTarget)}
+                          onBlur={() => hideTaskTooltip(task.id)}
+                          onClick={() => {
+                            hideTaskTooltip(task.id);
+                            onSelectTask(task);
+                          }}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
+                              hideTaskTooltip(task.id);
                               onSelectTask(task);
                             }
                           }}
+                          aria-describedby={taskTooltip?.taskId === task.id ? taskTooltipId : undefined}
                           aria-disabled={isLocked || isCancelled ? 'true' : undefined}
                           data-locked={lockReason ?? undefined}
                           title={
@@ -2853,19 +2951,30 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                             onPointerMove={canDrag ? handleBarPointerMove : undefined}
                             onPointerUp={canDrag ? handleBarPointerUp : undefined}
                             onPointerCancel={canDrag ? handleBarPointerCancel : undefined}
+                            onMouseEnter={(e) => {
+                              if (!isDragging) showTaskTooltip(task.id, e.currentTarget);
+                            }}
+                            onMouseLeave={() => hideTaskTooltip(task.id)}
+                            onFocus={(e) => {
+                              if (!isDragging) showTaskTooltip(task.id, e.currentTarget);
+                            }}
+                            onBlur={() => hideTaskTooltip(task.id)}
                             onClick={() => {
                               if (suppressClickTaskIdRef.current === task.id) {
                                 suppressClickTaskIdRef.current = null;
                                 return;
                               }
+                              hideTaskTooltip(task.id);
                               onSelectTask(task);
                             }}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault();
+                                hideTaskTooltip(task.id);
                                 onSelectTask(task);
                               }
                             }}
+                            aria-describedby={taskTooltip?.taskId === task.id ? taskTooltipId : undefined}
                             aria-label={
                               lockBarLabel
                                 ? `Pasek zadania ${task.code}: ${task.title} (${lockBarLabel})`
@@ -3031,8 +3140,85 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                         </div>
                       )}
 
-                      {/* Project name information on hover */}
-                      {taskProject && !isDragging && (
+                      {/* Znaczniki wydarzeń zadania (np. pisma, uzupełnienia) — kształt koperty, nieprzeciągalne */}
+                      {Array.isArray(task.events) &&
+                        task.events.length > 0 &&
+                        groupTaskEventsByDate(task.events).map((group) => {
+                          const evIdx = daysList.findIndex((d) => d.dateStr === group.date);
+                          const evOffset =
+                            evIdx !== -1
+                              ? evIdx
+                              : Math.max(
+                                  0,
+                                  Math.floor(
+                                    (parseIsoDate(group.date).getTime() - minDate.getTime()) /
+                                      (1000 * 60 * 60 * 24)
+                                  )
+                                );
+                          const evLeftPercent =
+                            totalDays > 0
+                              ? Math.min(99.5, Math.max(0.5, ((evOffset + 0.5) / totalDays) * 100))
+                              : 0;
+                          const firstEv = group.events[0];
+                          const markerAriaLabel =
+                            group.events.length > 1
+                              ? `Wydarzenia (${group.events.length}) w dniu ${group.date} dla zadania ${task.code}: ${firstEv.title}`
+                              : `Wydarzenie (${getTaskEventKindLabel(firstEv.kind)}) w dniu ${group.date} dla zadania ${task.code}: ${firstEv.title}`;
+
+                          return (
+                            <button
+                              key={`${task.id}-ev-${group.date}`}
+                              type="button"
+                              data-testid="gantt-task-event-marker"
+                              data-task-id={task.id}
+                              data-event-date={group.date}
+                              data-event-count={String(group.events.length)}
+                              data-draggable="false"
+                              draggable={false}
+                              aria-label={markerAriaLabel}
+                              aria-describedby={
+                                taskTooltip?.taskId === task.id ? taskTooltipId : undefined
+                              }
+                              style={{ left: `${evLeftPercent}%` }}
+                              onPointerDown={(e) => {
+                                e.stopPropagation();
+                              }}
+                              onPointerMove={(e) => {
+                                e.stopPropagation();
+                              }}
+                              onPointerUp={(e) => {
+                                e.stopPropagation();
+                              }}
+                              onMouseEnter={(e) => {
+                                if (!isDragging) showTaskTooltip(task.id, e.currentTarget);
+                              }}
+                              onMouseLeave={() => hideTaskTooltip(task.id)}
+                              onFocus={(e) => {
+                                if (!isDragging) showTaskTooltip(task.id, e.currentTarget);
+                              }}
+                              onBlur={() => hideTaskTooltip(task.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                hideTaskTooltip(task.id);
+                                onSelectTask(task);
+                              }}
+                              className="absolute z-30 -translate-x-1/2 top-1/2 -translate-y-1/2 w-6 h-5 rounded bg-orange-700 hover:bg-orange-800 text-white border-2 border-white dark:border-slate-900 ring-1 ring-orange-800/70 dark:ring-orange-300/70 shadow-md flex items-center justify-center cursor-pointer focus:outline-none focus:ring-2 focus:ring-sky-500 transition-transform hover:scale-110"
+                            >
+                              <Mail className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              {group.events.length > 1 && (
+                                <span
+                                  aria-hidden="true"
+                                  className="absolute -top-2 -right-2 min-w-[14px] h-[14px] px-0.5 rounded-full bg-slate-900 dark:bg-orange-100 text-white dark:text-slate-900 text-[9px] font-bold leading-[14px] text-center border border-white dark:border-slate-900"
+                                >
+                                  {group.events.length}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+
+                      {/* Project name information on hover (ukryte, gdy aktywna bogata chmurka zadania) */}
+                      {taskProject && !isDragging && taskTooltip?.taskId !== task.id && (
                         <div
                           style={{ left: `${leftPercent + widthPercent}%` }}
                           className="absolute ml-2 hidden group-hover:flex items-center gap-1.5 z-20 pointer-events-none"
@@ -3064,6 +3250,24 @@ export const GanttChart: React.FC<GanttChartProps> = ({
           </div>
         </div>
       </ScrollRegion>
+
+      {taskTooltip && !isDragging && (() => {
+        const hoveredTask = filteredTasks.find((t) => t.id === taskTooltip.taskId);
+        if (!hoveredTask) return null;
+        const hoveredProject = projects.find((p) => p.id === hoveredTask.projectId);
+        const hoveredLockReason = isTaskLocked(hoveredTask, orderedStatuses);
+        const hoveredLockLabel = hoveredLockReason ? getTaskLockBarLabel(hoveredLockReason) : null;
+        return (
+          <GanttTaskTooltip
+            task={hoveredTask}
+            project={hoveredProject}
+            taskStatuses={orderedStatuses}
+            lockLabel={hoveredLockLabel}
+            anchorRect={taskTooltip.anchorRect}
+            tooltipId={taskTooltipId}
+          />
+        );
+      })()}
 
       {(dragOverlay || contractorDragOverlay) && (
         <div

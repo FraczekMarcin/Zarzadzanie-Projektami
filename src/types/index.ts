@@ -505,6 +505,21 @@ export interface Tender {
   revision: number;
 }
 
+export type TaskEventKind = 'pismo' | 'uzupelnienie' | 'inne';
+
+export interface TaskEvent {
+  id: string;
+  kind: TaskEventKind;
+  date: string; // YYYY-MM-DD (data otrzymania)
+  title: string;
+  description?: string;
+  officer?: string; // prowadzący
+  phone?: string;
+  email?: string;
+  createdAt: string;
+  createdBy: string;
+}
+
 export interface Task {
   id: string;
   projectId: string;
@@ -534,6 +549,7 @@ export interface Task {
   cancelledWithParentId?: string;
   tags?: string[];
   costIds?: string[]; // Powiązane koszty
+  events?: TaskEvent[]; // Wydarzenia (np. pisma, uzupełnienia)
   // Rewizja zasobu (współbieżna synchronizacja)
   revision?: number;
   createdAt: string;

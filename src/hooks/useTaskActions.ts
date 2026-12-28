@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
-import { Task, Project, User, TaskStatus, Comment } from '../types';
+import { Task, Project, User, TaskStatus, Comment, ActivityLog, TaskEvent } from '../types';
+import type { TaskEventInput } from '../utils/taskEvents';
 import { getTodayIso, addDaysIso } from '../utils/today';
 import { getTodayIsoInTimezone } from '../utils/deadlines';
 import { applyDependencyRules } from '../utils/taskDependencies';
@@ -48,6 +49,7 @@ interface UseTaskActionsParams {
   selectedTaskDetail: Task | null;
   setSelectedTaskDetail: React.Dispatch<React.SetStateAction<Task | null>>;
   setComments: React.Dispatch<React.SetStateAction<Comment[]>>;
+  setActivityLogs?: React.Dispatch<React.SetStateAction<ActivityLog[]>>;
   setIsAuthenticated: React.Dispatch<React.SetStateAction<boolean>>;
   setNotificationToast: React.Dispatch<React.SetStateAction<NotificationToast | null>>;
   applyRevision: (rev: number) => void;
@@ -84,6 +86,7 @@ export function useTaskActions({
   selectedTaskDetail,
   setSelectedTaskDetail,
   setComments,
+  setActivityLogs,
   setIsAuthenticated,
   setNotificationToast,
   applyRevision,
@@ -2136,6 +2139,134 @@ export function useTaskActions({
     }
   };
 
+  const applyTaskEventServerResponse = (taskId: string, data: any) => {
+    if (typeof data?.revision === 'number') {
+      applyRevision(data.revision);
+    }
+    if (data?.task && data.task.id) {
+      const serverTask = data.task as Task;
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? serverTask : t)));
+      setSelectedTaskDetail((prev) => (prev && prev.id === taskId ? serverTask : prev));
+    }
+    if (data?.activityLog && data.activityLog.id && setActivityLogs) {
+      const incoming = data.activityLog as ActivityLog;
+      setActivityLogs((prev) =>
+        prev.some((a) => a.id === incoming.id) ? prev : [incoming, ...prev]
+      );
+    }
+  };
+
+  const requestTaskEventMutation = async <T,>(
+    taskId: string,
+    url: string,
+    method: 'POST' | 'PATCH' | 'DELETE',
+    fallbackError: string,
+    bodyPayload: Record<string, unknown> | undefined,
+    extractData: (data: any) => T
+  ): Promise<FormSubmitResult<T>> => {
+    const currentTask = tasksRef.current.find((t) => t.id === taskId);
+    const expectedRevision =
+      currentTask && typeof currentTask.revision === 'number' ? currentTask.revision : 1;
+    try {
+      const headers: Record<string, string> = {
+        'If-Match': String(expectedRevision),
+      };
+      let body: string | undefined;
+      if (bodyPayload !== undefined) {
+        headers['Content-Type'] = 'application/json';
+        body = JSON.stringify({ ...bodyPayload, expectedRevision });
+      }
+      const res = await fetch(url, {
+        method,
+        credentials: 'same-origin',
+        headers,
+        ...(body !== undefined ? { body } : {}),
+      });
+      if (res.status === 401) {
+        const deviceAuth = await attemptSilentDeviceLogin();
+        if (!deviceAuth.ok) {
+          setIsAuthenticated(false);
+        }
+        return { ok: false, status: 401, error: 'Sesja wygasła. Zaloguj się ponownie.' };
+      }
+      if (!res.ok) {
+        if (res.status === 409) {
+          const conflict = await res.json().catch(() => ({}));
+          if (conflict?.currentTask?.id) {
+            setTasks((prev) =>
+              prev.map((t) => (t.id === taskId ? (conflict.currentTask as Task) : t))
+            );
+            setSelectedTaskDetail((prev) =>
+              prev && prev.id === taskId ? (conflict.currentTask as Task) : prev
+            );
+          }
+          if (typeof conflict?.revision === 'number') {
+            applyRevision(conflict.revision);
+          }
+          return {
+            ok: false,
+            status: 409,
+            error:
+              conflict?.error ||
+              'Zadanie zostało zmodyfikowane przez innego użytkownika. Dane zostały odświeżone.',
+          };
+        }
+        const parsed = await parseApiErrorResponse(res, fallbackError);
+        return { ok: false, status: res.status, error: parsed.error, field: parsed.field };
+      }
+      const data = await res.json();
+      applyTaskEventServerResponse(taskId, data);
+      return { ok: true, status: res.status, data: extractData(data) };
+    } catch (err) {
+      const normalized = normalizeSubmitError(err, fallbackError);
+      return { ok: false, status: 0, error: normalized.error, field: normalized.field };
+    }
+  };
+
+  const handleAddTaskEvent = async (
+    taskId: string,
+    input: TaskEventInput
+  ): Promise<FormSubmitResult<TaskEvent>> =>
+    requestTaskEventMutation(
+      taskId,
+      `/api/tasks/${encodeURIComponent(taskId)}/events`,
+      'POST',
+      'Nie udało się dodać wydarzenia na serwerze.',
+      { ...input },
+      (data) => data.event as TaskEvent
+    );
+
+  const handleUpdateTaskEvent = async (
+    taskId: string,
+    eventId: string,
+    input: TaskEventInput
+  ): Promise<FormSubmitResult<TaskEvent>> =>
+    requestTaskEventMutation(
+      taskId,
+      `/api/tasks/${encodeURIComponent(taskId)}/events/${encodeURIComponent(eventId)}`,
+      'PATCH',
+      'Nie udało się zapisać zmian wydarzenia na serwerze.',
+      { ...input },
+      (data) => data.event as TaskEvent
+    );
+
+  const handleDeleteTaskEvent = async (
+    taskId: string,
+    eventId: string
+  ): Promise<FormSubmitResult<{ removedEventId: string }>> => {
+    const currentTask = tasksRef.current.find((t) => t.id === taskId);
+    const expectedRevision =
+      currentTask && typeof currentTask.revision === 'number' ? currentTask.revision : 1;
+    return requestTaskEventMutation(
+      taskId,
+      `/api/tasks/${encodeURIComponent(taskId)}/events/${encodeURIComponent(eventId)}?expectedRevision=${encodeURIComponent(String(expectedRevision))}`,
+      'DELETE',
+      'Nie udało się usunąć wydarzenia na serwerze.',
+      undefined,
+      () => ({ removedEventId: eventId })
+    );
+  };
+
   return {
     createTaskOnServer,
     saveTaskPatchToServer,
@@ -2169,5 +2300,8 @@ export function useTaskActions({
     handleUpdateTaskFields,
     handleReparentTask,
     handleAddComment,
+    handleAddTaskEvent,
+    handleUpdateTaskEvent,
+    handleDeleteTaskEvent,
   };
 }
