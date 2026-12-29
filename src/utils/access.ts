@@ -1,3 +1,4 @@
+import { calculateDurationDays, normalizeDurationDays } from './deadlines.js';
 import type {
   PermissionConfig,
   Project,
@@ -1076,7 +1077,10 @@ export function buildNewTaskRecord(
     progress: typeof allowed.progress === 'number' ? allowed.progress : 0,
     startDate: allowed.startDate || now.slice(0, 10),
     dueDate: allowed.dueDate || now.slice(0, 10),
-    durationDays: typeof allowed.durationDays === 'number' ? allowed.durationDays : 1,
+    durationDays: normalizeDurationDays(
+      allowed.durationDays,
+      calculateDurationDays(allowed.startDate || now.slice(0, 10), allowed.dueDate || now.slice(0, 10))
+    ),
     revision: 1,
     createdAt: now,
     updatedAt: now,

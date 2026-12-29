@@ -69,15 +69,15 @@ export function cloneDraft(draft: TemplateEditorDraft): TemplateEditorDraft {
 export function computeTemplateDurationFromTasks(
   tasks: readonly TemplateTaskBlueprint[]
 ): number {
-  if (!Array.isArray(tasks) || tasks.length === 0) return 1;
-  let maxSpan = 1;
+  if (!Array.isArray(tasks) || tasks.length === 0) return 0;
+  let maxSpan = 0;
   for (const t of tasks) {
     const offset = Math.max(0, Math.round(t?.offsetDays || 0));
-    const dur = Math.max(1, Math.round(t?.durationDays || 1));
+    const dur = Math.max(0, Math.round(t?.durationDays ?? 0));
     const end = offset + dur;
     if (end > maxSpan) maxSpan = end;
   }
-  return Math.min(MAX_TEMPLATE_DAYS, Math.max(1, maxSpan));
+  return Math.min(MAX_TEMPLATE_DAYS, Math.max(0, maxSpan));
 }
 
 export function createDraftFromTemplate(template: ProjectTemplate): TemplateEditorDraft {
@@ -462,7 +462,7 @@ export function applyStartAfterPredecessor(
 
   const nextOffset = Math.min(
     MAX_TEMPLATE_DAYS,
-    Math.max(0, Math.round(pred.offsetDays || 0) + Math.max(1, Math.round(pred.durationDays || 1)))
+    Math.max(0, Math.round(pred.offsetDays || 0) + Math.max(0, Math.round(pred.durationDays ?? 0)))
   );
 
   return tasks.map((t) => {
@@ -728,7 +728,7 @@ export function computeTemplateWarningsAndStats(
 
   let totalHours = 0;
   let maxSpan = 0;
-  const projectDuration = Math.max(1, Math.round(draft.defaultDurationDays || 1));
+  const projectDuration = Math.max(0, Math.round(draft.defaultDurationDays ?? 0));
 
   for (const t of tasks) {
     if (!t.title || !t.title.trim()) {
@@ -740,11 +740,11 @@ export function computeTemplateWarningsAndStats(
     }
 
     const offset = Math.max(0, Math.round(t.offsetDays || 0));
-    const dur = Math.max(1, Math.round(t.durationDays || 1));
+    const dur = Math.max(0, Math.round(t.durationDays ?? 0));
     const end = offset + dur;
     if (end > maxSpan) maxSpan = end;
 
-    if (offset >= projectDuration || end > projectDuration) {
+    if (offset > projectDuration || end > projectDuration) {
       warnings.push({
         code: 'offset_out_of_bounds',
         taskKey: t.key,
@@ -759,7 +759,7 @@ export function computeTemplateWarningsAndStats(
 
   return {
     taskCount: tasks.length,
-    totalDurationDays: tasks.length > 0 ? Math.max(1, maxSpan) : projectDuration,
+    totalDurationDays: tasks.length > 0 ? Math.max(0, maxSpan) : projectDuration,
     totalEstimatedHours: Math.round(totalHours * 100) / 100,
     warnings,
   };

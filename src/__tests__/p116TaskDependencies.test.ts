@@ -165,17 +165,17 @@ describe('P116: Czysta logika ukończenia zadań, dat i odblokowywania następni
     expect(aAfter.status).toBe('done');
     expect(aAfter.progress).toBe(100);
     expect(aAfter.dueDate).toBe('2026-04-06');
-    expect(aAfter.durationDays).toBe(6);
+    expect(aAfter.durationDays).toBe(5);
     expect(aAfter.completedAt).toBe('2026-04-06T12:00:00.000Z');
 
     expect(bAfter.status).toBe('to_do');
     expect(bAfter.startDate).toBe('2026-04-06');
-    expect(bAfter.dueDate).toBe('2026-04-10');
+    expect(bAfter.dueDate).toBe('2026-04-11');
     expect(bAfter.durationDays).toBe(5);
 
     expect(cAfter.status).toBe('blocked');
-    expect(cAfter.startDate).toBe('2026-04-10');
-    expect(cAfter.dueDate).toBe('2026-04-12');
+    expect(cAfter.startDate).toBe('2026-04-11');
+    expect(cAfter.dueDate).toBe('2026-04-14');
     expect(cAfter.durationDays).toBe(3);
 
     expect(result.patches.has('A')).toBe(true);
@@ -211,12 +211,12 @@ describe('P116: Czysta logika ukończenia zadań, dat i odblokowywania następni
 
     expect(earlyAfter.startDate).toBe('2026-04-10');
     expect(earlyAfter.dueDate).toBe('2026-04-10');
-    expect(earlyAfter.durationDays).toBe(1);
+    expect(earlyAfter.durationDays).toBe(0);
     expect(earlyAfter.completedAt).toBe('2026-04-10T09:00:00.000Z');
 
     expect(lateAfter.startDate).toBe('2026-04-01');
     expect(lateAfter.dueDate).toBe('2026-04-10');
-    expect(lateAfter.durationDays).toBe(10);
+    expect(lateAfter.durationDays).toBe(9);
   });
 
   it('wiele zadań blokujących: startDate to najpóźniejsze dueDate, a otwarty bloker utrzymuje status blocked i przesuwa daty wprzód/wstecz', () => {
@@ -252,7 +252,7 @@ describe('P116: Czysta logika ukończenia zadań, dat i odblokowywania następni
     const cAfter1 = step1.updatedTasks.find((t) => t.id === 'C')!;
     expect(cAfter1.status).toBe('blocked');
     expect(cAfter1.startDate).toBe('2026-04-08');
-    expect(cAfter1.dueDate).toBe('2026-04-12');
+    expect(cAfter1.dueDate).toBe('2026-04-13');
 
     // Następnie B2 kończy się później niż planowano (2026-04-15), a B1 ma dueDate 2026-04-05 -> C odblokowuje się na 2026-04-15
     const b1Closed = step1.updatedTasks.find((t) => t.id === 'B1')!;
@@ -264,7 +264,7 @@ describe('P116: Czysta logika ukończenia zadań, dat i odblokowywania następni
     const cAfter2 = step2.updatedTasks.find((t) => t.id === 'C')!;
     expect(cAfter2.status).toBe('to_do');
     expect(cAfter2.startDate).toBe('2026-04-15');
-    expect(cAfter2.dueDate).toBe('2026-04-19');
+    expect(cAfter2.dueDate).toBe('2026-04-20');
   });
 
   it('ponowne otwarcie zadania czyści completedAt i nie zmienia dueDate; używa też domyślnego durationDays = 7 przy braku pola', () => {
@@ -283,6 +283,14 @@ describe('P116: Czysta logika ukończenia zadań, dat i odblokowywania następni
       blockingTaskIds: ['DONE2'],
       startDate: '2026-04-01',
       dueDate: '2026-04-02',
+      durationDays: undefined as any,
+    });
+    const dependentZeroDuration = makeTask({
+      id: 'B0',
+      status: 'blocked',
+      blockingTaskIds: ['DONE2'],
+      startDate: '2026-04-01',
+      dueDate: '2026-04-01',
       durationDays: 0,
     });
     const done2 = makeTask({
@@ -293,20 +301,25 @@ describe('P116: Czysta logika ukończenia zadań, dat i odblokowywania następni
       completedAt: '2026-04-10T10:00:00.000Z',
     });
 
-    const res = applyDependencyRules([reopenedInput, done2, dependentNoDuration], {
+    const res = applyDependencyRules([reopenedInput, done2, dependentNoDuration, dependentZeroDuration], {
       today: '2026-04-12',
-      previousTasks: [prevDone, done2, dependentNoDuration],
+      previousTasks: [prevDone, done2, dependentNoDuration, dependentZeroDuration],
     });
 
     const aAfter = res.updatedTasks.find((t) => t.id === 'A')!;
     const bAfter = res.updatedTasks.find((t) => t.id === 'B')!;
+    const b0After = res.updatedTasks.find((t) => t.id === 'B0')!;
 
     expect(aAfter.completedAt).toBeUndefined();
     expect(aAfter.dueDate).toBe('2026-04-07');
     expect(bAfter.status).toBe('to_do');
     expect(bAfter.startDate).toBe('2026-04-10');
-    expect(bAfter.dueDate).toBe('2026-04-16');
+    expect(bAfter.dueDate).toBe('2026-04-17');
     expect(bAfter.durationDays).toBe(7);
+    expect(b0After.status).toBe('to_do');
+    expect(b0After.startDate).toBe('2026-04-10');
+    expect(b0After.dueDate).toBe('2026-04-10');
+    expect(b0After.durationDays).toBe(0);
   });
 
   it('własny stan zamknięty z statuses (isClosed: true) zamyka zadanie i odblokowuje następniki', () => {
@@ -344,7 +357,7 @@ describe('P116: Czysta logika ukończenia zadań, dat i odblokowywania następni
     expect(res.updatedTasks.find((t) => t.id === 'A')?.completedAt).toBeTruthy();
     expect(res.updatedTasks.find((t) => t.id === 'B')?.status).toBe('to_do');
     expect(res.updatedTasks.find((t) => t.id === 'B')?.startDate).toBe('2026-04-08');
-    expect(res.updatedTasks.find((t) => t.id === 'B')?.dueDate).toBe('2026-04-11');
+    expect(res.updatedTasks.find((t) => t.id === 'B')?.dueDate).toBe('2026-04-12');
   });
 
   it('respektuje wyjątki: waiting, już zamknięte, cancelled, oraz nie zmienia statusu rodzica wg jego blokujących', () => {
@@ -466,11 +479,11 @@ describe('P116: Czysta logika ukończenia zadań, dat i odblokowywania następni
 
     const resMonth = applyDependencyRules([aMonth, bMonth], { today: '2026-01-30' });
     expect(resMonth.updatedTasks.find((t) => t.id === 'BM')?.startDate).toBe('2026-01-30');
-    expect(resMonth.updatedTasks.find((t) => t.id === 'BM')?.dueDate).toBe('2026-02-03');
+    expect(resMonth.updatedTasks.find((t) => t.id === 'BM')?.dueDate).toBe('2026-02-04');
 
     const resYear = applyDependencyRules([aYear, bYear], { today: '2026-12-30' });
     expect(resYear.updatedTasks.find((t) => t.id === 'BY')?.startDate).toBe('2026-12-30');
-    expect(resYear.updatedTasks.find((t) => t.id === 'BY')?.dueDate).toBe('2027-01-03');
+    expect(resYear.updatedTasks.find((t) => t.id === 'BY')?.dueDate).toBe('2027-01-04');
 
     // Północ w Europe/Warsaw (22:30 UTC w lecie to 00:30 następnego dnia w Warszawie!)
     const summerMidnightUtc = new Date('2026-07-01T22:30:00.000Z');
@@ -485,7 +498,7 @@ describe('P116: Czysta logika ukończenia zadań, dat i odblokowywania następni
       now: summerMidnightUtc,
     });
     expect(resWarsaw.updatedTasks[0].dueDate).toBe('2026-07-02');
-    expect(calculateDaysBetween('2026-06-25', '2026-07-02')).toBe(8);
+    expect(calculateDaysBetween('2026-06-25', '2026-07-02')).toBe(7);
   });
 
   it('automatyczne ukończenie rodzica i zagnieżdżonych rodziców ustawia max(dueDate podzadań) oraz ogranicza events do 20', () => {
@@ -526,19 +539,21 @@ describe('P116: Czysta logika ukończenia zadań, dat i odblokowywania następni
       dueDate: '2026-05-01',
     });
 
-    // S2 kończy się dzisiaj (2026-04-08), ale S1 był zakończony 2026-04-12 -> P i GP dostają dueDate = 2026-04-12!
+    // S2 właśnie przechodzi na done — P180 wymaga przejścia ze stanu "nie wszystkie ukończone" na "wszystkie ukończone"
+    const s2Prev = { ...s2, status: 'in_progress' as const, progress: 50 };
     const res = applyDependencyRules([grandParent, parent, s1, s2, s3Cancelled], {
       today: '2026-04-08',
+      previousTasks: [grandParent, parent, s1, s2Prev, s3Cancelled],
     });
     const pAfter = res.updatedTasks.find((t) => t.id === 'P')!;
     const gpAfter = res.updatedTasks.find((t) => t.id === 'GP')!;
 
     expect(pAfter.status).toBe('done');
     expect(pAfter.dueDate).toBe('2026-04-12');
-    expect(pAfter.durationDays).toBe(12);
+    expect(pAfter.durationDays).toBe(11);
     expect(gpAfter.status).toBe('done');
     expect(gpAfter.dueDate).toBe('2026-04-12');
-    expect(gpAfter.durationDays).toBe(12);
+    expect(gpAfter.durationDays).toBe(11);
 
     // Limit 20 zdarzeń
     const chainTasks: Task[] = [
@@ -728,11 +743,11 @@ describe('P116: Integracja API zadań (/api/tasks), SSE, uprawnień oraz importu
       expect(affectedC).toBeTruthy();
       expect(affectedB.status).toBe('to_do');
       expect(affectedB.startDate).toBe(todayIso);
-      expect(affectedB.dueDate).toBe(addCalendarDaysIso(todayIso, 4));
+      expect(affectedB.dueDate).toBe(addCalendarDaysIso(todayIso, 5));
       expect(affectedB.revision).toBe((b.revision || 1) + 1);
       expect(affectedC.status).toBe('blocked');
-      expect(affectedC.startDate).toBe(addCalendarDaysIso(todayIso, 4));
-      expect(affectedC.dueDate).toBe(addCalendarDaysIso(todayIso, 6));
+      expect(affectedC.startDate).toBe(addCalendarDaysIso(todayIso, 5));
+      expect(affectedC.dueDate).toBe(addCalendarDaysIso(todayIso, 8));
       expect(affectedC.revision).toBe((c.revision || 1) + 1);
       expect(Array.isArray(patchJson.events) && patchJson.events.length).toBeGreaterThanOrEqual(2);
 
@@ -755,7 +770,7 @@ describe('P116: Integracja API zadań (/api/tasks), SSE, uprawnień oraz importu
       const diskC = diskState.tasks.find((t: Task) => t.id === c.id);
       expect(diskB.status).toBe('to_do');
       expect(diskB.startDate).toBe(todayIso);
-      expect(diskC.startDate).toBe(addCalendarDaysIso(todayIso, 4));
+      expect(diskC.startDate).toBe(addCalendarDaysIso(todayIso, 5));
     } finally {
       sseController.abort();
     }

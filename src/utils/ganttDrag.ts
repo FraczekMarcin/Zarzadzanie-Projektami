@@ -1,5 +1,5 @@
 import type { Task, TaskStatusOption } from '../types/index.js';
-import { addCalendarDaysIso, diffCalendarDays } from './deadlines.js';
+import { addCalendarDaysIso, calculateDurationDays, diffCalendarDays } from './deadlines.js';
 import {
   getContractorOrderSkipReasonLabel,
   getTaskSkipReasonLabel,
@@ -87,8 +87,8 @@ export function pixelsToDeltaDays(deltaPx: number, dayWidthPx: number): number {
 /**
  * Computes snapped start/due dates for a Gantt bar drag operation.
  * - 'move': shifts both start and due by deltaDays, keeping duration.
- * - 'resize-start': moves startDate, clamped to <= dueDate (min 1 day).
- * - 'resize-end': moves dueDate, clamped to >= startDate (min 1 day).
+ * - 'resize-start': moves startDate, clamped to <= dueDate (min 0 days).
+ * - 'resize-end': moves dueDate, clamped to >= startDate (min 0 days).
  */
 export function computeDraggedDateRange(
   originStartDate: string,
@@ -102,7 +102,7 @@ export function computeDraggedDateRange(
     return {
       startDate: safeStart,
       dueDate: safeDue,
-      durationDays: 1,
+      durationDays: 0,
       deltaDays: 0,
     };
   }
@@ -112,7 +112,7 @@ export function computeDraggedDateRange(
   if (mode === 'move') {
     const startDate = addCalendarDaysIso(safeStart, delta);
     const dueDate = addCalendarDaysIso(safeDue, delta);
-    const durationDays = Math.max(1, (diffCalendarDays(dueDate, startDate) ?? 0) + 1);
+    const durationDays = calculateDurationDays(startDate, dueDate);
     return { startDate, dueDate, durationDays, deltaDays: delta };
   }
 
@@ -120,7 +120,7 @@ export function computeDraggedDateRange(
     const candidateStart = addCalendarDaysIso(safeStart, delta);
     const startDate = candidateStart > safeDue ? safeDue : candidateStart;
     const effectiveDelta = diffCalendarDays(startDate, safeStart) ?? 0;
-    const durationDays = Math.max(1, (diffCalendarDays(safeDue, startDate) ?? 0) + 1);
+    const durationDays = calculateDurationDays(startDate, safeDue);
     return { startDate, dueDate: safeDue, durationDays, deltaDays: effectiveDelta };
   }
 
@@ -128,7 +128,7 @@ export function computeDraggedDateRange(
   const candidateDue = addCalendarDaysIso(safeDue, delta);
   const dueDate = candidateDue < safeStart ? safeStart : candidateDue;
   const effectiveDelta = diffCalendarDays(dueDate, safeDue) ?? 0;
-  const durationDays = Math.max(1, (diffCalendarDays(dueDate, safeStart) ?? 0) + 1);
+  const durationDays = calculateDurationDays(safeStart, dueDate);
   return { startDate: safeStart, dueDate, durationDays, deltaDays: effectiveDelta };
 }
 
@@ -208,7 +208,7 @@ export function buildGanttReschedulePreview(
     isValidIsoDate(startTrimmed) && isValidIsoDate(dueTrimmed)
       ? diffCalendarDays(dueTrimmed, startTrimmed)
       : null;
-  const durationDays = diff !== null && diff >= 0 ? diff + 1 : null;
+  const durationDays = diff !== null && diff >= 0 ? diff : null;
 
   return {
     changes: plan.changes,

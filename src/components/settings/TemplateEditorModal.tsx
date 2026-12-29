@@ -529,7 +529,7 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
       typeId: draft.typeId,
       description: draft.description.trim(),
       defaultDurationDays: draft.durationManualOverride
-        ? Math.max(1, Math.min(MAX_TEMPLATE_DAYS, Math.round(draft.defaultDurationDays || 1)))
+        ? Math.max(0, Math.min(MAX_TEMPLATE_DAYS, Number.isFinite(draft.defaultDurationDays) ? Math.round(draft.defaultDurationDays) : 0))
         : computeTemplateDurationFromTasks(draft.tasks),
       defaultPriority: draft.defaultPriority,
       ...(draft.defaultBudget.trim() ? { defaultBudget: draft.defaultBudget.trim() } : {}),
@@ -801,7 +801,7 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
                   <input
                     id={`${uid}-dur`}
                     type="number"
-                    min={1}
+                    min={0}
                     max={MAX_TEMPLATE_DAYS}
                     disabled={!draft.durationManualOverride}
                     value={
@@ -810,7 +810,8 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
                         : computeTemplateDurationFromTasks(draft.tasks)
                     }
                     onChange={(e) => {
-                      const val = Math.max(1, Math.min(MAX_TEMPLATE_DAYS, Math.round(Number(e.target.value) || 1)));
+                      const parsed = Number(e.target.value);
+                      const val = Math.max(0, Math.min(MAX_TEMPLATE_DAYS, Number.isFinite(parsed) ? Math.round(parsed) : 0));
                       commitDraft((curr) => ({
                         ...curr,
                         durationManualOverride: true,
@@ -1171,11 +1172,12 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
                         <input
                           id={`${uid}-t-dur`}
                           type="number"
-                          min={1}
+                          min={0}
                           max={MAX_TEMPLATE_DAYS}
                           value={selectedTask.durationDays}
                           onChange={(e) => {
-                            const val = Math.max(1, Math.min(MAX_TEMPLATE_DAYS, Math.round(Number(e.target.value) || 1)));
+                            const parsed = Number(e.target.value);
+                            const val = Math.max(0, Math.min(MAX_TEMPLATE_DAYS, Number.isFinite(parsed) ? Math.round(parsed) : 0));
                             updateSelectedTask((t) => ({ ...t, durationDays: val }));
                           }}
                           className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white px-2.5 py-1.5 font-mono"

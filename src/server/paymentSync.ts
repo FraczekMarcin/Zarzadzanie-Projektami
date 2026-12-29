@@ -533,7 +533,7 @@ function syncItemToScheduledTask(
   if (shouldSyncDate && nextDue && (task.startDate !== nextDue || task.dueDate !== nextDue)) {
     task.startDate = nextDue;
     task.dueDate = nextDue;
-    task.durationDays = 1;
+    task.durationDays = 0;
     modified = true;
   }
 

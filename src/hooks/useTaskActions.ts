@@ -2,7 +2,11 @@ import React, { useRef, useState } from 'react';
 import { Task, Project, User, TaskStatus, Comment, ActivityLog, TaskEvent } from '../types';
 import type { TaskEventInput } from '../utils/taskEvents';
 import { getTodayIso, addDaysIso } from '../utils/today';
-import { getTodayIsoInTimezone } from '../utils/deadlines';
+import {
+  calculateDurationDays,
+  getTodayIsoInTimezone,
+  normalizeDurationDays,
+} from '../utils/deadlines';
 import { applyDependencyRules } from '../utils/taskDependencies';
 import type { NotificationToast } from './useAuthSession';
 import { attemptSilentDeviceLogin } from '../utils/deviceLoginClient';
@@ -890,7 +894,10 @@ export function useTaskActions({
       code: task.code || 'ZAD',
       priority,
       status: task.status || 'to_do',
-      durationDays: task.durationDays || 7,
+      durationDays: normalizeDurationDays(
+        task.durationDays,
+        calculateDurationDays(task.startDate, task.dueDate)
+      ),
       startDate: task.startDate || getTodayIso(),
       dueDate: task.dueDate || addDaysIso(getTodayIso(), 7),
       progress: task.progress !== undefined ? task.progress : 0,
@@ -1614,8 +1621,9 @@ export function useTaskActions({
 
     const taskStatuses = getTaskStatuses();
     const isActivatingWaiting = task.status === 'waiting' && progress > 1;
+    const transitionedTo100 = Number(task.progress ?? 0) < 100 && progress === 100;
     const status: TaskStatus =
-      progress === 100 && !isTaskCancelled(task)
+      transitionedTo100 && !isTaskCancelled(task)
         ? isTaskStatusClosed(task.status, taskStatuses)
           ? task.status
           : 'done'
@@ -1693,10 +1701,8 @@ export function useTaskActions({
     const nextStart = mergedPatch.startDate ?? task.startDate;
     const nextDue = mergedPatch.dueDate ?? task.dueDate;
     if (('startDate' in mergedPatch || 'dueDate' in mergedPatch) && !('durationDays' in mergedPatch)) {
-      const startMs = Date.parse(`${nextStart}T00:00:00Z`);
-      const dueMs = Date.parse(`${nextDue}T00:00:00Z`);
-      if (Number.isFinite(startMs) && Number.isFinite(dueMs)) {
-        mergedPatch.durationDays = Math.max(1, Math.round((dueMs - startMs) / 86400000) + 1);
+      if (nextStart && nextDue) {
+        mergedPatch.durationDays = calculateDurationDays(nextStart, nextDue);
       }
     }
 

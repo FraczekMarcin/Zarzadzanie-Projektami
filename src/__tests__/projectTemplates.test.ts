@@ -243,9 +243,15 @@ describe('Szablony projektów — walidacja, migracja i instancjonowanie', () =>
     });
     expect(longDesc.ok).toBe(false);
 
-    const badDuration = validateTemplateWritePayload({
+    const zeroDuration = validateTemplateWritePayload({
       name: 'Poprawna nazwa',
       tasks: [{ key: 'k1', title: 'Etap', durationDays: 0, offsetDays: 0 }],
+    });
+    expect(zeroDuration.ok).toBe(true);
+
+    const badDuration = validateTemplateWritePayload({
+      name: 'Poprawna nazwa',
+      tasks: [{ key: 'k1', title: 'Etap', durationDays: -1, offsetDays: 0 }],
     });
     expect(badDuration.ok).toBe(false);
 
@@ -458,7 +464,7 @@ describe('Szablony projektów — walidacja, migracja i instancjonowanie', () =>
 
     // Najwcześniejszy startDate w projekcie to 2026-05-02 (t-parent-unselected)
     expect(pzt.offsetDays).toBe(2);
-    expect(pzt.durationDays).toBe(7);
+    expect(pzt.durationDays).toBe(6);
     expect(pzt.assigneeRole).toBe('owner');
     expect((pzt as any).status).toBeUndefined();
     expect((pzt as any).progress).toBeUndefined();
@@ -466,7 +472,7 @@ describe('Szablony projektów — walidacja, migracja i instancjonowanie', () =>
 
     expect(mapa.parentKey).toBe(pzt.key);
     expect(mapa.offsetDays).toBe(3);
-    expect(mapa.durationDays).toBe(4);
+    expect(mapa.durationDays).toBe(3);
     expect(mapa.assigneeRole).toBe('reporter');
 
     // blockerKeys zachowuje tylko relacje w obrębie wybranych zadań
@@ -589,7 +595,7 @@ describe('Szablony projektów — walidacja, migracja i instancjonowanie', () =>
       selectedCount: 2,
       totalEstimatedHours: 24,
       firstTaskDate: '2026-06-01',
-      lastTaskDate: '2026-06-05',
+      lastTaskDate: '2026-06-06',
     });
   });
 
@@ -1237,7 +1243,7 @@ describe('Szablony projektów — API serwera, uprawnienia i trwałość', () =>
     expect(tRootA.assigneeId).toBe(admin.id); // owner
     expect(tRootA.status).toBe('to_do');
     expect(tRootA.startDate).toBe('2026-07-01');
-    expect(tRootA.dueDate).toBe('2026-07-04');
+    expect(tRootA.dueDate).toBe('2026-07-05');
 
     expect(tSubA1.parentId).toBe(tRootA.id);
     expect(tSubA1.assigneeId).toBe(pm.user.id); // reporter

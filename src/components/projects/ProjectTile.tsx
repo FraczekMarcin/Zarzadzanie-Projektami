@@ -323,7 +323,7 @@ export const ProjectTile: React.FC<ProjectTileProps> = ({
             ) : (
               <>
                 <span className="font-bold text-slate-900 dark:text-white font-mono">
-                  {project.durationDays || 30} dni
+                  {project.durationDays ?? 30} dni
                 </span>
                 <span className="font-mono text-[11px] inline-flex flex-wrap items-center gap-1">
                   <span className="text-slate-600 dark:text-slate-400">({project.startDate} ·</span>

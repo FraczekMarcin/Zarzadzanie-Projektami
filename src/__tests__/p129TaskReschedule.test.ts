@@ -557,7 +557,7 @@ describe('P129: POST /api/tasks/:id/reschedule (integracja HTTP)', () => {
     expect(okData.task.id).toBe(parent.id);
     expect(okData.task.startDate).toBe('2026-04-04');
     expect(okData.task.dueDate).toBe('2026-04-08');
-    expect(okData.task.durationDays).toBe(5);
+    expect(okData.task.durationDays).toBe(4);
     expect(okData.task.revision).toBe(currentParentRev + 1);
 
     const affectedById = new Map<string, any>(
@@ -566,12 +566,12 @@ describe('P129: POST /api/tasks/:id/reschedule (integracja HTTP)', () => {
     expect(affectedById.has(child.id)).toBe(true);
     expect(affectedById.get(child.id).startDate).toBe('2026-04-05');
     expect(affectedById.get(child.id).dueDate).toBe('2026-04-07');
-    expect(affectedById.get(child.id).durationDays).toBe(3);
+    expect(affectedById.get(child.id).durationDays).toBe(2);
 
     expect(affectedById.has(successor.id)).toBe(true);
     const movedSucc = affectedById.get(successor.id);
     expect(movedSucc.startDate).toBe(expectedSuccStartBefore.replace('04-05', '04-08'));
-    expect(movedSucc.dueDate).toBe(expectedSuccDueBefore.replace('04-08', '04-11'));
+    expect(movedSucc.dueDate).toBe(expectedSuccDueBefore.replace('04-09', '04-12'));
     expect(movedSucc.durationDays).toBe(4);
 
     // Ukończone podzadanie nie zostało zmienione mimo fałszywej listy zmian
@@ -659,12 +659,12 @@ describe('P129: POST /api/tasks/:id/reschedule (integracja HTTP)', () => {
     expect(resizeRes.status).toBe(200);
     const resizeData = await resizeRes.json();
 
-    // Wagi: subA = 6 dni (50%), subB = 2 dni (0%) -> średnia ważona = round((6*50 + 2*0)/8) = 38%
+    // Wagi (dzień 0): subA = 5 dni (50%), subB = 1 dzień (0%) -> średnia ważona = round((5*50 + 1*0)/6) = 42%
     const affectedById = new Map<string, any>(
       (resizeData.affectedTasks || []).map((t: any) => [t.id, t])
     );
-    expect(affectedById.get(parent.id)?.progress).toBe(38);
+    expect(affectedById.get(parent.id)?.progress).toBe(42);
     expect(affectedById.get(blockedGap.id)?.startDate).toBe('2026-04-06');
-    expect(affectedById.get(blockedGap.id)?.dueDate).toBe('2026-04-08');
+    expect(affectedById.get(blockedGap.id)?.dueDate).toBe('2026-04-09');
   });
 });

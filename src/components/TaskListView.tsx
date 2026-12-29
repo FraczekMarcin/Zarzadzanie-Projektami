@@ -663,7 +663,7 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
                     </td>
 
                     <td className="py-2.5 px-3 font-mono text-slate-700 dark:text-slate-300 font-bold">
-                      {task.durationDays || 1} dni
+                      {task.durationDays ?? 0} dni
                     </td>
 
                     <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400">

@@ -111,7 +111,8 @@ describe('P65: Reguły wyliczania postępu zadań nadrzędnych i projektów (pro
 
   it('wylicza wagi zadań poprawnie dla trybu estimate i equal', () => {
     expect(getTaskWeight({ id: 'a', estimatedHours: 12, startDate: '2026-05-01', dueDate: '2026-05-10' }, 'estimate')).toBe(12);
-    expect(getTaskWeight({ id: 'b', estimatedHours: 0, startDate: '2026-05-01', dueDate: '2026-05-05' }, 'estimate')).toBe(5);
+    expect(getTaskWeight({ id: 'b', estimatedHours: 0, startDate: '2026-05-01', dueDate: '2026-05-05' }, 'estimate')).toBe(4);
+    expect(getTaskWeight({ id: 'b0', estimatedHours: 0, startDate: '2026-05-01', dueDate: '2026-05-01' }, 'estimate')).toBe(1);
     expect(getTaskWeight({ id: 'c' }, 'estimate')).toBe(1);
     expect(getTaskWeight({ id: 'd', estimatedHours: 24 }, 'equal')).toBe(1);
   });
@@ -550,10 +551,17 @@ describe('P69: Spójność postępu i statusu zadania (serwer, migracja, import,
   });
 
   it('jednostkowo: egzekwuje reguły dla liści, pomija cancelled oraz zadania nadrzędne', () => {
+    // P180: automatyczne done tylko przy przejściu z <100% na 100%
     const tProgress100: any = { id: 'l1', status: 'to_do', progress: 100 };
-    const r1 = reconcileLeafTaskConsistency(tProgress100, { previousStatus: 'to_do', hasSubtasks: false });
+    const r1 = reconcileLeafTaskConsistency(tProgress100, { previousStatus: 'to_do', previousProgress: 50, hasSubtasks: false });
     expect(r1).toEqual({ changed: true, statusChangedToDone: true });
     expect(tProgress100.status).toBe('done');
+
+    // P180: brak przejścia (np. ręczny status otwarty przy już 100%) nie nadpisuje statusu
+    const tManualOpenAt100: any = { id: 'l1b', status: 'in_progress', progress: 100 };
+    const r1b = reconcileLeafTaskConsistency(tManualOpenAt100, { previousStatus: 'in_progress', previousProgress: 100, hasSubtasks: false });
+    expect(r1b).toEqual({ changed: false, statusChangedToDone: false });
+    expect(tManualOpenAt100.status).toBe('in_progress');
 
     const tStatusDone: any = { id: 'l2', status: 'done', progress: 35 };
     const r2 = reconcileLeafTaskConsistency(tStatusDone, { previousStatus: 'in_progress', hasSubtasks: false });
@@ -584,9 +592,9 @@ describe('P69: Spójność postępu i statusu zadania (serwer, migracja, import,
       { id: 'c3', projectId: 'p1', parentId: 'parent', status: 'cancelled', progress: 100 },
     ];
     const batchRes = reconcileLeafTasksConsistency(batch);
-    expect(batchRes.fixedCount).toBe(2);
+    expect(batchRes.fixedCount).toBe(1);
     expect(batch[0].status).toBe('in_progress');
-    expect(batch[1].status).toBe('done');
+    expect(batch[1].status).toBe('to_do');
     expect(batch[2].progress).toBe(100);
     expect(batch[3].status).toBe('cancelled');
   });
@@ -813,19 +821,20 @@ describe('P69: Spójność postępu i statusu zadania (serwer, migracja, import,
       const parent = diskState.tasks.find((t: any) => t.id === 't-parent');
       const proj = diskState.projects.find((p: any) => p.id === 'prj-m');
 
-      expect(leaf100.status).toBe('done');
+      // P180: ręcznie wybrany status otwarty przy 100% nie jest nadpisywany podczas migracji startowej
+      expect(leaf100.status).toBe('in_progress');
       expect(leaf100.progress).toBe(100);
       expect(leafDoneLow.status).toBe('done');
       expect(leafDoneLow.progress).toBe(100);
       expect(cancelled.status).toBe('cancelled');
-      expect(parent.progress).toBe(100);
+      expect(parent.progress).toBe(99);
       expect(proj.progress).toBe(100);
 
       const migrationLogs = stdoutChunks.filter((line) =>
         line.includes('Migracja spójności postępu i statusu zadań')
       );
       expect(migrationLogs).toHaveLength(1);
-      expect(migrationLogs[0]).toContain('2');
+      expect(migrationLogs[0]).toContain('1');
     } finally {
       process.stdout.write = origStdoutWrite;
       if (ctx) {
@@ -930,10 +939,11 @@ describe('P69: Spójność postępu i statusu zadania (serwer, migracja, import,
     expect(stateRes.status).toBe(200);
     const stateJson = await stateRes.json();
 
-    expect(stateJson.state.tasks.find((t: any) => t.id === 'imp-c1').status).toBe('done');
+    // P180: import stanu oraz przywracanie z kosza zachowują ręczny status otwarty przy 100%
+    expect(stateJson.state.tasks.find((t: any) => t.id === 'imp-c1').status).toBe('to_do');
     expect(stateJson.state.tasks.find((t: any) => t.id === 'imp-c2').progress).toBe(100);
     expect(stateJson.state.tasks.find((t: any) => t.id === 'imp-cancelled').status).toBe('cancelled');
-    expect(stateJson.state.tasks.find((t: any) => t.id === 'imp-parent').progress).toBe(100);
+    expect(stateJson.state.tasks.find((t: any) => t.id === 'imp-parent').progress).toBe(99);
     expect(stateJson.state.projects.find((p: any) => p.id === 'prj-imp').progress).toBe(100);
 
     // Weryfikacja przywracania z kosza
@@ -950,7 +960,7 @@ describe('P69: Spójność postępu i statusu zadania (serwer, migracja, import,
     });
     expect(restoreRes.status).toBe(200);
     const restoredJson = await restoreRes.json();
-    expect(restoredJson.restored.task.status).toBe('done');
+    expect(restoredJson.restored.task.status).toBe('to_do');
     expect(restoredJson.restored.task.progress).toBe(100);
   });
 });

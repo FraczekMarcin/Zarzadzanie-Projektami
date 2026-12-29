@@ -3199,8 +3199,8 @@ export function buildProjectFromTender(
     const trimmedExec = tender.executionDate.trim();
     if (trimmedExec >= startDate) {
       dueDate = trimmedExec;
-    } else if (typeof opts.templateDurationDays === 'number' && opts.templateDurationDays >= 1) {
-      dueDate = addDaysIso(startDate, Math.max(0, Math.round(opts.templateDurationDays) - 1));
+    } else if (typeof opts.templateDurationDays === 'number' && opts.templateDurationDays >= 0) {
+      dueDate = addDaysIso(startDate, Math.max(0, Math.round(opts.templateDurationDays)));
       earlyWarnings.push(
         `Termin wykonania z przetargu (${trimmedExec}) jest wcześniejszy niż data rozpoczęcia (${startDate}); użyto czasu trwania szablonu.`
       );
@@ -3210,8 +3210,8 @@ export function buildProjectFromTender(
         `Termin wykonania z przetargu (${trimmedExec}) jest wcześniejszy niż data rozpoczęcia (${startDate}); ustawiono domyślne 30 dni.`
       );
     }
-  } else if (typeof opts.templateDurationDays === 'number' && opts.templateDurationDays >= 1) {
-    dueDate = addDaysIso(startDate, Math.max(0, Math.round(opts.templateDurationDays) - 1));
+  } else if (typeof opts.templateDurationDays === 'number' && opts.templateDurationDays >= 0) {
+    dueDate = addDaysIso(startDate, Math.max(0, Math.round(opts.templateDurationDays)));
   } else {
     dueDate = addDaysIso(startDate, 30);
   }
@@ -3219,7 +3219,7 @@ export function buildProjectFromTender(
   const diffDays = Math.round(
     (parseIsoDate(dueDate).getTime() - parseIsoDate(startDate).getTime()) / (24 * 60 * 60 * 1000)
   );
-  const durationDays = Math.max(1, diffDays);
+  const durationDays = Math.max(0, diffDays);
 
   // Stawka VAT
   let requestedVatRate: number | undefined;

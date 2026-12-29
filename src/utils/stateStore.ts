@@ -16,6 +16,7 @@ import { calcGrossFromNet, calcNetFromGross, roundMoney } from './money.js';
 import { clearOrphanedDeliverableTrancheLinks } from './deliverables.js';
 import { resolveTypeAndSubtypeBySubtypeId } from './projectMeta.js';
 import { sanitizeVatExemptionLimits } from './vatLimit.js';
+import { normalizeEntitiesDurationDays } from './deadlines.js';
 
 import type {
   Client,
@@ -279,6 +280,8 @@ export function normalizeStateStructure(raw?: any): AppState {
       }
       return tpl;
     });
+
+  normalizeEntitiesDurationDays(state);
 
   return state;
 }

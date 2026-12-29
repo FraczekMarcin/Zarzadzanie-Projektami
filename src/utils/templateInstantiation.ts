@@ -137,9 +137,9 @@ export function computeTemplateSelectionSummary(
 
   for (const bp of kept) {
     const offset = Math.max(0, Math.round(bp.offsetDays || 0));
-    const duration = Math.max(1, Math.round(bp.durationDays || 1));
+    const duration = Math.max(0, Math.round(bp.durationDays ?? 0));
     if (offset < minOffset) minOffset = offset;
-    const endOffset = offset + duration - 1;
+    const endOffset = offset + duration;
     if (endOffset > maxEndOffset) maxEndOffset = endOffset;
     if (typeof bp.estimatedHours === 'number' && Number.isFinite(bp.estimatedHours) && bp.estimatedHours >= 0) {
       totalHours += bp.estimatedHours;
@@ -248,9 +248,9 @@ export function instantiateTemplateForProject(
     const bp = orderedBlueprints[idx];
     const taskId = keyToTaskId.get(bp.key)!;
     const offsetDays = Math.max(0, Math.round(bp.offsetDays || 0));
-    const durationDays = Math.max(1, Math.round(bp.durationDays || 1));
+    const durationDays = Math.max(0, Math.round(bp.durationDays ?? 0));
     const startDate = addDaysUtc(baseStartDate, offsetDays);
-    const dueDate = addDaysUtc(startDate, durationDays - 1);
+    const dueDate = addDaysUtc(startDate, durationDays);
 
     const parentId =
       bp.parentKey && keyToTaskId.has(bp.parentKey)

@@ -824,7 +824,7 @@ describe('Integracyjne testy API (server.ts)', () => {
     expect(ev.description).toContain('Projekt: Dom nad Wisłą');
     expect(ev.description).toContain('Priorytet: Normalny');
     expect(ev.description).toContain('Status: Do zrobienia');
-    expect(ev.description).toContain('2 dni');
+    expect(ev.description).toContain('1 dzień');
     expect(ev.url).toBe(`https://kalendarz.pracownia.pl/?task=${encodeURIComponent(createdTask.id)}`);
     expect(icsBody).not.toContain(token);
   });

@@ -58,7 +58,7 @@ describe('P130: ganttDrag (przeliczanie px -> dni, przyciąganie i podgląd)', (
     expect(forward).toEqual({
       startDate: '2026-03-30',
       dueDate: '2026-04-03',
-      durationDays: 5,
+      durationDays: 4,
       deltaDays: 3,
     });
 
@@ -66,17 +66,17 @@ describe('P130: ganttDrag (przeliczanie px -> dni, przyciąganie i podgląd)', (
     expect(backward).toEqual({
       startDate: '2026-10-22',
       dueDate: '2026-10-25',
-      durationDays: 4,
+      durationDays: 3,
       deltaDays: -2,
     });
   });
 
-  it('wylicza daty w trybie resize-start i przycina do min. 1 dnia', () => {
+  it('wylicza daty w trybie resize-start i przycina do min. 0 dni', () => {
     const expanded = computeDraggedDateRange('2026-04-10', '2026-04-14', 'resize-start', -2);
     expect(expanded).toEqual({
       startDate: '2026-04-08',
       dueDate: '2026-04-14',
-      durationDays: 7,
+      durationDays: 6,
       deltaDays: -2,
     });
 
@@ -84,17 +84,17 @@ describe('P130: ganttDrag (przeliczanie px -> dni, przyciąganie i podgląd)', (
     expect(clamped).toEqual({
       startDate: '2026-04-14',
       dueDate: '2026-04-14',
-      durationDays: 1,
+      durationDays: 0,
       deltaDays: 4,
     });
   });
 
-  it('wylicza daty w trybie resize-end i przycina do min. 1 dnia', () => {
+  it('wylicza daty w trybie resize-end i przycina do min. 0 dni', () => {
     const extended = computeDraggedDateRange('2026-04-10', '2026-04-14', 'resize-end', 3);
     expect(extended).toEqual({
       startDate: '2026-04-10',
       dueDate: '2026-04-17',
-      durationDays: 8,
+      durationDays: 7,
       deltaDays: 3,
     });
 
@@ -102,7 +102,7 @@ describe('P130: ganttDrag (przeliczanie px -> dni, przyciąganie i podgląd)', (
     expect(clamped).toEqual({
       startDate: '2026-04-10',
       dueDate: '2026-04-10',
-      durationDays: 1,
+      durationDays: 0,
       deltaDays: -4,
     });
   });
@@ -150,7 +150,7 @@ describe('P130: ganttDrag (przeliczanie px -> dni, przyciąganie i podgląd)', (
 
     const preview = buildGanttReschedulePreview(tasks, 'root', '2026-04-12', '2026-04-16');
     expect(preview.error).toBeUndefined();
-    expect(preview.durationDays).toBe(5);
+    expect(preview.durationDays).toBe(4);
     expect(preview.changesById.get('root')).toMatchObject({
       startDate: '2026-04-12',
       dueDate: '2026-04-16',

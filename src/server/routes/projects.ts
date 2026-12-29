@@ -731,16 +731,16 @@ export function registerProjectRoutes(
         typeof allowed.dueDate === 'string' && isValidIsoDateString(allowed.dueDate)
           ? allowed.dueDate.trim()
           : resolvedTemplate
-          ? addDaysUtc(effectiveStartDate, Math.max(1, resolvedTemplate.defaultDurationDays || 60) - 1)
+          ? addDaysUtc(effectiveStartDate, Math.max(0, resolvedTemplate.defaultDurationDays ?? 60))
           : now.slice(0, 10);
 
       let effectiveDurationDays =
         resolvedContractDate && isValidContractDate(effectiveDueDate)
           ? calculateInclusiveDurationDays(effectiveStartDate, effectiveDueDate)
-          : typeof allowed.durationDays === 'number' && allowed.durationDays >= 1
-          ? allowed.durationDays
+          : typeof allowed.durationDays === 'number' && Number.isFinite(allowed.durationDays) && allowed.durationDays >= 0
+          ? Math.round(allowed.durationDays)
           : resolvedTemplate
-          ? Math.max(1, resolvedTemplate.defaultDurationDays || 60)
+          ? Math.max(0, resolvedTemplate.defaultDurationDays ?? 60)
           : 30;
 
       let resolvedContractAnnexes: any[] | undefined;

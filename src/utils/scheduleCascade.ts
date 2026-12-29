@@ -1,41 +1,29 @@
 import { Task } from '../types';
+import {
+  addCalendarDaysIso,
+  calculateDueDateFromDuration as sharedCalculateDueDateFromDuration,
+  calculateDurationDays,
+} from './deadlines.js';
 
 /**
- * Dodaje liczbę dni do daty w formacie YYYY-MM-DD
+ * Dodaje liczbę dni do daty w formacie YYYY-MM-DD (UTC, odporne na DST).
  */
 export function addDays(dateStr: string, days: number): string {
-  try {
-    const d = new Date(dateStr + 'T00:00:00');
-    d.setDate(d.getDate() + days);
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  } catch {
-    return dateStr;
-  }
+  return addCalendarDaysIso(dateStr, days);
 }
 
 /**
- * Oblicza liczbę dni między dwiema datami włącznie
+ * Oblicza liczbę dni między dwiema datami (dzień startu = 0, UTC, odporne na DST).
  */
 export function calculateDaysBetween(startDate: string, dueDate: string): number {
-  try {
-    const d1 = new Date(startDate + 'T00:00:00').getTime();
-    const d2 = new Date(dueDate + 'T00:00:00').getTime();
-    const diff = Math.round((d2 - d1) / (1000 * 60 * 60 * 24)) + 1;
-    return Math.max(1, diff);
-  } catch {
-    return 1;
-  }
+  return calculateDurationDays(startDate, dueDate);
 }
 
 /**
- * Oblicza termin końcowy na podstawie daty rozpoczęcia i czasu trwania w dniach
+ * Oblicza termin końcowy na podstawie daty rozpoczęcia i czasu trwania w dniach (dzień startu = 0).
  */
 export function calculateDueDateFromDuration(startDate: string, durationDays: number): string {
-  const days = Math.max(1, durationDays);
-  return addDays(startDate, days - 1);
+  return sharedCalculateDueDateFromDuration(startDate, durationDays);
 }
 
 /**
@@ -77,7 +65,12 @@ export function cascadeScheduleDates(tasks: Task[]): { updatedTasks: Task[]; cas
 
       if (maxBlockerDueDate && task.startDate !== maxBlockerDueDate) {
         const oldStart = task.startDate;
-        const duration = task.durationDays || calculateDaysBetween(task.startDate, task.dueDate);
+        const duration =
+          typeof task.durationDays === 'number' &&
+          Number.isFinite(task.durationDays) &&
+          task.durationDays >= 0
+            ? Math.round(task.durationDays)
+            : calculateDaysBetween(task.startDate, task.dueDate);
         const newStart = maxBlockerDueDate;
         const newDue = calculateDueDateFromDuration(newStart, duration);
 

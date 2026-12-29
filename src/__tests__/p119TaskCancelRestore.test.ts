@@ -619,7 +619,7 @@ describe('P119: Anulowanie i przywracanie zadań', () => {
     expect(unblockedSole).toBeTruthy();
     expect(unblockedSole.status).toBe('to_do');
     expect(unblockedSole.startDate).toBe(todayIso);
-    expect(unblockedSole.dueDate).toBe(addCalendarDaysIso(todayIso, 3));
+    expect(unblockedSole.dueDate).toBe(addCalendarDaysIso(todayIso, 4));
 
     // Anuluj secondBlocker -> blockedAfterMixed odblokowane z startDate = doneBlocker.dueDate ('2026-04-12')
     const cancelSecondRes = await fetch(`${ctx.baseUrl}/api/tasks/${secondBlocker.id}/cancel`, {
@@ -635,7 +635,7 @@ describe('P119: Anulowanie i przywracanie zadań', () => {
     expect(unblockedMixed).toBeTruthy();
     expect(unblockedMixed.status).toBe('to_do');
     expect(unblockedMixed.startDate).toBe('2026-04-12');
-    expect(unblockedMixed.dueDate).toBe('2026-04-16');
+    expect(unblockedMixed.dueDate).toBe('2026-04-17');
 
     // Anuluj parent -> kaskada na childOpen i grandChildOpen (z cancelledWithParentId === parent.id), ale childDone zostaje done!
     const stateBeforeParentCancel = await (

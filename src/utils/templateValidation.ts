@@ -171,8 +171,8 @@ export function migrateTemplateTasksFromIndices(
     const rawDuration =
       typeof task?.durationDays === 'number' && Number.isFinite(task.durationDays)
         ? Math.round(task.durationDays)
-        : 1;
-    const durationDays = Math.min(MAX_TEMPLATE_DAYS, Math.max(1, rawDuration));
+        : 0;
+    const durationDays = Math.min(MAX_TEMPLATE_DAYS, Math.max(0, rawDuration));
 
     const rawOffset =
       typeof task?.offsetDays === 'number' && Number.isFinite(task.offsetDays)
@@ -249,7 +249,7 @@ export function migrateLegacyTemplate(
       'Szablon projektu',
     typeId: resolvedTypeId,
     description: String(raw?.description || '').trim().slice(0, TEMPLATE_LIMITS.description),
-    defaultDurationDays: Math.min(MAX_TEMPLATE_DAYS, Math.max(1, rawDuration)),
+    defaultDurationDays: Math.min(MAX_TEMPLATE_DAYS, Math.max(0, rawDuration)),
     defaultPriority: isValidPriority(raw?.defaultPriority) ? raw.defaultPriority : 'normal',
     ...(typeof raw?.defaultBudget === 'string' && raw.defaultBudget.trim()
       ? { defaultBudget: raw.defaultBudget.trim().slice(0, TEMPLATE_LIMITS.budget) }
@@ -526,12 +526,12 @@ export function validateTemplateWritePayload(
     if (
       typeof t.durationDays !== 'number' ||
       !Number.isInteger(t.durationDays) ||
-      t.durationDays < 1 ||
+      t.durationDays < 0 ||
       t.durationDays > MAX_TEMPLATE_DAYS
     ) {
       return {
         ok: false,
-        error: `Czas trwania zadania "${key}" musi być liczbą całkowitą z zakresu 1–${MAX_TEMPLATE_DAYS} dni.`,
+        error: `Czas trwania zadania "${key}" musi być liczbą całkowitą z zakresu 0–${MAX_TEMPLATE_DAYS} dni.`,
         field: 'tasks',
       };
     }
@@ -1044,11 +1044,11 @@ export function buildTemplateFromProject(
 
     const rawDuration =
       hasValidStart && hasValidDue
-        ? diffDaysUtc(t.startDate, t.dueDate) + 1
+        ? diffDaysUtc(t.startDate, t.dueDate)
         : typeof t.durationDays === 'number' && Number.isFinite(t.durationDays)
         ? Math.round(t.durationDays)
-        : 1;
-    const durationDays = Math.min(MAX_TEMPLATE_DAYS, Math.max(1, rawDuration));
+        : 0;
+    const durationDays = Math.min(MAX_TEMPLATE_DAYS, Math.max(0, rawDuration));
 
     maxEndOffset = Math.max(maxEndOffset, offsetDays + durationDays);
 
@@ -1106,10 +1106,10 @@ export function buildTemplateFromProject(
   });
 
   const rawDefaultDuration =
-    typeof project.durationDays === 'number' && Number.isInteger(project.durationDays) && project.durationDays >= 1
+    typeof project.durationDays === 'number' && Number.isInteger(project.durationDays) && project.durationDays >= 0
       ? project.durationDays
       : maxEndOffset;
-  const defaultDurationDays = Math.min(MAX_TEMPLATE_DAYS, Math.max(1, rawDefaultDuration));
+  const defaultDurationDays = Math.min(MAX_TEMPLATE_DAYS, Math.max(0, rawDefaultDuration));
 
   let deliverables: TemplateDeliverableBlueprint[] | undefined;
   if (body.deliverables !== undefined) {

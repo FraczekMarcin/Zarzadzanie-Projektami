@@ -64,7 +64,11 @@ import {
   pixelsToDeltaDays,
   type GanttDragMode,
 } from '../utils/ganttDrag';
-import { diffCalendarDays } from '../utils/deadlines';
+import {
+  calculateDurationDays,
+  diffCalendarDays,
+  normalizeDurationDays,
+} from '../utils/deadlines';
 import {
   computeHorizontalWheelDelta,
   isWheelDebugEnabled,
@@ -1152,10 +1156,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
 
       const originStart = task.startDate;
       const originDue = task.dueDate;
-      const originDuration = Math.max(
-        1,
-        (diffCalendarDays(originDue, originStart) ?? (task.durationDays || 1) - 1) + 1
-      );
+      const originDuration = calculateDurationDays(originStart, originDue);
 
       dragSessionRef.current = {
         pointerId: e.pointerId,
@@ -1318,7 +1319,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
       }
       const originStart = item.startDate;
       const originDue = item.isPoint ? item.startDate : item.dueDate;
-      const originDuration = Math.max(1, (diffCalendarDays(originDue, originStart) ?? 0) + 1);
+      const originDuration = calculateDurationDays(originStart, originDue);
       contractorDragSessionRef.current = {
         pointerId: e.pointerId,
         item,
@@ -2246,7 +2247,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                               (1000 * 60 * 60 * 24)
                           )
                         );
-                  const durationDays =
+                  const barSpanDays =
                     !ci.isPoint && eIdx !== -1 && eIdx >= startOffset
                       ? eIdx - startOffset + 1
                       : !ci.isPoint
@@ -2255,9 +2256,12 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                             (diffCalendarDays(displayDueDate, displayStartDate) ?? 0) + 1
                           )
                         : 1;
+                  const durationDays = ci.isPoint
+                    ? 0
+                    : calculateDurationDays(displayStartDate, displayDueDate);
                   const leftPercent = totalDays > 0 ? Math.max(0, (startOffset / totalDays) * 100) : 0;
                   const widthPercent =
-                    totalDays > 0 ? Math.min(100 - leftPercent, (durationDays / totalDays) * 100) : 0;
+                    totalDays > 0 ? Math.min(100 - leftPercent, (barSpanDays / totalDays) * 100) : 0;
                   const amountText =
                     ci.hasFinanceView && typeof ci.amountNet === 'number'
                       ? formatPln(ci.amountNet)
@@ -2641,18 +2645,19 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                             (1000 * 60 * 60 * 24)
                         )
                       );
-                const durationDays =
+                const barSpanDays =
                   eIdx !== -1 && eIdx >= startOffset
                     ? eIdx - startOffset + 1
                     : Math.max(
                         1,
                         (diffCalendarDays(displayDueDate, displayStartDate) ??
-                          (task.durationDays || 1) - 1) + 1
+                          normalizeDurationDays(task.durationDays, 0)) + 1
                       );
+                const durationDays = calculateDurationDays(displayStartDate, displayDueDate);
 
                 const leftPercent = totalDays > 0 ? Math.max(0, (startOffset / totalDays) * 100) : 0;
                 const widthPercent =
-                  totalDays > 0 ? Math.min(100 - leftPercent, (durationDays / totalDays) * 100) : 0;
+                  totalDays > 0 ? Math.min(100 - leftPercent, (barSpanDays / totalDays) * 100) : 0;
                 const isMilestone = task.type === 'milestone';
                 const canDrag = !isMilestone && !isCancelled && !isLocked && canEditTask;
                 const isDraggedSelf = dragOverlay?.taskId === task.id;
@@ -2838,7 +2843,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                           ) : (
                             <>
                               <span className="font-mono tabular-nums text-[11px] text-slate-700 dark:text-slate-300">
-                                {task.durationDays || 1}d
+                                {normalizeDurationDays(task.durationDays, 0)}d
                               </span>
                               {getPriorityBadge(task.priority)}
                             </>
@@ -2871,7 +2876,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                           data-cancelled={isCancelled ? 'true' : undefined}
                           data-start-date={task.startDate}
                           data-due-date={task.dueDate}
-                          data-duration-days={String(task.durationDays || 1)}
+                          data-duration-days={String(normalizeDurationDays(task.durationDays, 0))}
                           style={{ left: `${leftPercent}%` }}
                           className={`absolute z-10 -ml-3 flex items-center cursor-pointer group/bar ${
                             isOfficialWarning ? 'animate-official-deadline rounded' : ''

@@ -1,5 +1,6 @@
 import type { ContractAnnex, PaymentTranche, Project } from '../types/index.js';
 import { addMoney, calcGrossFromNet, parseMoney, roundMoney, toGrosze } from './money.js';
+import { calculateDurationDays, normalizeDurationDays } from './deadlines.js';
 
 export const MAX_CONTRACT_ANNEXES = 100;
 
@@ -28,14 +29,11 @@ export function isValidContractDate(value: unknown): value is string {
 }
 
 /**
- * Liczba dni kalendarzowych (włącznie z dniem początkowym i końcowym) w UTC.
+ * Liczba dni kalendarzowych (dzień startu = 0) w UTC.
  */
 export function calculateInclusiveDurationDays(startDate: string, dueDate: string): number {
-  if (!isValidContractDate(startDate) || !isValidContractDate(dueDate)) return 1;
-  const t1 = Date.parse(`${startDate.trim()}T00:00:00Z`);
-  const t2 = Date.parse(`${dueDate.trim()}T00:00:00Z`);
-  const diff = Math.round((t2 - t1) / 86_400_000) + 1;
-  return Math.max(1, diff);
+  if (!isValidContractDate(startDate) || !isValidContractDate(dueDate)) return 0;
+  return calculateDurationDays(startDate, dueDate);
 }
 
 /**
@@ -455,8 +453,8 @@ export function computeEffectiveContractTerms(
 
   const effectiveDurationDays =
     isValidContractDate(effectiveStartDate) && isValidContractDate(effectiveDueDate)
-      ? calculateInclusiveDurationDays(effectiveStartDate, effectiveDueDate)
-      : Math.max(1, Number(project.durationDays) || 1);
+      ? calculateDurationDays(effectiveStartDate, effectiveDueDate)
+      : normalizeDurationDays(project.durationDays, 0);
 
   const trancheMismatch = project.valueFromMilestones
     ? null

@@ -1176,7 +1176,7 @@ export function buildPaymentTaskPayload(
       : `Płatność w projekcie [${project.key}] ${getProjectDisplayName(project)}: ${candidate.title} (${formatPln(amount)}, ${candidate.direction}). Termin płatności: ${candidate.dueDate}.`,
     startDate: candidate.dueDate,
     dueDate: candidate.dueDate,
-    durationDays: 1,
+    durationDays: 0,
     type: defaultTaskType || 'rysunek',
     priority: 'normal',
     status: 'to_do',

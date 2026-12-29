@@ -16,6 +16,11 @@ import {
   isTaskCompleted,
   isTaskStatusClosed,
 } from '../utils/taskMeta';
+import {
+  calculateDueDateFromDuration,
+  calculateDurationDays,
+  normalizeDurationDays,
+} from '../utils/deadlines';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { useFormSubmit, type FormSubmitResult } from '../hooks/useFormSubmit';
@@ -164,31 +169,13 @@ export const TaskModal: React.FC<TaskModalProps> = ({
     disableEscape: isSubmitting,
   });
 
-  // Helper to calculate due date from start date and duration days
-  const calculateDueDate = (start: string, days: number): string => {
-    try {
-      const d = new Date(start + 'T00:00:00');
-      d.setDate(d.getDate() + Math.max(1, days) - 1);
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      return `${y}-${m}-${day}`;
-    } catch {
-      return start;
-    }
-  };
+  // Helper to calculate due date from start date and duration days (day 0)
+  const calculateDueDate = (start: string, days: number): string =>
+    calculateDueDateFromDuration(start, days);
 
-  // Helper to calculate days between dates
-  const calculateDays = (start: string, end: string): number => {
-    try {
-      const d1 = new Date(start + 'T00:00:00').getTime();
-      const d2 = new Date(end + 'T00:00:00').getTime();
-      const diff = Math.round((d2 - d1) / (1000 * 60 * 60 * 24)) + 1;
-      return Math.max(1, diff);
-    } catch {
-      return 1;
-    }
-  };
+  // Helper to calculate days between dates (day 0)
+  const calculateDays = (start: string, end: string): number =>
+    calculateDurationDays(start, end);
 
   useEffect(() => {
     setStatusError(null);
@@ -204,7 +191,10 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       const initAssignee = initialTask.assigneeId || '';
       const initStart = initialTask.startDate;
       const initDue = initialTask.dueDate;
-      const days = initialTask.durationDays || calculateDays(initialTask.startDate, initialTask.dueDate);
+      const days = normalizeDurationDays(
+        initialTask.durationDays,
+        calculateDays(initialTask.startDate, initialTask.dueDate)
+      );
       const initOfficial = !!initialTask.isOfficialDeadline;
       const initEst = initialTask.estimatedHours || 0;
       const initProg = initialTask.progress || 0;
@@ -303,7 +293,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
 
   // When duration in days changes, recompute due date
   const handleDurationDaysChange = (days: number) => {
-    const val = Math.max(1, days);
+    const val = normalizeDurationDays(days, 0);
     setDurationDays(val);
     setDueDate(calculateDueDate(startDate, val));
   };
@@ -398,6 +388,14 @@ export const TaskModal: React.FC<TaskModalProps> = ({
     }
 
     const isParentTask = Boolean(initialTask && hasDirectSubtasks(allTasks, initialTask.id));
+    const wasClosedLeaf =
+      !isParentTask && Boolean(initialTask && isTaskCompleted(initialTask, orderedStatuses));
+    const isOpenNow = !isTaskStatusClosed(finalStatus, orderedStatuses);
+    const nextProgress = isParentTask
+      ? (initialTask?.progress ?? 0)
+      : wasClosedLeaf && isOpenNow && Number(progress) === 100
+        ? 99
+        : Number(progress) || 0;
 
     const result = await submit(
       () =>
@@ -413,11 +411,11 @@ export const TaskModal: React.FC<TaskModalProps> = ({
             reporterId: 'usr-1',
             startDate,
             dueDate,
-            durationDays: Number(durationDays) || 1,
+            durationDays: normalizeDurationDays(durationDays, 0),
             isOfficialDeadline,
             estimatedHours: Number(estimatedHours) || 0,
             spentHours: initialTask?.spentHours || 0,
-            progress: isParentTask ? (initialTask?.progress ?? 0) : Number(progress) || 0,
+            progress: nextProgress,
             blockingTaskIds,
             dependencies: blockingTaskIds,
             parentId: parentId || undefined,
@@ -635,7 +633,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                   <input
                     id={`${baseId}-duration`}
                     type="number"
-                    min={1}
+                    min={0}
                     max={3650}
                     required
                     value={durationDays}

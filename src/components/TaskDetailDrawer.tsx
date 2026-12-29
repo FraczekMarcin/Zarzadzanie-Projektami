@@ -23,6 +23,7 @@ import {
   isTaskCompleted,
   isTaskStatusClosed,
 } from '../utils/taskMeta';
+import { normalizeDurationDays } from '../utils/deadlines';
 import { 
   X, 
   Calendar, 
@@ -739,7 +740,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                 </div>
               ) : (
                 <div className="text-[11px] font-mono text-sky-800 dark:text-sky-300 tabular-nums font-semibold">
-                  Czas trwania: {task.durationDays || 1} dni ({startDateDraft || task.startDate || 'Brak daty'} → {dueDateDraft || task.dueDate || 'Brak daty'})
+                  Czas trwania: {normalizeDurationDays(task.durationDays, 0)} dni ({startDateDraft || task.startDate || 'Brak daty'} → {dueDateDraft || task.dueDate || 'Brak daty'})
                 </div>
               )}
             </div>
@@ -1102,7 +1103,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
             <div>
               <span className="text-slate-600 dark:text-slate-400 block text-[11px]">Czas trwania:</span>
               <span className="font-mono tabular-nums text-slate-900 dark:text-white font-bold">
-                {task.durationDays || 1} dni ({task.estimatedHours || 0} h)
+                {normalizeDurationDays(task.durationDays, 0)} dni ({task.estimatedHours || 0} h)
               </span>
             </div>
           </div>

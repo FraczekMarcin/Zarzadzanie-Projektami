@@ -99,13 +99,72 @@ export function addCalendarDaysIso(isoDate: string, deltaDays: number): string {
 }
 
 /**
+ * Normalizes durationDays to a non-negative integer without coercing valid 0 to 1 or a fallback.
+ */
+export function normalizeDurationDays(value: unknown, fallback = 0): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return Math.round(value);
+  }
+  return fallback;
+}
+
+/**
+ * Day-0 calendar duration between startDate and dueDate (UTC midnight, DST-immune).
+ * Same day = 0, 2026-01-01 to 2026-01-05 = 4, invalid dates = 0.
+ */
+export function calculateDurationDays(
+  startDate?: string | null,
+  dueDate?: string | null
+): number {
+  if (typeof startDate !== 'string' || typeof dueDate !== 'string') return 0;
+  const diff = diffCalendarDays(dueDate.trim(), startDate.trim());
+  if (diff === null) return 0;
+  return Math.max(0, diff);
+}
+
+/**
+ * Computes dueDate from startDate and day-0 durationDays (UTC calendar arithmetic, DST-immune).
+ * durationDays = 0 -> dueDate = startDate; 2026-01-01 + 4 -> 2026-01-05.
+ */
+export function calculateDueDateFromDuration(
+  startDate: string,
+  durationDays: number
+): string {
+  const safeDays = normalizeDurationDays(durationDays, 0);
+  return addCalendarDaysIso(startDate, safeDays);
+}
+
+/**
+ * Idempotently recomputes durationDays from startDate and dueDate for tasks and projects
+ * without modifying their dates. Returns the number of updated records.
+ */
+export function normalizeEntitiesDurationDays(state: {
+  tasks?: any[];
+  projects?: any[];
+}): number {
+  let updated = 0;
+  const collections = [state?.tasks, state?.projects];
+  for (const list of collections) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      if (typeof item.startDate !== 'string' || typeof item.dueDate !== 'string') continue;
+      const diff = diffCalendarDays(item.dueDate.trim(), item.startDate.trim());
+      if (diff === null || diff < 0) continue;
+      if (item.durationDays !== diff) {
+        item.durationDays = diff;
+        updated += 1;
+      }
+    }
+  }
+  return updated;
+}
+
+/**
  * Formats placeholder deadline text for projects in 'waiting' status.
  */
 export function formatWaitingProjectDeadlineText(durationDays?: number | null): string {
-  const days =
-    typeof durationDays === 'number' && Number.isFinite(durationDays) && durationDays >= 1
-      ? Math.round(durationDays)
-      : 30;
+  const days = normalizeDurationDays(durationDays, 30);
   return `Termin po rozpoczęciu (${days} dni)`;
 }
 
@@ -135,7 +194,7 @@ export interface ActivateWaitingProjectResult {
 /**
  * Pure helper activating a project from 'waiting' to 'active' when progress > 1%
  * (or on manual transition when forceManual is true), setting startDate to todayIso,
- * dueDate according to durationDays (inclusive calendar range: startDate + max(1, durationDays) - 1),
+ * dueDate according to durationDays (day-0 calendar range: startDate + max(0, durationDays)),
  * and startedAt timestamp. Does not modify task dates.
  */
 export function activateWaitingProject(
@@ -160,9 +219,7 @@ export function activateWaitingProject(
   const previousStatus = project.status;
   const resolvedTodayIso =
     parseIsoToUtcMidnightMs(todayIso) !== null ? todayIso.trim() : getTodayIsoInTimezone();
-  const rawDuration = Number(project.durationDays);
-  const effectiveDuration =
-    Number.isFinite(rawDuration) && rawDuration >= 1 ? Math.round(rawDuration) : 30;
+  const effectiveDuration = normalizeDurationDays(project.durationDays, 30);
   const startedAt =
     typeof options.nowIso === 'string' && options.nowIso.trim()
       ? options.nowIso.trim()
@@ -172,7 +229,7 @@ export function activateWaitingProject(
   project.startedAt = startedAt;
   if (!options.preserveExplicitDates) {
     project.startDate = resolvedTodayIso;
-    project.dueDate = addCalendarDaysIso(resolvedTodayIso, effectiveDuration - 1);
+    project.dueDate = addCalendarDaysIso(resolvedTodayIso, effectiveDuration);
   }
 
   return {

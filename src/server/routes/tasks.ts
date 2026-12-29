@@ -356,7 +356,7 @@ export function registerTaskRoutes(
         newTask.dueDate = todayIso;
         if (!hasExplicitStartDate || todayIso < String(newTask.startDate || '')) {
           newTask.startDate = todayIso;
-          newTask.durationDays = 1;
+          newTask.durationDays = 0;
         } else {
           newTask.durationDays = calculateDaysBetween(newTask.startDate, newTask.dueDate);
         }
@@ -568,6 +568,7 @@ export function registerTaskRoutes(
       const oldProjectId = task.projectId;
       const oldParentId = typeof task.parentId === 'string' && task.parentId.trim() ? task.parentId.trim() : null;
       const previousStatus = task.status;
+      const previousProgress = task.progress;
       const previousPriority = task.priority;
       const prevTaskSnapshot = structuredClone(task);
       const hasExplicitStartDate =
@@ -649,9 +650,19 @@ export function registerTaskRoutes(
         });
       }
 
+      if (
+        (hasExplicitStartDate || hasExplicitDueDate) &&
+        allowedUpdates.durationDays === undefined &&
+        task.startDate &&
+        task.dueDate
+      ) {
+        task.durationDays = calculateDaysBetween(task.startDate, task.dueDate);
+      }
+
       const isParentAfterPatch = hasDirectSubtasks(appState.tasks || [], task.id);
       const leafSync = reconcileLeafTaskConsistency(task, {
         previousStatus,
+        previousProgress,
         hasSubtasks: isParentAfterPatch,
         taskStatuses,
         nowIso,

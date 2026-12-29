@@ -239,32 +239,32 @@ describe('P78: Obliczanie licznika dni i progów ostrzeżeń terminów projektó
       expect(proj.status).toBe(st);
     }
 
-    // 1.01% oraz 2% aktywują; durationDays = 30 -> startDate + 29 dni
+    // 1.01% oraz 2% aktywują; durationDays = 30 -> startDate + 30 dni (dzień 0)
     const proj30 = {
       status: 'waiting',
       progress: 1.01,
       durationDays: 30,
       startDate: '2026-01-01',
-      dueDate: '2026-01-30',
+      dueDate: '2026-01-31',
     };
     const res30 = activateWaitingProject(proj30, '2026-06-10', { nowIso: '2026-06-10T09:00:00.000Z' });
     expect(res30.activated).toBe(true);
     expect(proj30.status).toBe('active');
     expect(proj30.startDate).toBe('2026-06-10');
-    expect(proj30.dueDate).toBe('2026-07-09');
+    expect(proj30.dueDate).toBe('2026-07-10');
     expect((proj30 as any).startedAt).toBe('2026-06-10T09:00:00.000Z');
 
-    // durationDays = 1 -> dueDate == startDate
-    const proj1 = {
+    // durationDays = 0 -> dueDate == startDate (dzień 0)
+    const proj0 = {
       status: 'waiting',
       progress: 2,
-      durationDays: 1,
+      durationDays: 0,
       startDate: '2026-01-01',
       dueDate: '2026-01-01',
     };
-    const res1 = activateWaitingProject(proj1, '2026-12-31', { nowIso: '2026-12-31T10:00:00.000Z' });
-    expect(res1.activated).toBe(true);
-    expect(proj1.startDate).toBe('2026-12-31');
-    expect(proj1.dueDate).toBe('2026-12-31');
+    const res0 = activateWaitingProject(proj0, '2026-12-31', { nowIso: '2026-12-31T10:00:00.000Z' });
+    expect(res0.activated).toBe(true);
+    expect(proj0.startDate).toBe('2026-12-31');
+    expect(proj0.dueDate).toBe('2026-12-31');
   });
 });

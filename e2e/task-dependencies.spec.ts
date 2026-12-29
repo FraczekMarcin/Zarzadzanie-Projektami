@@ -148,7 +148,7 @@ test.describe.serial('P117: Skutki ukończenia zadania i odblokowania następnik
         priority: 'normal',
         startDate: addDaysInWarsaw(-30),
         dueDate: addDaysInWarsaw(60),
-        durationDays: 91,
+        durationDays: 90,
       }),
     });
     if (!projRes.ok) throw new Error(`create project failed: ${projRes.status}`);
@@ -164,7 +164,7 @@ test.describe.serial('P117: Skutki ukończenia zadania i odblokowania następnik
         progress: 50,
         startDate: A_START,
         dueDate: A_OLD_DUE,
-        durationDays: 11,
+        durationDays: 10,
       }),
     });
     if (!taskARes.ok) throw new Error(`create taskA failed: ${taskARes.status}`);
@@ -182,7 +182,7 @@ test.describe.serial('P117: Skutki ukończenia zadania i odblokowania następnik
         progress: 0,
         startDate: B_OLD_START,
         dueDate: B_OLD_DUE,
-        durationDays: 5,
+        durationDays: 4,
         blockingTaskIds: [taskAId],
         dependencies: [taskAId],
       }),
@@ -202,7 +202,7 @@ test.describe.serial('P117: Skutki ukończenia zadania i odblokowania następnik
         progress: 0,
         startDate: C_OLD_START,
         dueDate: C_OLD_DUE,
-        durationDays: 4,
+        durationDays: 3,
         blockingTaskIds: [taskBId],
         dependencies: [taskBId],
       }),
@@ -322,10 +322,10 @@ test.describe.serial('P117: Skutki ukończenia zadania i odblokowania następnik
     const ganttBarC = page.locator(`[data-testid="gantt-task-bar"][data-task-id="${taskCId}"]`);
     await expect(ganttBarB).toHaveAttribute('data-start-date', B_NEW_START);
     await expect(ganttBarB).toHaveAttribute('data-due-date', B_NEW_DUE);
-    await expect(ganttBarB).toHaveAttribute('data-duration-days', '5');
+    await expect(ganttBarB).toHaveAttribute('data-duration-days', '4');
     await expect(ganttBarC).toHaveAttribute('data-start-date', C_NEW_START);
     await expect(ganttBarC).toHaveAttribute('data-due-date', C_NEW_DUE);
-    await expect(ganttBarC).toHaveAttribute('data-duration-days', '4');
+    await expect(ganttBarC).toHaveAttribute('data-duration-days', '3');
 
     // 8. Przeładowanie strony i weryfikacja utrwalenia w app_state.json
     await page.reload();

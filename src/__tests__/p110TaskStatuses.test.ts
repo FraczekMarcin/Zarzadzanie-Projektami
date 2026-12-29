@@ -138,7 +138,7 @@ describe('P110: Konfigurowalne stany zadań oraz stan Oczekujący (waiting)', ()
     expect(getDefaultTaskStatusId(undefined)).toBe('to_do');
     expect(getOrderedTaskStatuses().map((s) => s.id)[0]).toBe('waiting');
     expect(formatWaitingTaskDeadlineText(12)).toBe('Termin po rozpoczęciu (12 dni)');
-    expect(formatWaitingTaskDeadlineText(0)).toBe('Termin po rozpoczęciu (1 dni)');
+    expect(formatWaitingTaskDeadlineText(0)).toBe('Termin po rozpoczęciu (0 dni)');
 
     const normalizedVars = normalizeVariablesState({
       deadlineWarningDays: 5,
@@ -193,20 +193,28 @@ describe('P110: Konfigurowalne stany zadań oraz stan Oczekujący (waiting)', ()
     const tNonWaiting: WaitingTaskLike = { status: 'to_do', progress: 50, durationDays: 5 };
     expect(activateWaitingTask(tNonWaiting, '2026-05-15').activated).toBe(false);
 
-    // 1 dzień -> startDate === dueDate
+    // 0 dni -> startDate === dueDate; 1 dzień -> startDate + 1 (granica miesiąca)
+    const tZeroDay: WaitingTaskLike = { status: 'waiting', progress: 1.01, durationDays: 0 };
+    const rZero = activateWaitingTask(tZeroDay, '2026-02-28', { nowIso: '2026-02-28T08:00:00.000Z' });
+    expect(rZero.activated).toBe(true);
+    expect(tZeroDay.status).toBe('in_progress');
+    expect(tZeroDay.startDate).toBe('2026-02-28');
+    expect(tZeroDay.dueDate).toBe('2026-02-28');
+    expect(tZeroDay.startedAt).toBe('2026-02-28T08:00:00.000Z');
+
     const tOneDay: WaitingTaskLike = { status: 'waiting', progress: 1.01, durationDays: 1 };
     const rOne = activateWaitingTask(tOneDay, '2026-02-28', { nowIso: '2026-02-28T08:00:00.000Z' });
     expect(rOne.activated).toBe(true);
     expect(tOneDay.status).toBe('in_progress');
     expect(tOneDay.startDate).toBe('2026-02-28');
-    expect(tOneDay.dueDate).toBe('2026-02-28');
+    expect(tOneDay.dueDate).toBe('2026-03-01');
     expect(tOneDay.startedAt).toBe('2026-02-28T08:00:00.000Z');
 
-    // 30 dni od 2026-01-20 -> przekracza luty
+    // 30 dni od 2026-01-20 -> przekracza luty (dzień 0)
     const tCrossMonth: WaitingTaskLike = { status: 'waiting', progress: 2, durationDays: 30 };
     activateWaitingTask(tCrossMonth, '2026-01-20', { nowIso: '2026-01-20T09:00:00.000Z' });
     expect(tCrossMonth.startDate).toBe('2026-01-20');
-    expect(tCrossMonth.dueDate).toBe('2026-02-18');
+    expect(tCrossMonth.dueDate).toBe('2026-02-19');
 
     // Ręczna aktywacja z jawnymi datami zachowuje jawne daty
     const tManualExplicit = {
@@ -785,7 +793,7 @@ describe('P110: Konfigurowalne stany zadań oraz stan Oczekujący (waiting)', ()
     const postAutoTask = (await postAutoRes.json()).task;
     expect(postAutoTask.status).toBe('in_progress');
     expect(postAutoTask.startDate).toBe(todayIso);
-    expect(postAutoTask.dueDate).toBe(addCalendarDaysIso(todayIso, 2));
+    expect(postAutoTask.dueDate).toBe(addCalendarDaysIso(todayIso, 3));
     expect(postAutoTask.startedAt).toBeTruthy();
   });
 });

@@ -839,7 +839,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                   {task.startDate} · {task.dueDate}
                 </span>
                 <span className="font-bold text-slate-700 dark:text-slate-200">
-                  ({task.durationDays || 7} dni)
+                  ({task.durationDays ?? 0} dni)
                 </span>
               </div>
             )}
@@ -1086,7 +1086,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                               ({projDeadlineEval.text})
                             </span>
                           )}
-                          <span>({currentProject.durationDays || 30} dni)</span>
+                          <span>({currentProject.durationDays ?? 30} dni)</span>
                         </span>
                       );
                     })()}

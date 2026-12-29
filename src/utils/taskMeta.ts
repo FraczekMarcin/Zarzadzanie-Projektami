@@ -3,6 +3,7 @@ import {
   addCalendarDaysIso,
   diffCalendarDays,
   getTodayIsoInTimezone,
+  normalizeDurationDays,
 } from './deadlines.js';
 import {
   PROJECT_META_ID_MAX,
@@ -330,10 +331,7 @@ export function findTaskStatusUsage(
 }
 
 export function formatWaitingTaskDeadlineText(durationDays?: number | null): string {
-  const days =
-    typeof durationDays === 'number' && Number.isFinite(durationDays) && durationDays >= 1
-      ? Math.round(durationDays)
-      : 1;
+  const days = normalizeDurationDays(durationDays, 0);
   return `Termin po rozpoczęciu (${days} dni)`;
 }
 
@@ -363,7 +361,7 @@ export interface ActivateWaitingTaskResult {
 /**
  * Aktywuje zadanie ze stanu 'waiting' do 'in_progress' po przekroczeniu 1% postępu
  * (lub ręcznie przy forceManual=true), ustawiając startDate = todayIso,
- * dueDate = addCalendarDaysIso(startDate, max(1, durationDays) - 1) oraz startedAt.
+ * dueDate = addCalendarDaysIso(startDate, max(0, durationDays)) oraz startedAt.
  * Nie modyfikuje dat zadań nadrzędnych ani podrzędnych.
  */
 export function activateWaitingTask(
@@ -390,9 +388,7 @@ export function activateWaitingTask(
     typeof todayIso === 'string' && diffCalendarDays(todayIso, todayIso) !== null
       ? todayIso.trim()
       : getTodayIsoInTimezone();
-  const rawDuration = Number(task.durationDays);
-  const effectiveDuration =
-    Number.isFinite(rawDuration) && rawDuration >= 1 ? Math.round(rawDuration) : 1;
+  const effectiveDuration = normalizeDurationDays(task.durationDays, 0);
   const startedAt =
     typeof options.nowIso === 'string' && options.nowIso.trim()
       ? options.nowIso.trim()
@@ -402,7 +398,7 @@ export function activateWaitingTask(
   task.startedAt = startedAt;
   if (!options.preserveExplicitDates) {
     task.startDate = resolvedTodayIso;
-    task.dueDate = addCalendarDaysIso(resolvedTodayIso, effectiveDuration - 1);
+    task.dueDate = addCalendarDaysIso(resolvedTodayIso, effectiveDuration);
   }
 
   return {

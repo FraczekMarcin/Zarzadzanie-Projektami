@@ -308,8 +308,8 @@ export function planReschedule(
     return { changes: [], skipped: [], warnings: [] };
   }
 
-  const oldDuration = diffCalendarDays(oldRootDue, oldRootStart)! + 1;
-  const newDuration = diffCalendarDays(cleanNewDue, cleanNewStart)! + 1;
+  const oldDuration = diffCalendarDays(oldRootDue, oldRootStart)!;
+  const newDuration = diffCalendarDays(cleanNewDue, cleanNewStart)!;
   const isPureShift = newDuration === oldDuration;
 
   const projectTasks = tasks.filter((t) => t && t.id && sameProjectScope(t, rootTask));

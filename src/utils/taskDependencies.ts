@@ -1,6 +1,7 @@
 import type { Task, TaskStatusOption } from '../types/index.js';
 import {
-  addCalendarDaysIso,
+  calculateDueDateFromDuration as sharedCalculateDueDateFromDuration,
+  calculateDurationDays,
   diffCalendarDays,
   getTodayIsoInTimezone,
 } from './deadlines.js';
@@ -47,25 +48,18 @@ function isValidIsoDate(value: unknown): value is string {
 }
 
 export function calculateDaysBetween(startDate?: string, dueDate?: string): number {
-  if (!isValidIsoDate(startDate) || !isValidIsoDate(dueDate)) return 1;
-  const diff = diffCalendarDays(dueDate.trim(), startDate.trim());
-  if (diff === null) return 1;
-  return Math.max(1, diff + 1);
+  return calculateDurationDays(startDate, dueDate);
 }
 
 export function calculateDueDateFromDuration(startDate: string, durationDays: number): string {
-  const safeDays =
-    typeof durationDays === 'number' && Number.isFinite(durationDays) && durationDays >= 1
-      ? Math.round(durationDays)
-      : 1;
-  return addCalendarDaysIso(startDate, safeDays - 1);
+  return sharedCalculateDueDateFromDuration(startDate, durationDays);
 }
 
 function resolveTaskDuration(task: Task): number {
   if (
     typeof task.durationDays === 'number' &&
     Number.isFinite(task.durationDays) &&
-    task.durationDays >= 1
+    task.durationDays >= 0
   ) {
     return Math.round(task.durationDays);
   }
@@ -205,7 +199,7 @@ function applyCompletionDates(
   const diffFromStart = currentStart ? diffCalendarDays(safeDue, currentStart) : null;
   if (diffFromStart === null || diffFromStart < 0) {
     task.startDate = safeDue;
-    task.durationDays = 1;
+    task.durationDays = 0;
   } else {
     task.startDate = currentStart;
     task.durationDays = calculateDaysBetween(currentStart, safeDue);
@@ -376,32 +370,39 @@ export function applyDependencyRules(
 
       const isClosedNow = isTaskCompleted(task, statuses);
       const isProgress100 = Number(task.progress) === 100;
-      const isCompletedNow = isClosedNow || isProgress100;
       const prev = prevById.get(task.id);
-
-      const wasCompletedBefore = hasPreviousSnapshot
-        ? Boolean(
-            prev &&
-              (isTaskCompleted(prev, statuses) || (!isCancelledTask(prev) && Number(prev.progress) === 100))
-          )
-        : Boolean(task.completedAt && isClosedNow);
 
       const wasClosedStatusBefore = hasPreviousSnapshot
         ? Boolean(prev && isTaskCompleted(prev, statuses))
         : Boolean(task.completedAt);
 
-      if (isCompletedNow && !wasCompletedBefore) {
+      const prevProgressNum = prev ? Number(prev.progress) : NaN;
+      const transitionedTo100 =
+        hasPreviousSnapshot &&
+        Boolean(prev) &&
+        !isCancelledTask(prev) &&
+        Number.isFinite(prevProgressNum) &&
+        prevProgressNum < 100 &&
+        isProgress100;
+
+      if (!isClosedNow && transitionedTo100) {
         const prevStart = task.startDate;
         const prevDue = task.dueDate;
-        if (!isClosedNow && isProgress100) {
-          task.status = 'done';
-        }
+        task.status = 'done';
         task.progress = 100;
         applyCompletionDates(task, todayIso, nowIso, true);
         if (task.startDate !== prevStart || task.dueDate !== prevDue) {
           changedDateTaskIds.add(task.id);
         }
-      } else if (!isCompletedNow && wasClosedStatusBefore && task.completedAt) {
+      } else if (isClosedNow && !wasClosedStatusBefore) {
+        const prevStart = task.startDate;
+        const prevDue = task.dueDate;
+        task.progress = 100;
+        applyCompletionDates(task, todayIso, nowIso, true);
+        if (task.startDate !== prevStart || task.dueDate !== prevDue) {
+          changedDateTaskIds.add(task.id);
+        }
+      } else if (!isClosedNow && wasClosedStatusBefore && task.completedAt) {
         delete task.completedAt;
       } else if (!isClosedNow && Number(task.progress) < 100 && task.completedAt) {
         delete task.completedAt;
@@ -430,8 +431,21 @@ export function applyDependencyRules(
           ? Boolean(prevParent && isTaskCompleted(prevParent, statuses))
           : Boolean(parent.completedAt && isParentClosedNow);
 
+        const prevDirectSubtasks = hasPreviousSnapshot
+          ? Array.from(prevById.values()).filter(
+              (p) =>
+                p &&
+                typeof p.parentId === 'string' &&
+                p.parentId.trim() === parentId &&
+                !isCancelledTask(p)
+            )
+          : [];
+        const allSubtasksClosedBefore =
+          prevDirectSubtasks.length > 0 &&
+          prevDirectSubtasks.every((s) => isTaskCompleted(s, statuses));
+
         if (allSubtasksClosed) {
-          if (!isParentClosedNow || !wasParentClosedBefore) {
+          if (hasPreviousSnapshot && !allSubtasksClosedBefore) {
             const prevStart = parent.startDate;
             const prevDue = parent.dueDate;
             let maxSubtaskDueDate = '';

@@ -563,7 +563,7 @@ export const CreateTemplateFromProjectModal: React.FC<CreateTemplateFromProjectM
                             )}
                           </div>
                           <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400 shrink-0">
-                            {node.task.durationDays || 1}d
+                            {node.task.durationDays ?? 0}d
                           </span>
                         </label>
                       );

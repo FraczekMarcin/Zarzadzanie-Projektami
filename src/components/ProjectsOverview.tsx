@@ -34,7 +34,12 @@ import { FIELD_LIMITS, canEditFinance, canViewFinance } from '../utils/access';
 import { can, canUserUseCompanyPermission } from '../utils/permissions';
 import { calcGrossFromNet, formatMoney } from '../utils/money';
 import { getTodayIso } from '../utils/today';
-import { getTodayIsoInTimezone } from '../utils/deadlines';
+import {
+  calculateDueDateFromDuration,
+  calculateDurationDays,
+  getTodayIsoInTimezone,
+  normalizeDurationDays,
+} from '../utils/deadlines';
 import {
   copyTemplateDeliverablesToProject,
   getDefaultProjectPriorityId,
@@ -130,29 +135,11 @@ const getTodayIsoDate = (): string => {
   return `${y}-${m}-${d}`;
 };
 
-const calculateDueDate = (start: string, days: number): string => {
-  try {
-    const d = new Date(start + 'T00:00:00');
-    d.setDate(d.getDate() + Math.max(1, days) - 1);
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  } catch {
-    return start;
-  }
-};
+const calculateDueDate = (start: string, days: number): string =>
+  calculateDueDateFromDuration(start, days);
 
-const calculateDays = (start: string, end: string): number => {
-  try {
-    const d1 = new Date(start + 'T00:00:00').getTime();
-    const d2 = new Date(end + 'T00:00:00').getTime();
-    const diff = Math.round((d2 - d1) / (1000 * 60 * 60 * 24)) + 1;
-    return Math.max(1, diff);
-  } catch {
-    return 1;
-  }
-};
+const calculateDays = (start: string, end: string): number =>
+  calculateDurationDays(start, end);
 
 function escapeCsvCell(value: unknown): string {
   const str = String(value ?? '');
@@ -598,7 +585,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   };
 
   const handleDurationDaysChange = (days: number) => {
-    const val = Math.max(1, days);
+    const val = normalizeDurationDays(days, 0);
     setDurationDays(val);
     if (editingProject || dueDate) {
       setDueDate(calculateDueDate(startDate, val));
@@ -891,7 +878,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     setEditingProject(project);
     const initCompany = project.companyId || '';
     const initCompObj = initCompany ? companies.find((c) => c.id === initCompany) : undefined;
-    const initDur = project.durationDays || 30;
+    const initDur = normalizeDurationDays(project.durationDays, 30);
     const initBudget = project.budget || '';
     const initValStr =
       project.projectValue !== undefined && project.projectValue !== null
@@ -2455,7 +2442,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                               const taskEnd = isValidIsoDateString(startDate)
                                 ? addDaysUtc(
                                     startDate,
-                                    (node.task.offsetDays || 0) + Math.max(1, node.task.durationDays || 1) - 1
+                                    (node.task.offsetDays || 0) + Math.max(0, node.task.durationDays ?? 0)
                                   )
                                 : `${node.task.durationDays}d`;
 
@@ -3029,7 +3016,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                       <input
                         id="project-duration-days"
                         type="number"
-                        min={1}
+                        min={0}
                         max={3650}
                         required
                         disabled={hasContractAnnexes}

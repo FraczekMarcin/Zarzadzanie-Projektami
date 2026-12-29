@@ -222,7 +222,7 @@ export const TaskFilterModal: React.FC<TaskFilterModalProps> = ({
                     <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-400 mt-2">
                       <div className="flex items-center gap-1 font-mono">
                         <Clock className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400" aria-hidden="true" />
-                        <span>{task.durationDays || 1} dni</span>
+                        <span>{task.durationDays ?? 0} dni</span>
                       </div>
                       <div className="flex items-center gap-1 font-mono">
                         <Calendar className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400" aria-hidden="true" />

@@ -139,7 +139,7 @@ export const GanttTaskTooltip: React.FC<GanttTaskTooltipProps> = ({
           <span>{formatWaitingTaskDeadlineText(task.durationDays)}</span>
         ) : (
           <span className="font-mono tabular-nums">
-            {task.startDate || '—'} → {task.dueDate || '—'} ({task.durationDays || 1}d)
+            {task.startDate || '—'} → {task.dueDate || '—'} ({task.durationDays ?? 0}d)
           </span>
         )}
         {lockLabel && (

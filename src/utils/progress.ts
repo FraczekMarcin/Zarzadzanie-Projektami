@@ -55,7 +55,7 @@ function parseIsoDateUtcMs(raw?: string): number | null {
 /**
  * Wyznacza wagę zadania dla średniej ważonej postępu:
  * - przy trybie 'equal': zawsze 1
- * - przy trybie 'estimate': estimatedHours (> 0), w przeciwnym razie (dueDate - startDate + 1, min 1), inaczej 1.
+ * - przy trybie 'estimate': estimatedHours (> 0), w przeciwnym razie max(1, dueDate - startDate), inaczej 1.
  */
 export function getTaskWeight(
   task: ProgressTaskLike | null | undefined,
@@ -76,7 +76,7 @@ export function getTaskWeight(
   const startMs = parseIsoDateUtcMs(task.startDate);
   const dueMs = parseIsoDateUtcMs(task.dueDate);
   if (startMs !== null && dueMs !== null) {
-    const diffDays = Math.round((dueMs - startMs) / 86_400_000) + 1;
+    const diffDays = Math.round((dueMs - startMs) / 86_400_000);
     return Math.max(1, diffDays);
   }
 
@@ -354,6 +354,7 @@ export function recomputeAllProjectsProgress(
 
 export interface ReconcileLeafOptions {
   previousStatus?: unknown;
+  previousProgress?: unknown;
   hasSubtasks?: boolean;
   taskStatuses?: readonly TaskStatusOption[] | null;
   nowIso?: string;
@@ -369,7 +370,8 @@ export interface ReconcileLeafResult {
  * - zadania cancelled oraz zadania nadrzędne (hasSubtasks=true) nie są zmieniane;
  * - zmiana statusu z zamkniętego na niezamknięty (nie 'cancelled') przy progress=100 ustawia progress na 99;
  * - status zamknięty ustawia progress na 100;
- * - progress=100 i status niezamknięty (nie 'cancelled') ustawia status na 'done'.
+ * - automatyczne przejście na status 'done' następuje wyłącznie w chwili przejścia postępu z <100 na 100
+ *   (gdy przekazano previousProgress < 100); późniejszy ręczny status nie jest nadpisywany.
  */
 export function reconcileLeafTaskConsistency(
   task: { status?: unknown; progress?: unknown; completedAt?: unknown } | null | undefined,
@@ -417,7 +419,17 @@ export function reconcileLeafTaskConsistency(
     return { changed, statusChangedToDone: false };
   }
 
-  if (clamped === 100) {
+  const hasPrevProgress =
+    options.previousProgress !== undefined && options.previousProgress !== null;
+  const prevProgNum = hasPrevProgress ? Number(options.previousProgress) : NaN;
+  const transitionedTo100 =
+    hasPrevProgress &&
+    prevStatusStr !== 'cancelled' &&
+    Number.isFinite(prevProgNum) &&
+    prevProgNum < 100 &&
+    clamped === 100;
+
+  if (transitionedTo100) {
     task.status = 'done';
     task.progress = 100;
     if (!task.completedAt) {

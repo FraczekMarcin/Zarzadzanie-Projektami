@@ -17,6 +17,6 @@ export const STATUS_LABELS: Record<string, string> = {
 };
 
 export function formatDurationDays(days?: number): string {
-  const safeDays = typeof days === 'number' && !isNaN(days) && days > 0 ? Math.round(days) : 1;
+  const safeDays = typeof days === 'number' && !isNaN(days) && days >= 0 ? Math.round(days) : 0;
   return safeDays === 1 ? '1 dzień' : `${safeDays} dni`;
 }

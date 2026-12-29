@@ -1973,7 +1973,7 @@ export default function App() {
               </span>
 
               <div className="hidden md:inline-flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
-                <span>Czas trwania: <strong className="text-slate-800 dark:text-slate-200 font-mono">{activeProject.durationDays || 30} dni</strong></span>
+                <span>Czas trwania: <strong className="text-slate-800 dark:text-slate-200 font-mono">{activeProject.durationDays ?? 30} dni</strong></span>
                 <span aria-hidden="true">·</span>
                 {(() => {
                   if (activeProject.status === 'waiting') {
