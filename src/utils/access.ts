@@ -21,6 +21,7 @@ import { filterClientsForUser } from './clients.js';
 import { filterContractorsForUser } from './contractors.js';
 import { normalizeDeliverablesList } from './deliverables.js';
 import { getDefaultTaskStatusId } from './taskMeta.js';
+import { CONTRACT_FIELD_LIMITS, stripAnnexFinanceFields } from './contractAnnexes.js';
 
 /**
  * Lista pól projektu o charakterze finansowym oraz danych klienta / zamawiającego,
@@ -36,6 +37,7 @@ export const FINANCIAL_AND_CLIENT_FIELDS: readonly string[] = [
   'projectValue',
   'projectValueGross',
   'projectVatRate',
+  'originalValueNet',
   'isBaseContractPaid',
   'clientId',
   'clientName',
@@ -367,10 +369,14 @@ export function filterProjectForUser<T extends Record<string, any>>(
       key === 'projectValue' ||
       key === 'projectValueGross' ||
       key === 'projectVatRate' ||
+      key === 'originalValueNet' ||
       key === 'isBaseContractPaid'
     ) {
       delete sanitized[key];
     }
+  }
+  if (Array.isArray(sanitized.contractAnnexes)) {
+    sanitized.contractAnnexes = stripAnnexFinanceFields(sanitized.contractAnnexes);
   }
   return sanitized as T;
 }
@@ -657,6 +663,7 @@ export function sanitizeFieldValue(
     else if (field === 'shortName') limit = FIELD_LIMITS.shortName;
     else if (field === 'description') limit = FIELD_LIMITS.description;
     else if (field === 'status' || field === 'priority' || field === 'type' || field === 'typeId' || field === 'subtypeId') limit = FIELD_LIMITS.status;
+    else if (field === 'contractNumber') limit = CONTRACT_FIELD_LIMITS.contractNumber;
     else if (field.toLowerCase().startsWith('client')) limit = FIELD_LIMITS.client;
 
     if (limit !== undefined) {
@@ -801,6 +808,10 @@ export function pickAllowedProjectFields(
     'startDate',
     'dueDate',
     'durationDays',
+    'contractNumber',
+    'contractDate',
+    'originalDueDate',
+    'contractAnnexes',
     'progress',
     'spentHours',
     'color',
@@ -828,6 +839,7 @@ export function pickAllowedProjectFields(
     'projectValue',
     'projectValueGross',
     'projectVatRate',
+    'originalValueNet',
     'isBaseContractPaid',
     'quotations',
     'costs',

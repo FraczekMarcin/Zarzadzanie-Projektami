@@ -44,6 +44,7 @@ import {
   computeProjectFinance,
   isPaymentOverdue,
 } from '../utils/finance';
+import { getContractTrancheMismatchWarning } from '../utils/contractAnnexes';
 import {
   getTrancheDeliverableStatus,
   getUnassignedDeliverables,
@@ -713,7 +714,13 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
     milestones,
   };
 
+  const hasContractAnnexes =
+    Array.isArray(project.contractAnnexes) && project.contractAnnexes.length > 0;
   const finance = computeProjectFinance(draftProjectSnapshot, projectCompany);
+  const contractTrancheMismatch =
+    hasContractAnnexes && !valueFromMilestones
+      ? getContractTrancheMismatchWarning(finance.baseProjectValueNet, paymentTranches)
+      : null;
   const milestoneSummaries = computeMilestonePaymentSummaries(draftProjectSnapshot, projectCompany);
   const normalizedDeliverables = normalizeDeliverablesList(draftProjectSnapshot.deliverables);
   const unassignedDeliverables = getUnassignedDeliverables({
@@ -3044,7 +3051,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                         id="fin-base-contract"
                         type="text"
                         inputMode="decimal"
-                        disabled={!canEdit || valueFromMilestones}
+                        disabled={!canEdit || valueFromMilestones || hasContractAnnexes}
                         value={baseNetStr}
                         onChange={(e) => handleBaseNetChange(e.target.value)}
                         onBlur={handleBaseNetBlur}
@@ -3068,7 +3075,7 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                         id="fin-base-contract-gross"
                         type="text"
                         inputMode="decimal"
-                        disabled={!canEdit || isVatExempt || valueFromMilestones}
+                        disabled={!canEdit || isVatExempt || valueFromMilestones || hasContractAnnexes}
                         value={isVatExempt ? baseNetStr : baseGrossStr}
                         onChange={(e) => handleBaseGrossChange(e.target.value)}
                         onBlur={handleBaseGrossBlur}
@@ -3138,6 +3145,24 @@ export const ProjectFinancialsModal: React.FC<ProjectFinancialsModalProps> = ({
                     >
                       Przejdź do odbiorów częściowych
                     </button>
+                  </div>
+                )}
+                {hasContractAnnexes && (
+                  <div
+                    data-testid="fin-annex-lock-note"
+                    className="p-2 rounded bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-indigo-900 dark:text-indigo-200 text-[11px]"
+                  >
+                    Projekt posiada aneksy do umowy ({project.contractAnnexes?.length}) — bezpośrednia edycja obowiązującej kwoty jest zablokowana. Aby zmienić kwotę umowy, popraw wartość pierwotną lub edytuj aneks w formularzu edycji projektu.
+                  </div>
+                )}
+                {contractTrancheMismatch && (
+                  <div
+                    role="alert"
+                    data-testid="fin-tranche-mismatch-warning"
+                    className="p-2 rounded bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-[11px] flex items-center gap-2"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
+                    <span>{contractTrancheMismatch.message}</span>
                   </div>
                 )}
                 {finance.milestonesMatchWarning && (

@@ -43,6 +43,16 @@ import { applyClientCopyToProject } from '../../utils/clients.js';
 import { applyCostOrderTransitions, canViewContractor } from '../../utils/contractors.js';
 import { getTodayIso } from '../../utils/today.js';
 import {
+  CONTRACT_FIELD_LIMITS,
+  calculateInclusiveDurationDays,
+  computeEffectiveContractTerms,
+  doesAnnexPatchTouchFinance,
+  isValidContractDate,
+  preserveAnnexFinanceValues,
+  validateContractAnnexesList,
+} from '../../utils/contractAnnexes.js';
+import { roundMoney } from '../../utils/money.js';
+import {
   addDaysUtc,
   instantiateTemplateForProject,
   isValidIsoDateString,
@@ -61,6 +71,7 @@ const FINANCE_AUDIT_SCALAR_FIELDS = [
   'projectValue',
   'projectValueGross',
   'projectVatRate',
+  'originalValueNet',
   'isBaseContractPaid',
   'valueFromMilestones',
 ] as const;
@@ -665,25 +676,88 @@ export function registerProjectRoutes(
         }
       }
 
+      // Pola umowy: contractNumber, contractDate, originalDueDate, originalValueNet, contractAnnexes
+      let resolvedContractNumber: string | undefined;
+      if (body.contractNumber !== undefined && body.contractNumber !== null && body.contractNumber !== '') {
+        if (typeof body.contractNumber !== 'string') {
+          return res.status(400).json({ error: 'Numer umowy musi być tekstem.', field: 'contractNumber' });
+        }
+        const trimmedContractNo = body.contractNumber.trim();
+        if (trimmedContractNo.length > CONTRACT_FIELD_LIMITS.contractNumber) {
+          return res.status(400).json({
+            error: `Numer umowy nie może przekraczać ${CONTRACT_FIELD_LIMITS.contractNumber} znaków.`,
+            field: 'contractNumber',
+          });
+        }
+        if (trimmedContractNo) resolvedContractNumber = trimmedContractNo;
+      }
+
+      let resolvedContractDate: string | undefined;
+      if (body.contractDate !== undefined && body.contractDate !== null && body.contractDate !== '') {
+        if (!isValidContractDate(body.contractDate)) {
+          return res.status(400).json({
+            error: 'Nieprawidłowy format daty umowy (contractDate w formacie RRRR-MM-DD).',
+            field: 'contractDate',
+          });
+        }
+        resolvedContractDate = String(body.contractDate).trim();
+      }
+
+      const canEditNewProjectFinance = canEditFinance(
+        caller,
+        selectedCompany ? { companyId: selectedCompany.id } : null,
+        permConfig
+      );
+      if (
+        !canEditNewProjectFinance &&
+        ((body.originalValueNet !== undefined && body.originalValueNet !== null) ||
+          (Array.isArray(body.contractAnnexes) &&
+            doesAnnexPatchTouchFinance(undefined, body.contractAnnexes)))
+      ) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do edycji kwot umowy i aneksów.',
+          field: 'contractAnnexes',
+        });
+      }
+
       const now = new Date().toISOString();
       const effectiveStartDate =
-        typeof allowed.startDate === 'string' && isValidIsoDateString(allowed.startDate)
+        resolvedContractDate ||
+        (typeof allowed.startDate === 'string' && isValidIsoDateString(allowed.startDate)
           ? allowed.startDate.trim()
+          : now.slice(0, 10));
+
+      let effectiveDueDate =
+        typeof allowed.dueDate === 'string' && isValidIsoDateString(allowed.dueDate)
+          ? allowed.dueDate.trim()
+          : resolvedTemplate
+          ? addDaysUtc(effectiveStartDate, Math.max(1, resolvedTemplate.defaultDurationDays || 60) - 1)
           : now.slice(0, 10);
 
-      const effectiveDurationDays =
-        typeof allowed.durationDays === 'number' && allowed.durationDays >= 1
+      let effectiveDurationDays =
+        resolvedContractDate && isValidContractDate(effectiveDueDate)
+          ? calculateInclusiveDurationDays(effectiveStartDate, effectiveDueDate)
+          : typeof allowed.durationDays === 'number' && allowed.durationDays >= 1
           ? allowed.durationDays
           : resolvedTemplate
           ? Math.max(1, resolvedTemplate.defaultDurationDays || 60)
           : 30;
 
-      const effectiveDueDate =
-        typeof allowed.dueDate === 'string' && isValidIsoDateString(allowed.dueDate)
-          ? allowed.dueDate.trim()
-          : resolvedTemplate
-          ? addDaysUtc(effectiveStartDate, effectiveDurationDays - 1)
-          : now.slice(0, 10);
+      let resolvedContractAnnexes: any[] | undefined;
+      if (body.contractAnnexes !== undefined && body.contractAnnexes !== null) {
+        const annexRes = validateContractAnnexesList(body.contractAnnexes, {
+          contractDate: resolvedContractDate,
+          valueFromMilestones: Boolean(allowed.valueFromMilestones),
+          generateId: () => `anx-${crypto.randomUUID()}`,
+          nowIso: now,
+        });
+        if (!annexRes.ok) {
+          return res.status(400).json({ error: annexRes.error, field: annexRes.field });
+        }
+        if (annexRes.annexes.length > 0) {
+          resolvedContractAnnexes = annexRes.annexes;
+        }
+      }
 
       if (
         !resolvedTypeId &&
@@ -749,6 +823,47 @@ export function registerProjectRoutes(
         color: allowed.color || '#3b82f6',
         revision: 1,
       };
+      if (resolvedContractNumber) {
+        newProject.contractNumber = resolvedContractNumber;
+      } else {
+        delete newProject.contractNumber;
+      }
+      if (resolvedContractDate) {
+        newProject.contractDate = resolvedContractDate;
+      } else {
+        delete newProject.contractDate;
+      }
+      if (resolvedContractAnnexes && resolvedContractAnnexes.length > 0) {
+        newProject.contractAnnexes = resolvedContractAnnexes;
+        newProject.originalDueDate =
+          typeof allowed.originalDueDate === 'string' && isValidContractDate(allowed.originalDueDate)
+            ? allowed.originalDueDate.trim()
+            : effectiveDueDate;
+        if (typeof allowed.originalValueNet === 'number' && Number.isFinite(allowed.originalValueNet) && allowed.originalValueNet >= 0) {
+          newProject.originalValueNet = roundMoney(allowed.originalValueNet);
+        } else if (typeof newProject.projectValue === 'number' && Number.isFinite(newProject.projectValue)) {
+          newProject.originalValueNet = roundMoney(newProject.projectValue);
+        }
+        const computedTerms = computeEffectiveContractTerms(newProject as Project, {
+          isVatExempt: selectedCompany?.vatPayer === false,
+        });
+        newProject.startDate = computedTerms.effectiveStartDate;
+        newProject.dueDate = computedTerms.effectiveDueDate;
+        newProject.durationDays = computedTerms.effectiveDurationDays;
+        if (computedTerms.effectiveValueNet !== undefined) {
+          newProject.projectValue = computedTerms.effectiveValueNet;
+        }
+        if (computedTerms.effectiveValueGross !== undefined) {
+          newProject.projectValueGross = computedTerms.effectiveValueGross;
+        }
+        if (computedTerms.trancheMismatch) {
+          postSkipWarnings.push(computedTerms.trancheMismatch.message);
+        }
+      } else {
+        delete newProject.contractAnnexes;
+        delete newProject.originalDueDate;
+        delete newProject.originalValueNet;
+      }
       if (resolvedShortName) {
         newProject.shortName = resolvedShortName;
       } else {
@@ -1081,6 +1196,17 @@ export function registerProjectRoutes(
       if (hasFinanceOrClientFields(patch) && !canEditThisFinance) {
         return res.status(403).json({
           error: 'Brak uprawnień do edycji finansów i danych klienta tego projektu.',
+        });
+      }
+
+      if (
+        Object.prototype.hasOwnProperty.call(patch, 'contractAnnexes') &&
+        !canEditThisFinance &&
+        doesAnnexPatchTouchFinance(project.contractAnnexes, patch.contractAnnexes)
+      ) {
+        return res.status(403).json({
+          error: 'Brak uprawnień do modyfikacji kwot w aneksach do umowy.',
+          field: 'contractAnnexes',
         });
       }
 
@@ -1435,8 +1561,12 @@ export function registerProjectRoutes(
         projectValue: project.projectValue,
         projectValueGross: project.projectValueGross,
         projectVatRate: project.projectVatRate,
+        originalValueNet: project.originalValueNet,
         isBaseContractPaid: project.isBaseContractPaid,
         valueFromMilestones: project.valueFromMilestones,
+        contractAnnexes: Array.isArray(project.contractAnnexes)
+          ? structuredClone(project.contractAnnexes)
+          : project.contractAnnexes,
         quotations: Array.isArray(project.quotations)
           ? structuredClone(project.quotations)
           : project.quotations,
@@ -1450,6 +1580,179 @@ export function registerProjectRoutes(
           ? structuredClone(project.milestones)
           : project.milestones,
       };
+
+      const prevContractSnapshot = {
+        contractNumber: project.contractNumber,
+        contractDate: project.contractDate,
+        originalDueDate: project.originalDueDate,
+        originalValueNet: project.originalValueNet,
+        contractAnnexes: Array.isArray(project.contractAnnexes)
+          ? structuredClone(project.contractAnnexes)
+          : project.contractAnnexes,
+        startDate: project.startDate,
+        dueDate: project.dueDate,
+        durationDays: project.durationDays,
+        projectValue: project.projectValue,
+        projectValueGross: project.projectValueGross,
+      };
+
+      // Walidacja pól umowy i aneksów przed mutacją projektu
+      const hasContractNumberPatch = Object.prototype.hasOwnProperty.call(patch, 'contractNumber');
+      const hasContractDatePatch = Object.prototype.hasOwnProperty.call(patch, 'contractDate');
+      const hasOriginalDueDatePatch = Object.prototype.hasOwnProperty.call(patch, 'originalDueDate');
+      const hasOriginalValueNetPatch = Object.prototype.hasOwnProperty.call(patch, 'originalValueNet');
+      const hasContractAnnexesPatch = Object.prototype.hasOwnProperty.call(patch, 'contractAnnexes');
+
+      if (hasContractNumberPatch) {
+        if (patch.contractNumber === null || patch.contractNumber === '') {
+          allowedUpdates.contractNumber = undefined;
+        } else if (typeof patch.contractNumber !== 'string') {
+          return res.status(400).json({ error: 'Numer umowy musi być tekstem.', field: 'contractNumber' });
+        } else {
+          const trimmedNo = patch.contractNumber.trim();
+          if (trimmedNo.length > CONTRACT_FIELD_LIMITS.contractNumber) {
+            return res.status(400).json({
+              error: `Numer umowy nie może przekraczać ${CONTRACT_FIELD_LIMITS.contractNumber} znaków.`,
+              field: 'contractNumber',
+            });
+          }
+          allowedUpdates.contractNumber = trimmedNo || undefined;
+        }
+      }
+
+      let resolvedNextContractDate: string | undefined =
+        typeof project.contractDate === 'string' && isValidContractDate(project.contractDate)
+          ? project.contractDate.trim()
+          : undefined;
+      if (hasContractDatePatch) {
+        if (patch.contractDate === null || patch.contractDate === '') {
+          allowedUpdates.contractDate = undefined;
+          resolvedNextContractDate = undefined;
+        } else if (!isValidContractDate(patch.contractDate)) {
+          return res.status(400).json({
+            error: 'Nieprawidłowy format daty umowy (contractDate w formacie RRRR-MM-DD).',
+            field: 'contractDate',
+          });
+        } else {
+          resolvedNextContractDate = String(patch.contractDate).trim();
+          allowedUpdates.contractDate = resolvedNextContractDate;
+        }
+      }
+
+      if (hasOriginalDueDatePatch) {
+        if (patch.originalDueDate === null || patch.originalDueDate === '') {
+          allowedUpdates.originalDueDate = undefined;
+        } else if (!isValidContractDate(patch.originalDueDate)) {
+          return res.status(400).json({
+            error: 'Nieprawidłowy format pierwotnego terminu zakończenia (RRRR-MM-DD).',
+            field: 'originalDueDate',
+          });
+        } else {
+          allowedUpdates.originalDueDate = String(patch.originalDueDate).trim();
+        }
+      }
+
+      if (hasOriginalValueNetPatch) {
+        if (patch.originalValueNet === null || patch.originalValueNet === '') {
+          allowedUpdates.originalValueNet = undefined;
+        } else if (
+          typeof patch.originalValueNet !== 'number' ||
+          !Number.isFinite(patch.originalValueNet) ||
+          patch.originalValueNet < 0
+        ) {
+          return res.status(400).json({
+            error: 'Pierwotna kwota netto umowy musi być liczbą nieujemną.',
+            field: 'originalValueNet',
+          });
+        } else {
+          const rounded = roundMoney(patch.originalValueNet);
+          if (Math.abs(patch.originalValueNet - rounded) > 1e-7) {
+            return res.status(400).json({
+              error: 'Pierwotna kwota netto umowy może mieć maksymalnie 2 miejsca po przecinku.',
+              field: 'originalValueNet',
+            });
+          }
+          allowedUpdates.originalValueNet = rounded;
+        }
+      }
+
+      const existingAnnexes = Array.isArray(project.contractAnnexes) ? project.contractAnnexes : [];
+      const existingAnnexesById = new Map<string, any>();
+      for (const a of existingAnnexes) {
+        if (a && typeof a.id === 'string') existingAnnexesById.set(a.id, a);
+      }
+
+      let resolvedNextAnnexes: any[] = existingAnnexes;
+      const effectiveValueFromMilestones =
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'valueFromMilestones')
+          ? Boolean(allowedUpdates.valueFromMilestones)
+          : Boolean(project.valueFromMilestones);
+
+      if (hasContractAnnexesPatch) {
+        const rawAnnexList =
+          patch.contractAnnexes === null ? [] : patch.contractAnnexes;
+        const safeAnnexList = !canEditThisFinance
+          ? preserveAnnexFinanceValues(existingAnnexes, rawAnnexList)
+          : rawAnnexList;
+        const annexRes = validateContractAnnexesList(safeAnnexList, {
+          contractDate: resolvedNextContractDate,
+          valueFromMilestones: effectiveValueFromMilestones,
+          generateId: () => `anx-${crypto.randomUUID()}`,
+          nowIso: new Date().toISOString(),
+          existingById: existingAnnexesById,
+        });
+        if (!annexRes.ok) {
+          return res.status(400).json({ error: annexRes.error, field: annexRes.field });
+        }
+        resolvedNextAnnexes = annexRes.annexes;
+        allowedUpdates.contractAnnexes = annexRes.annexes;
+      } else if (hasContractDatePatch && existingAnnexes.length > 0) {
+        if (!resolvedNextContractDate) {
+          return res.status(400).json({
+            error: 'Nie można usunąć daty umowy, gdy projekt posiada aneksy.',
+            field: 'contractDate',
+          });
+        }
+        const recheck = validateContractAnnexesList(existingAnnexes, {
+          contractDate: resolvedNextContractDate,
+          valueFromMilestones: effectiveValueFromMilestones,
+          existingById: existingAnnexesById,
+        });
+        if (!recheck.ok) {
+          return res.status(400).json({ error: recheck.error, field: recheck.field });
+        }
+      }
+
+      if (
+        existingAnnexes.length > 0 &&
+        resolvedNextAnnexes.length > 0 &&
+        !hasContractAnnexesPatch
+      ) {
+        if (
+          Object.prototype.hasOwnProperty.call(patch, 'dueDate') &&
+          !hasOriginalDueDatePatch &&
+          typeof patch.dueDate === 'string' &&
+          patch.dueDate.trim() !== project.dueDate
+        ) {
+          return res.status(400).json({
+            error: 'Projekt posiada aneksy do umowy — termin zakończenia wynika z umowy i aneksów. Popraw pierwotny termin lub edytuj aneks.',
+            field: 'dueDate',
+          });
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(patch, 'projectValue') &&
+          !hasOriginalValueNetPatch &&
+          ((patch.projectValue === null && project.projectValue !== undefined) ||
+            (typeof patch.projectValue === 'number' &&
+              (project.projectValue === undefined ||
+                Math.abs(patch.projectValue - project.projectValue) > 0.001)))
+        ) {
+          return res.status(400).json({
+            error: 'Projekt posiada aneksy do umowy — kwota umowy wynika z umowy i aneksów. Popraw pierwotną kwotę lub edytuj aneks.',
+            field: 'projectValue',
+          });
+        }
+      }
 
       let resolvedPatchClient: Client | null | undefined;
       if (Object.prototype.hasOwnProperty.call(allowedUpdates, 'clientId')) {
@@ -1492,7 +1795,11 @@ export function registerProjectRoutes(
             key === 'typeId' ||
             key === 'subtypeId' ||
             key === 'deliverables' ||
-            key === 'clientId') &&
+            key === 'clientId' ||
+            key === 'contractNumber' ||
+            key === 'contractDate' ||
+            key === 'originalDueDate' ||
+            key === 'originalValueNet') &&
           value === undefined
         ) {
           delete project[key];
@@ -1511,6 +1818,94 @@ export function registerProjectRoutes(
           }
         } else {
           project[key] = value;
+        }
+      }
+
+      // Przeliczenie obowiązujących warunków umowy i aneksów wspólną funkcją
+      const prevEffectiveValue = beforeFinanceSnapshot.projectValue;
+      let contractTrancheWarning: string | null = null;
+      const shouldRecomputeContract =
+        hasContractDatePatch ||
+        hasOriginalDueDatePatch ||
+        hasOriginalValueNetPatch ||
+        hasContractAnnexesPatch ||
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'projectVatRate') ||
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'valueFromMilestones') ||
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'companyId') ||
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'dueDate') ||
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'startDate');
+
+      if (shouldRecomputeContract) {
+        const finalAnnexes = Array.isArray(project.contractAnnexes) ? project.contractAnnexes : [];
+        if (finalAnnexes.length > 0) {
+          // Zachowaj wartości pierwotne przy dodaniu pierwszego aneksu
+          if (
+            existingAnnexes.length === 0 &&
+            !hasOriginalDueDatePatch &&
+            !project.originalDueDate &&
+            prevContractSnapshot.dueDate
+          ) {
+            project.originalDueDate = prevContractSnapshot.dueDate;
+          }
+          if (
+            existingAnnexes.length === 0 &&
+            !hasOriginalValueNetPatch &&
+            project.originalValueNet === undefined &&
+            typeof prevContractSnapshot.projectValue === 'number'
+          ) {
+            project.originalValueNet = roundMoney(prevContractSnapshot.projectValue);
+          }
+          const terms = computeEffectiveContractTerms(project as Project, {
+            isVatExempt: targetCompany?.vatPayer === false,
+          });
+          project.startDate = terms.effectiveStartDate;
+          project.dueDate = terms.effectiveDueDate;
+          project.durationDays = terms.effectiveDurationDays;
+          if (!project.valueFromMilestones && terms.effectiveValueNet !== undefined) {
+            project.projectValue = terms.effectiveValueNet;
+            project.projectValueGross = terms.effectiveValueGross;
+          }
+          if (terms.trancheMismatch) {
+            contractTrancheWarning = terms.trancheMismatch.message;
+          }
+        } else if (existingAnnexes.length > 0 && hasContractAnnexesPatch) {
+          // Wszystkie aneksy usunięte — przywróć wartości pierwotne
+          const restoreSource = {
+            ...project,
+            originalDueDate:
+              project.originalDueDate ?? prevContractSnapshot.originalDueDate ?? project.dueDate,
+            originalValueNet:
+              project.originalValueNet ?? prevContractSnapshot.originalValueNet ?? project.projectValue,
+            contractAnnexes: [],
+          };
+          const terms = computeEffectiveContractTerms(restoreSource as Project, {
+            isVatExempt: targetCompany?.vatPayer === false,
+          });
+          project.startDate = terms.effectiveStartDate;
+          project.dueDate = terms.effectiveDueDate;
+          project.durationDays = terms.effectiveDurationDays;
+          if (!project.valueFromMilestones && terms.effectiveValueNet !== undefined) {
+            project.projectValue = terms.effectiveValueNet;
+            project.projectValueGross = terms.effectiveValueGross;
+          }
+          delete project.contractAnnexes;
+          delete project.originalDueDate;
+          delete project.originalValueNet;
+          if (terms.trancheMismatch) {
+            contractTrancheWarning = terms.trancheMismatch.message;
+          }
+        } else {
+          // Projekt bez aneksów
+          delete project.contractAnnexes;
+          if (project.contractDate && isValidContractDate(project.contractDate)) {
+            project.startDate = project.contractDate;
+            if (isValidContractDate(project.dueDate)) {
+              project.durationDays = calculateInclusiveDurationDays(
+                project.startDate,
+                project.dueDate
+              );
+            }
+          }
         }
       }
 
@@ -1659,6 +2054,13 @@ export function registerProjectRoutes(
           }
         }
       }
+      if (
+        contractTrancheWarning &&
+        prevEffectiveValue !== project.projectValue &&
+        !patchWarnings.includes(contractTrancheWarning)
+      ) {
+        patchWarnings.push(contractTrancheWarning);
+      }
 
       let syncAffectedTaskIds = new Set<string>();
       const financeArraysChanged =
@@ -1733,6 +2135,16 @@ export function registerProjectRoutes(
         project.costs = prevCostsBeforeSync;
         project.quotations = prevQuotesBeforeSync;
         project.paymentTranches = prevTranchesBeforeSync;
+        project.contractNumber = prevContractSnapshot.contractNumber;
+        project.contractDate = prevContractSnapshot.contractDate;
+        project.originalDueDate = prevContractSnapshot.originalDueDate;
+        project.originalValueNet = prevContractSnapshot.originalValueNet;
+        project.contractAnnexes = prevContractSnapshot.contractAnnexes;
+        project.startDate = prevContractSnapshot.startDate;
+        project.dueDate = prevContractSnapshot.dueDate;
+        project.durationDays = prevContractSnapshot.durationDays;
+        project.projectValue = prevContractSnapshot.projectValue;
+        project.projectValueGross = prevContractSnapshot.projectValueGross;
         project.revision = prevProjectRevBeforeSync;
         appState.tasks = prevTasksBeforeSync;
         appState.revision = prevAppRevBeforeSync;

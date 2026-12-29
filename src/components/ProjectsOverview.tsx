@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'rea
 import { ViewShell } from './ViewShell';
 import {
   Client,
+  ContractAnnex,
   Contractor,
   Project,
   ProjectDeliverable,
@@ -74,6 +75,12 @@ import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { DiscardChangesModal } from './DiscardChangesModal';
 import { ScrollRegion } from './ScrollRegion';
 import { DeliverablesEditor } from './projects/DeliverablesEditor';
+import { ContractAnnexesEditor } from './projects/ContractAnnexesEditor';
+import {
+  CONTRACT_FIELD_LIMITS,
+  computeEffectiveContractTerms,
+  isValidContractDate,
+} from '../utils/contractAnnexes';
 import { ProjectDeliverablesModal } from './projects/ProjectDeliverablesModal';
 import { ProjectTile } from './projects/ProjectTile';
 import { ProjectRow } from './projects/ProjectRow';
@@ -355,6 +362,11 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   const [budget, setBudget] = useState('');
   const [projectValueStr, setProjectValueStr] = useState<string>('');
   const [projectVatRate, setProjectVatRate] = useState<number>(23);
+  const [contractNumber, setContractNumber] = useState<string>('');
+  const [contractDate, setContractDate] = useState<string>('');
+  const [originalDueDate, setOriginalDueDate] = useState<string>('');
+  const [originalValueNetStr, setOriginalValueNetStr] = useState<string>('');
+  const [contractAnnexes, setContractAnnexes] = useState<ContractAnnex[]>([]);
   const [ownerId, setOwnerId] = useState<string>('');
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>(['usr-1', 'usr-2']);
   const [deliverables, setDeliverables] = useState<ProjectDeliverable[]>([]);
@@ -394,6 +406,11 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     budget: string;
     projectValueStr: string;
     projectVatRate: number;
+    contractNumber: string;
+    contractDate: string;
+    originalDueDate: string;
+    originalValueNetStr: string;
+    contractAnnexes: ContractAnnex[];
     ownerId: string;
     selectedMemberIds: string[];
     deliverables: ProjectDeliverable[];
@@ -423,6 +440,11 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     budget,
     projectValueStr,
     projectVatRate,
+    contractNumber,
+    contractDate,
+    originalDueDate,
+    originalValueNetStr,
+    contractAnnexes,
     ownerId,
     selectedMemberIds,
     deliverables,
@@ -704,6 +726,11 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     setBudget(initBudget);
     setProjectValueStr(initValStr);
     setProjectVatRate(initVat);
+    setContractNumber('');
+    setContractDate('');
+    setOriginalDueDate('');
+    setOriginalValueNetStr('');
+    setContractAnnexes([]);
     setDeliverables(initDeliverables);
     setDeliverablesEditedManually(false);
     setClientId('');
@@ -733,6 +760,11 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
         budget: initBudget,
         projectValueStr: initValStr,
         projectVatRate: initVat,
+        contractNumber: '',
+        contractDate: '',
+        originalDueDate: '',
+        originalValueNetStr: '',
+        contractAnnexes: [],
         ownerId: '',
         selectedMemberIds: ['usr-1', 'usr-2'],
         deliverables: initDeliverables,
@@ -885,6 +917,17 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     const initClientNip = project.clientNip || '';
     const initDiskPath = project.diskPath || '';
 
+    const initContractNumber = project.contractNumber || '';
+    const initContractDate = project.contractDate || '';
+    const initAnnexes = Array.isArray(project.contractAnnexes) ? project.contractAnnexes : [];
+    const initOriginalDue = project.originalDueDate || (initAnnexes.length > 0 ? project.dueDate : '');
+    const initOriginalValStr =
+      project.originalValueNet !== undefined && project.originalValueNet !== null
+        ? String(project.originalValueNet)
+        : initAnnexes.length > 0 && project.projectValue !== undefined && project.projectValue !== null
+        ? String(project.projectValue)
+        : '';
+
     setCompanyId(initCompany);
     setUseAutoCode(false);
     setProjectCode(project.key);
@@ -901,6 +944,11 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     setBudget(initBudget);
     setProjectValueStr(initValStr);
     setProjectVatRate(initVat);
+    setContractNumber(initContractNumber);
+    setContractDate(initContractDate);
+    setOriginalDueDate(initOriginalDue);
+    setOriginalValueNetStr(initOriginalValStr);
+    setContractAnnexes(initAnnexes);
     setOwnerId(initOwner);
     setSelectedMemberIds(initMembers);
     setDeliverables(initDeliverables);
@@ -930,6 +978,11 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
         budget: initBudget,
         projectValueStr: initValStr,
         projectVatRate: initVat,
+        contractNumber: initContractNumber,
+        contractDate: initContractDate,
+        originalDueDate: initOriginalDue,
+        originalValueNetStr: initOriginalValStr,
+        contractAnnexes: initAnnexes,
         ownerId: initOwner,
         selectedMemberIds: initMembers,
         deliverables: initDeliverables,
@@ -958,6 +1011,101 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     parsedProjectValue !== null &&
     Number.isFinite(parsedProjectValue) &&
     parsedProjectValue >= 0;
+
+  const trimmedOriginalValueInput = originalValueNetStr.trim();
+  const parsedOriginalValueNet =
+    trimmedOriginalValueInput === '' ? undefined : Number(trimmedOriginalValueInput.replace(',', '.'));
+  const hasValidOriginalValueNet =
+    parsedOriginalValueNet !== undefined &&
+    Number.isFinite(parsedOriginalValueNet) &&
+    parsedOriginalValueNet >= 0;
+
+  const hasContractAnnexes = contractAnnexes.length > 0;
+  const canViewCurrentProjectFinance = editingProject
+    ? canViewFinance(currentUser, editingProject)
+    : true;
+  const canEditCurrentProjectFinance = editingProject
+    ? canEditFinance(currentUser, editingProject)
+    : true;
+
+  const computedContractTerms = useMemo(() => {
+    const baseDue = hasContractAnnexes ? originalDueDate || dueDate : dueDate;
+    const baseVal = hasContractAnnexes
+      ? hasValidOriginalValueNet
+        ? parsedOriginalValueNet
+        : hasValidProjectValue && parsedProjectValue !== null
+        ? parsedProjectValue
+        : undefined
+      : hasValidProjectValue && parsedProjectValue !== null
+      ? parsedProjectValue
+      : undefined;
+
+    return computeEffectiveContractTerms(
+      {
+        startDate: contractDate || startDate,
+        dueDate: baseDue,
+        durationDays,
+        projectValue: baseVal,
+        projectVatRate: effectiveVatRate,
+        valueFromMilestones: editingProject?.valueFromMilestones,
+        contractDate: contractDate || undefined,
+        originalDueDate: hasContractAnnexes ? baseDue : undefined,
+        originalValueNet: hasContractAnnexes ? baseVal : undefined,
+        contractAnnexes,
+        paymentTranches: editingProject?.paymentTranches,
+      },
+      { isVatExempt: isSelectedCompanyVatExempt }
+    );
+  }, [
+    hasContractAnnexes,
+    originalDueDate,
+    dueDate,
+    hasValidOriginalValueNet,
+    parsedOriginalValueNet,
+    hasValidProjectValue,
+    parsedProjectValue,
+    contractDate,
+    startDate,
+    durationDays,
+    effectiveVatRate,
+    editingProject,
+    contractAnnexes,
+    isSelectedCompanyVatExempt,
+  ]);
+
+  const handleContractDateChange = (nextDate: string) => {
+    setContractDate(nextDate);
+    if (isValidContractDate(nextDate)) {
+      setStartDate(nextDate);
+      const refDue = hasContractAnnexes ? computedContractTerms.effectiveDueDate : dueDate;
+      if (refDue && isValidContractDate(refDue)) {
+        setDurationDays(calculateDays(nextDate, refDue));
+      }
+    }
+  };
+
+  const handleAnnexesChange = (nextAnnexes: ContractAnnex[]) => {
+    if (contractAnnexes.length === 0 && nextAnnexes.length > 0) {
+      setOriginalDueDate(dueDate);
+      if (hasValidProjectValue && parsedProjectValue !== null) {
+        setOriginalValueNetStr(String(parsedProjectValue));
+      }
+    }
+    const hadAnnexes = contractAnnexes.length > 0;
+    setContractAnnexes(nextAnnexes);
+    if (hadAnnexes && nextAnnexes.length === 0) {
+      const restoredDue = originalDueDate || dueDate;
+      setDueDate(restoredDue);
+      if (contractDate || startDate) {
+        setDurationDays(calculateDays(contractDate || startDate, restoredDue));
+      }
+      if (hasValidOriginalValueNet && parsedOriginalValueNet !== undefined) {
+        setProjectValueStr(String(parsedOriginalValueNet));
+      }
+      setOriginalDueDate('');
+      setOriginalValueNetStr('');
+    }
+  };
 
   const fallbackLimitYear = useMemo(() => {
     const today = getTodayIsoInTimezone(appTimezone);
@@ -1079,6 +1227,25 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
 
         let res: FormSubmitResult | void;
         if (editingProject && onUpdateProject) {
+          const hadInitialAnnexes =
+            Array.isArray(editingProject.contractAnnexes) && editingProject.contractAnnexes.length > 0;
+          const nextContractNumber = contractNumber.trim();
+          const nextContractDate = contractDate.trim();
+          const effectiveDueForSave = hasContractAnnexes
+            ? computedContractTerms.effectiveDueDate
+            : dueDate;
+          const effectiveDurationForSave =
+            nextContractDate && isValidContractDate(nextContractDate) && isValidContractDate(effectiveDueForSave)
+              ? calculateDays(nextContractDate, effectiveDueForSave)
+              : durationDays;
+          const effectiveValNetForSave =
+            hasContractAnnexes && !editingProject.valueFromMilestones
+              ? computedContractTerms.effectiveValueNet
+              : valNet;
+          const effectiveValGrossForSave =
+            effectiveValNetForSave !== undefined
+              ? calcGrossFromNet(effectiveValNetForSave, effectiveVatRate)
+              : undefined;
           const updatedPayload: Project = {
             ...editingProject,
             key: editingProject.key !== projectCode ? projectCode : editingProject.key,
@@ -1093,15 +1260,28 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
             description,
             priority,
             status,
-            startDate,
-            dueDate,
-            durationDays,
-            projectVatRate: effectiveVatRate,
-            ...(valNet !== undefined
+            startDate: nextContractDate && isValidContractDate(nextContractDate) ? nextContractDate : startDate,
+            dueDate: effectiveDueForSave,
+            durationDays: effectiveDurationForSave,
+            contractNumber: nextContractNumber || (null as unknown as undefined),
+            contractDate: nextContractDate || (null as unknown as undefined),
+            ...(hasContractAnnexes || hadInitialAnnexes
+              ? { contractAnnexes }
+              : {}),
+            ...(hasContractAnnexes
               ? {
-                  budget: budgetStr,
-                  projectValue: valNet,
-                  projectValueGross: valGross,
+                  originalDueDate: originalDueDate || editingProject.originalDueDate || editingProject.dueDate,
+                  ...(canEditCurrentProjectFinance && hasValidOriginalValueNet && parsedOriginalValueNet !== undefined
+                    ? { originalValueNet: parsedOriginalValueNet }
+                    : {}),
+                }
+              : {}),
+            projectVatRate: effectiveVatRate,
+            ...(effectiveValNetForSave !== undefined
+              ? {
+                  budget: `${formatMoney(effectiveValNetForSave)} PLN`,
+                  projectValue: effectiveValNetForSave,
+                  projectValueGross: effectiveValGrossForSave,
                 }
               : {
                   budget: null as unknown as undefined,
@@ -1168,12 +1348,17 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
             ...(normalizedTypeId ? { typeId: normalizedTypeId } : {}),
             ...(normalizedSubtypeId ? { subtypeId: normalizedSubtypeId } : {}),
             ...(delCheck.deliverables.length > 0 ? { deliverables: delCheck.deliverables } : {}),
+            ...(contractNumber.trim() ? { contractNumber: contractNumber.trim() } : {}),
+            ...(contractDate.trim() ? { contractDate: contractDate.trim() } : {}),
             description,
             priority,
             status,
-            startDate,
+            startDate: contractDate.trim() && isValidContractDate(contractDate.trim()) ? contractDate.trim() : startDate,
             dueDate,
-            durationDays,
+            durationDays:
+              contractDate.trim() && isValidContractDate(contractDate.trim()) && isValidContractDate(dueDate)
+                ? calculateDays(contractDate.trim(), dueDate)
+                : durationDays,
             progress: 0,
             ...(budgetStr ? { budget: budgetStr } : {}),
             ...(valNet !== undefined
@@ -2772,6 +2957,48 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                 />
               </div>
 
+              {/* UMOWA (OPCJONALNIE: NR UMOWY I DATA UMOWY) */}
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2">
+                <span className="font-semibold text-slate-800 dark:text-slate-200 block text-[11px] uppercase tracking-wide">
+                  Umowa (opcjonalnie)
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="project-contract-number" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Nr umowy
+                    </label>
+                    <input
+                      id="project-contract-number"
+                      data-testid="contract-number-input"
+                      type="text"
+                      maxLength={CONTRACT_FIELD_LIMITS.contractNumber}
+                      value={contractNumber}
+                      onChange={(e) => setContractNumber(e.target.value)}
+                      placeholder="np. U/2026/04"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="project-contract-date" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Data umowy
+                    </label>
+                    <input
+                      id="project-contract-date"
+                      data-testid="contract-date-input"
+                      type="date"
+                      value={contractDate}
+                      onChange={(e) => handleContractDateChange(e.target.value)}
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono"
+                    />
+                  </div>
+                </div>
+                {contractDate && (
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Data umowy ustawia datę startu projektu (bez przesuwania dat istniejących zadań).
+                  </p>
+                )}
+              </div>
+
               {/* DURATION & DATES */}
               <div className="p-3 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2">
                 <span className="font-semibold text-slate-800 dark:text-slate-200 block text-[11px] uppercase tracking-wide">
@@ -2780,14 +3007,17 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
 
                 <div className="grid grid-cols-3 gap-3">
                   <div>
-                    <label htmlFor="project-start-date" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Data startu *</label>
+                    <label htmlFor="project-start-date" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      {contractDate ? 'Data startu (z umowy)' : 'Data startu *'}
+                    </label>
                     <input
                       id="project-start-date"
                       type="date"
                       required
-                      value={startDate}
+                      disabled={Boolean(contractDate)}
+                      value={contractDate || startDate}
                       onChange={(e) => handleStartDateChange(e.target.value)}
-                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono disabled:opacity-60"
                     />
                   </div>
 
@@ -2802,9 +3032,10 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                         min={1}
                         max={3650}
                         required
-                        value={durationDays}
+                        disabled={hasContractAnnexes}
+                        value={hasContractAnnexes ? computedContractTerms.effectiveDurationDays : durationDays}
                         onChange={(e) => handleDurationDaysChange(Number(e.target.value))}
-                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono font-bold"
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono font-bold disabled:opacity-60"
                       />
                       <span className="ml-1.5 font-mono text-slate-600 dark:text-slate-400">dni</span>
                     </div>
@@ -2812,13 +3043,15 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
 
                   <div>
                     <label htmlFor="project-due-date" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Termin końcowy{!editingProject && <span className="text-rose-600 dark:text-rose-400"> *</span>}
+                      {contractDate ? 'Termin zakończenia umowy' : 'Termin końcowy'}
+                      {!editingProject && <span className="text-rose-600 dark:text-rose-400"> *</span>}
                     </label>
                     <input
                       id="project-due-date"
                       type="date"
                       required
-                      value={dueDate}
+                      disabled={hasContractAnnexes}
+                      value={hasContractAnnexes ? computedContractTerms.effectiveDueDate : dueDate}
                       aria-invalid={Boolean(!editingProject && requiredFieldErrors.dueDate) || undefined}
                       aria-describedby={
                         !editingProject && requiredFieldErrors.dueDate
@@ -2826,7 +3059,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                           : undefined
                       }
                       onChange={(e) => handleDueDateChange(e.target.value)}
-                      className={`w-full bg-white dark:bg-slate-900 border rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono ${
+                      className={`w-full bg-white dark:bg-slate-900 border rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono disabled:opacity-60 ${
                         !editingProject && requiredFieldErrors.dueDate
                           ? 'border-rose-600 dark:border-rose-400'
                           : 'border-slate-300 dark:border-slate-700'
@@ -2844,6 +3077,30 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                     )}
                   </div>
                 </div>
+
+                {hasContractAnnexes && (
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1.5">
+                    <p
+                      data-testid="due-date-annex-lock-note"
+                      className="text-[11px] text-indigo-800 dark:text-indigo-300"
+                    >
+                      Projekt posiada aneksy — obowiązujący termin wynika z umowy i aneksów. Aby go skorygować, zmień termin pierwotny lub edytuj aneks.
+                    </p>
+                    <div className="max-w-xs">
+                      <label htmlFor="project-original-due-date" className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Pierwotny termin zakończenia umowy
+                      </label>
+                      <input
+                        id="project-original-due-date"
+                        data-testid="original-due-date-input"
+                        type="date"
+                        value={originalDueDate}
+                        onChange={(e) => setOriginalDueDate(e.target.value)}
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1 text-xs text-slate-900 dark:text-white font-mono"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* WARTOŚĆ PROJEKTU (KWOTA UMOWY GŁÓWNEJ) */}
@@ -2864,11 +3121,16 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                       type="number"
                       min="0"
                       step="0.01"
-                      value={projectValueStr}
+                      disabled={hasContractAnnexes || !canEditCurrentProjectFinance}
+                      value={
+                        hasContractAnnexes && computedContractTerms.effectiveValueNet !== undefined
+                          ? String(computedContractTerms.effectiveValueNet)
+                          : projectValueStr
+                      }
                       onChange={(e) => setProjectValueStr(e.target.value)}
                       {...getFieldA11yProps('projectValue', 'project-form-error')}
                       placeholder="0,00"
-                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono font-bold"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono font-bold disabled:opacity-60"
                     />
                   </div>
                   <div>
@@ -2876,7 +3138,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                     <select
                       id="project-vat-rate"
                       value={effectiveVatRate}
-                      disabled={isSelectedCompanyVatExempt || isSubmittingForm}
+                      disabled={isSelectedCompanyVatExempt || isSubmittingForm || !canEditCurrentProjectFinance}
                       onChange={(e) => setProjectVatRate(Number(e.target.value))}
                       {...getFieldA11yProps('projectVatRate', 'project-form-error')}
                       className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white disabled:opacity-60"
@@ -2901,7 +3163,9 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                       disabled
                       placeholder="0,00 zł"
                       value={
-                        hasValidProjectValue && parsedProjectValue !== null
+                        hasContractAnnexes && computedContractTerms.effectiveValueGross !== undefined
+                          ? `${formatMoney(computedContractTerms.effectiveValueGross)} zł`
+                          : hasValidProjectValue && parsedProjectValue !== null
                           ? `${formatMoney(calcGrossFromNet(parsedProjectValue, effectiveVatRate))} zł`
                           : ''
                       }
@@ -2909,12 +3173,62 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                     />
                   </div>
                 </div>
+                {hasContractAnnexes && (
+                  <div className="pt-2 border-t border-emerald-200 dark:border-emerald-900/50 space-y-1.5">
+                    <p
+                      data-testid="value-annex-lock-note"
+                      className="text-[11px] text-indigo-800 dark:text-indigo-300"
+                    >
+                      Projekt posiada aneksy — obowiązująca kwota wynika z umowy i aneksów. Aby ją skorygować, zmień kwotę pierwotną lub edytuj aneks.
+                    </p>
+                    {canEditCurrentProjectFinance && (
+                      <div className="max-w-xs">
+                        <label htmlFor="project-original-value-net" className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Pierwotna kwota netto umowy (PLN)
+                        </label>
+                        <input
+                          id="project-original-value-net"
+                          data-testid="original-value-net-input"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={originalValueNetStr}
+                          onChange={(e) => setOriginalValueNetStr(e.target.value)}
+                          placeholder="0,00"
+                          className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1 text-xs text-slate-900 dark:text-white font-mono"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
                 {isSelectedCompanyVatExempt && (
                   <p className="text-[11px] text-amber-800 dark:text-amber-300">
                     Wybrana firma jest zwolniona z VAT — obowiązuje stawka 0% (ZW).
                   </p>
                 )}
               </div>
+
+              {/* ANEKSY DO UMOWY (TYLKO W EDYCJI PROJEKTU) */}
+              {editingProject && (
+                <ContractAnnexesEditor
+                  contractDate={contractDate}
+                  annexes={contractAnnexes}
+                  onChange={handleAnnexesChange}
+                  canViewFinance={canViewCurrentProjectFinance}
+                  canEditFinance={canEditCurrentProjectFinance}
+                  valueFromMilestones={Boolean(editingProject.valueFromMilestones)}
+                  disabled={isSubmittingForm}
+                  originalDueDate={computedContractTerms.originalDueDate || originalDueDate || dueDate}
+                  effectiveDueDate={computedContractTerms.effectiveDueDate}
+                  originalValueNet={
+                    computedContractTerms.originalValueNet ??
+                    (hasValidOriginalValueNet ? parsedOriginalValueNet : undefined)
+                  }
+                  effectiveValueNet={computedContractTerms.effectiveValueNet}
+                  effectiveValueGross={computedContractTerms.effectiveValueGross}
+                  trancheMismatch={computedContractTerms.trancheMismatch}
+                />
+              )}
 
               {/* Project Owner (uprawnienia finansowe) */}
               <div>

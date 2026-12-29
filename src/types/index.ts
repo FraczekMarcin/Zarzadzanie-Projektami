@@ -361,6 +361,16 @@ export interface Client {
   updatedAt?: string;
 }
 
+export interface ContractAnnex {
+  id: string;
+  number: string;
+  date: string; // Data aneksu (RRRR-MM-DD)
+  newDueDate?: string; // Nowy termin zakończenia umowy (RRRR-MM-DD)
+  newValueNet?: number; // Nowa łączna kwota netto umowy po aneksie (PLN)
+  notes?: string;
+  createdAt?: string;
+}
+
 export interface Project {
   id: string;
   key: string;
@@ -379,6 +389,12 @@ export interface Project {
   durationDays: number; // Project duration in days
   progress: number;
   budget?: string;
+  // Umowa i aneksy (opcjonalne)
+  contractNumber?: string;
+  contractDate?: string; // Data umowy (RRRR-MM-DD) - gdy podana, jest datą startDate
+  originalDueDate?: string; // Pierwotny termin zakończenia umowy (przed aneksami)
+  originalValueNet?: number; // Pierwotna kwota netto umowy (przed aneksami)
+  contractAnnexes?: ContractAnnex[];
   // Wartość projektu (kwota umowy) uwzględniana w bilansie
   projectValue?: number; // Kwota netto w PLN
   projectValueGross?: number; // Kwota brutto w PLN

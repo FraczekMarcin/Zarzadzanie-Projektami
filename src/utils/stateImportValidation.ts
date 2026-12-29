@@ -1,6 +1,7 @@
 import { FIELD_LIMITS, hasForbiddenKeys } from './access.js';
 import { USER_ROLES } from './permissions.js';
 import { validateImportedTaskEvents } from './taskEvents.js';
+import { isValidContractDate, validateImportedContractAnnexes } from './contractAnnexes.js';
 
 const USER_ROLE_SET = new Set<string>(USER_ROLES);
 
@@ -282,9 +283,28 @@ export function validateImportedState(
         'clientNip',
         'clientAddress',
         'clientContactPerson',
+        'contractNumber',
       ],
       longFields: ['description'],
       limits,
+      extraCheck: (project, label) => {
+        if (project.contractDate !== undefined && project.contractDate !== null && project.contractDate !== '') {
+          if (!isValidContractDate(project.contractDate)) {
+            return `Nieprawidłowa data „contractDate” w ${label}.`;
+          }
+        }
+        if (project.originalDueDate !== undefined && project.originalDueDate !== null && project.originalDueDate !== '') {
+          if (!isValidContractDate(project.originalDueDate)) {
+            return `Nieprawidłowa data „originalDueDate” w ${label}.`;
+          }
+        }
+        if (project.originalValueNet !== undefined && project.originalValueNet !== null) {
+          if (typeof project.originalValueNet !== 'number' || !Number.isFinite(project.originalValueNet) || project.originalValueNet < 0) {
+            return `Nieprawidłowa kwota „originalValueNet” w ${label}.`;
+          }
+        }
+        return validateImportedContractAnnexes(project.contractAnnexes, label);
+      },
     });
     if (err) return { ok: false, error: err };
   }

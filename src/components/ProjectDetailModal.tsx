@@ -22,6 +22,7 @@ import { useAppTimezone, useVariables } from '../hooks/useVariables';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { DeliverablesEditor } from './projects/DeliverablesEditor';
+import { computeEffectiveContractTerms } from '../utils/contractAnnexes';
 import { 
   X, 
   Briefcase, 
@@ -47,6 +48,7 @@ import {
   Lock,
   Layers,
   ArrowRight,
+  FileText,
 } from 'lucide-react';
 import type { FormSubmitResult } from '../hooks/useFormSubmit';
 
@@ -150,6 +152,12 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
   const canViewProjectFinance = canViewFinance(currentUser, project);
   const canEditProjectDeliverables = Boolean(
     (onUpdateDeliverables || onQuickProgress) && can(currentUser, 'projects.edit', project)
+  );
+  const contractTerms = computeEffectiveContractTerms(project, {
+    isVatExempt: projectCompany?.vatPayer === false,
+  });
+  const hasContractInfo = Boolean(
+    project.contractNumber || project.contractDate || contractTerms.hasAnnexes
   );
 
   const handleCopyPath = async () => {
@@ -374,6 +382,14 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                       <span className="text-[10px] text-slate-600 dark:text-slate-400 block">
                         Rozpoczęcie: {project.startDate} ({project.durationDays} dni)
                       </span>
+                      {contractTerms.hasAnnexes && contractTerms.originalDueDate && (
+                        <span
+                          data-testid="project-detail-original-due"
+                          className="text-[10px] text-indigo-800 dark:text-indigo-300 block"
+                        >
+                          Pierwotny termin: <span className="font-mono">{contractTerms.originalDueDate}</span>
+                        </span>
+                      )}
                     </>
                   )}
                   {project.startedAt && (
@@ -414,6 +430,14 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                   ? 'Zwolniona z VAT (brutto = netto)'
                   : `Brutto: ${baselineValueGross > 0 ? `${formatMoney(baselineValueGross)} zł` : '-'}`}
               </span>
+              {canViewProjectFinance && contractTerms.hasAnnexes && contractTerms.originalValueNet !== undefined && (
+                <span
+                  data-testid="project-detail-original-value"
+                  className="text-[10px] text-indigo-800 dark:text-indigo-300 block"
+                >
+                  Pierwotna kwota: <span className="font-mono">{formatMoney(contractTerms.originalValueNet)} zł</span> netto
+                </span>
+              )}
             </div>
 
             <div className="p-3 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
@@ -429,6 +453,115 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
               </span>
             </div>
           </div>
+
+          {/* 1b. UMOWA I ANEKSY */}
+          {hasContractInfo && (
+            <section
+              data-testid="project-detail-contract-section"
+              aria-labelledby="project-detail-contract-heading"
+              className="p-4 bg-indigo-50/50 dark:bg-indigo-950/20 rounded-xl border border-indigo-200 dark:border-indigo-900/50 space-y-3"
+            >
+              <h4
+                id="project-detail-contract-heading"
+                className="font-bold text-indigo-950 dark:text-indigo-200 text-xs flex items-center gap-1.5 uppercase tracking-wider"
+              >
+                <FileText className="w-4 h-4 text-indigo-700 dark:text-indigo-400" aria-hidden="true" />
+                <span>Umowa i aneksy</span>
+              </h4>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
+                {project.contractNumber && (
+                  <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200/70 dark:border-indigo-900/40">
+                    <span className="text-slate-600 dark:text-slate-400 block">Nr umowy</span>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {project.contractNumber}
+                    </span>
+                  </div>
+                )}
+                {project.contractDate && (
+                  <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200/70 dark:border-indigo-900/40">
+                    <span className="text-slate-600 dark:text-slate-400 block">Data umowy</span>
+                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                      {project.contractDate}
+                    </span>
+                  </div>
+                )}
+                {contractTerms.hasAnnexes && (
+                  <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200/70 dark:border-indigo-900/40">
+                    <span className="text-slate-600 dark:text-slate-400 block">
+                      Termin (pierwotny → obowiązujący)
+                    </span>
+                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                      {contractTerms.originalDueDate || '—'} → {contractTerms.effectiveDueDate}
+                    </span>
+                  </div>
+                )}
+                {canViewProjectFinance && contractTerms.hasAnnexes && contractTerms.originalValueNet !== undefined && (
+                  <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200/70 dark:border-indigo-900/40">
+                    <span className="text-slate-600 dark:text-slate-400 block">
+                      Kwota netto (pierwotna → obowiązująca)
+                    </span>
+                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                      {formatMoney(contractTerms.originalValueNet)} → {formatMoney(contractTerms.effectiveValueNet ?? 0)} zł
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {canViewProjectFinance && contractTerms.trancheMismatch && (
+                <div
+                  role="alert"
+                  className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-[11px] flex items-start gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-400 mt-0.5" aria-hidden="true" />
+                  <span>{contractTerms.trancheMismatch.message}</span>
+                </div>
+              )}
+
+              {contractTerms.sortedAnnexes.length > 0 && (
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-indigo-900 dark:text-indigo-200 block">
+                    Aneksy ({contractTerms.sortedAnnexes.length})
+                  </span>
+                  <ul data-testid="project-detail-annexes-list" className="space-y-1.5">
+                    {contractTerms.sortedAnnexes.map((annex) => (
+                      <li
+                        key={annex.id}
+                        data-testid="project-detail-annex-item"
+                        className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200/70 dark:border-indigo-900/40 text-[11px] space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-slate-900 dark:text-slate-100">
+                            {annex.number}
+                          </span>
+                          <span className="font-mono text-slate-600 dark:text-slate-400">
+                            data: {annex.date}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 text-slate-700 dark:text-slate-300">
+                          {annex.newDueDate && (
+                            <span className="font-mono">
+                              Nowy termin: <strong>{annex.newDueDate}</strong>
+                            </span>
+                          )}
+                          {canViewProjectFinance && annex.newValueNet !== undefined && (
+                            <span className="font-mono">
+                              Nowa kwota netto: <strong>{formatMoney(annex.newValueNet)} zł</strong>
+                            </span>
+                          )}
+                        </div>
+                        {annex.notes && (
+                          <p className="text-slate-600 dark:text-slate-400 whitespace-pre-wrap break-words">
+                            {annex.notes}
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+          )}
 
           {/* 2. CLIENT & DISK PATH DETAILS */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

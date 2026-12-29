@@ -958,6 +958,32 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
       }
       await expect(projectCreateDialog).toHaveCount(0);
 
+      // Edycja projektu: sekcja „Aneksy do umowy” (P179)
+      const editProjectBtn = page.getByRole('button', { name: /Edytuj projekt/i }).first();
+      if (await editProjectBtn.isVisible().catch(() => false)) {
+        await editProjectBtn.click();
+        const annexesSection = page.getByTestId('contract-annexes-section');
+        await expect(annexesSection).toBeVisible();
+        const contractDateInput = page.getByTestId('contract-date-input');
+        if (!(await contractDateInput.inputValue())) {
+          await contractDateInput.fill('2026-02-01');
+        }
+        await page.getByTestId('contract-annex-add-btn').click();
+        await expect(page.getByTestId('contract-annex-form')).toBeVisible();
+        await scanView(
+          page,
+          scanResults,
+          'project-edit-contract-annexes',
+          'Projekty: Edycja i sekcja Aneksy do umowy',
+          theme
+        );
+        await page.getByRole('button', { name: 'Zamknij okno projektu' }).click();
+        const discardAfterEdit = page.getByRole('button', { name: 'Odrzuć zmiany', exact: true });
+        if (await discardAfterEdit.isVisible().catch(() => false)) {
+          await discardAfterEdit.click();
+        }
+      }
+
       const deliverablesTrigger = page.getByRole('button', {
         name: /Elementy do odbioru: Projekt Referencyjny A11y/i,
       });
