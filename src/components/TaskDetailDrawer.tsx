@@ -83,6 +83,7 @@ interface TaskDetailDrawerProps {
     taskId: string,
     eventId: string
   ) => Promise<FormSubmitResult<{ removedEventId: string }>>;
+  onSetTaskPriorityCritical?: (taskId: string) => Promise<FormSubmitResult<Task>>;
   comments?: { id: string; taskId: string; userId: string; content: string; createdAt: string }[];
   activityLogs?: ActivityLog[];
 }
@@ -116,6 +117,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   onAddTaskEvent,
   onUpdateTaskEvent,
   onDeleteTaskEvent,
+  onSetTaskPriorityCritical,
   comments = [],
   activityLogs = [],
 }) => {
@@ -1133,6 +1135,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               onAddEvent={onAddTaskEvent}
               onUpdateEvent={onUpdateTaskEvent}
               onDeleteEvent={onDeleteTaskEvent}
+              onSetTaskPriorityCritical={onSetTaskPriorityCritical}
             />
           )}
 

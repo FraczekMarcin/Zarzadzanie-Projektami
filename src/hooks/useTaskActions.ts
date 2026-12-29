@@ -2267,6 +2267,18 @@ export function useTaskActions({
     );
   };
 
+  const handleSetTaskPriorityCritical = async (
+    taskId: string
+  ): Promise<FormSubmitResult<Task>> =>
+    requestTaskEventMutation(
+      taskId,
+      `/api/tasks/${encodeURIComponent(taskId)}`,
+      'PATCH',
+      'Nie udało się zmienić priorytetu zadania na krytyczny.',
+      { priority: 'critical' },
+      (data) => data.task as Task
+    );
+
   return {
     createTaskOnServer,
     saveTaskPatchToServer,
@@ -2303,5 +2315,6 @@ export function useTaskActions({
     handleAddTaskEvent,
     handleUpdateTaskEvent,
     handleDeleteTaskEvent,
+    handleSetTaskPriorityCritical,
   };
 }

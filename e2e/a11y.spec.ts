@@ -832,6 +832,27 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
       await expect(eventsDrawer).toBeVisible();
       await expect(eventsDrawer.getByTestId('task-events-section')).toBeVisible();
       await scanView(page, scanResults, 'task-detail-events', 'Szczegóły zadania: Wydarzenia', theme);
+
+      // 3c. Modal potwierdzenia ustawienia priorytetu krytycznego po dodaniu uzupełnienia (P178)
+      const eventsSection = eventsDrawer.getByTestId('task-events-section');
+      await eventsSection.getByTestId('task-event-add-button').click();
+      await eventsSection.getByTestId('task-event-kind-input').selectOption('uzupelnienie');
+      await eventsSection.getByTestId('task-event-date-input').fill('2026-04-14');
+      await eventsSection.getByTestId('task-event-reply-days-input').fill('7');
+      await eventsSection.getByTestId('task-event-title-input').fill(`Uzupełnienie A11y ${theme}`);
+      await eventsSection.getByTestId('task-event-save-button').click();
+      const priorityModal = page.getByTestId('task-event-priority-modal');
+      await expect(priorityModal).toBeVisible();
+      await scanView(
+        page,
+        scanResults,
+        'task-event-priority-modal',
+        'Dialog: Priorytet krytyczny (uzupełnienie)',
+        theme
+      );
+      await priorityModal.getByTestId('task-event-priority-decline-button').click();
+      await expect(priorityModal).toHaveCount(0);
+
       await eventsDrawer.getByRole('button', { name: 'Zamknij szczegóły zadania' }).click();
       await expect(eventsDrawer).toHaveCount(0);
 

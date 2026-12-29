@@ -23,6 +23,9 @@ import {
   Pause,
   Play,
   Mail,
+  Flag,
+  PhoneIncoming,
+  PhoneOutgoing,
 } from 'lucide-react';
 import { isApproachingOfficialDeadline, getBusinessDaysRemaining } from '../utils/businessDays';
 import { getTodayIso, parseIsoDate } from '../utils/today';
@@ -94,7 +97,9 @@ import {
 import { WorkspaceFilterEmptyState } from './projects/WorkspaceFilterEmptyState';
 import { GanttTaskTooltip, type GanttTooltipAnchor } from './GanttTaskTooltip';
 import {
+  getEventDeadlineStatus,
   getTaskEventKindLabel,
+  groupTaskEventDeadlinesByDate,
   groupTaskEventsByDate,
   isValidEventDate,
 } from '../utils/taskEvents';
@@ -575,6 +580,11 @@ export const GanttChart: React.FC<GanttChartProps> = ({
             const evDate = parseIsoDate(ev.date);
             if (evDate < earliest) earliest = evDate;
             if (evDate > latest) latest = evDate;
+          }
+          if (ev && isValidEventDate(ev.dueDate)) {
+            const dueDt = parseIsoDate(ev.dueDate);
+            if (dueDt < earliest) earliest = dueDt;
+            if (dueDt > latest) latest = dueDt;
           }
         });
       }
@@ -1733,7 +1743,29 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                 <Mail className="w-2.5 h-2.5 text-white" aria-hidden="true" />
               </span>
               <span className="text-orange-950 dark:text-orange-200 font-medium">
-                Wydarzenie (np. pismo)
+                Wydarzenie (np. pismo, telefon)
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span
+                className="w-4 h-4 rounded-full bg-amber-700 border border-amber-800 dark:border-amber-300 inline-flex items-center justify-center shrink-0"
+                aria-hidden="true"
+              >
+                <Flag className="w-2.5 h-2.5 text-white" aria-hidden="true" />
+              </span>
+              <span className="text-amber-950 dark:text-amber-200 font-medium">
+                Termin uzupełnienia
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span
+                className="w-4 h-4 rounded-full bg-rose-700 border border-rose-800 dark:border-rose-300 inline-flex items-center justify-center shrink-0"
+                aria-hidden="true"
+              >
+                <Flag className="w-2.5 h-2.5 text-white" aria-hidden="true" />
+              </span>
+              <span className="text-rose-900 dark:text-rose-200 font-medium">
+                Po terminie uzupełnienia
               </span>
             </div>
             {canViewContractors && (
@@ -3140,7 +3172,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                         </div>
                       )}
 
-                      {/* Znaczniki wydarzeń zadania (np. pisma, uzupełnienia) — kształt koperty, nieprzeciągalne */}
+                      {/* Znaczniki wydarzeń zadania (np. pisma, uzupełnienia, telefony) — nieprzeciągalne */}
                       {Array.isArray(task.events) &&
                         task.events.length > 0 &&
                         groupTaskEventsByDate(task.events).map((group) => {
@@ -3160,10 +3192,18 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                               ? Math.min(99.5, Math.max(0.5, ((evOffset + 0.5) / totalDays) * 100))
                               : 0;
                           const firstEv = group.events[0];
+                          const isIncomingPhone = firstEv.kind === 'telefon_przychodzacy';
+                          const isOutgoingPhone = firstEv.kind === 'telefon_wychodzacy';
                           const markerAriaLabel =
                             group.events.length > 1
                               ? `Wydarzenia (${group.events.length}) w dniu ${group.date} dla zadania ${task.code}: ${firstEv.title}`
                               : `Wydarzenie (${getTaskEventKindLabel(firstEv.kind)}) w dniu ${group.date} dla zadania ${task.code}: ${firstEv.title}`;
+
+                          const markerColorClass = isIncomingPhone
+                            ? 'bg-sky-700 hover:bg-sky-800 ring-sky-800/70 dark:ring-sky-300/70'
+                            : isOutgoingPhone
+                              ? 'bg-indigo-700 hover:bg-indigo-800 ring-indigo-800/70 dark:ring-indigo-300/70'
+                              : 'bg-orange-700 hover:bg-orange-800 ring-orange-800/70 dark:ring-orange-300/70';
 
                           return (
                             <button
@@ -3172,6 +3212,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                               data-testid="gantt-task-event-marker"
                               data-task-id={task.id}
                               data-event-date={group.date}
+                              data-event-kind={firstEv.kind}
                               data-event-count={String(group.events.length)}
                               data-draggable="false"
                               draggable={false}
@@ -3202,13 +3243,103 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                                 hideTaskTooltip(task.id);
                                 onSelectTask(task);
                               }}
-                              className="absolute z-30 -translate-x-1/2 top-1/2 -translate-y-1/2 w-6 h-5 rounded bg-orange-700 hover:bg-orange-800 text-white border-2 border-white dark:border-slate-900 ring-1 ring-orange-800/70 dark:ring-orange-300/70 shadow-md flex items-center justify-center cursor-pointer focus:outline-none focus:ring-2 focus:ring-sky-500 transition-transform hover:scale-110"
+                              className={`absolute z-30 -translate-x-1/2 top-1/2 -translate-y-1/2 w-6 h-5 rounded ${markerColorClass} text-white border-2 border-white dark:border-slate-900 ring-1 shadow-md flex items-center justify-center cursor-pointer focus:outline-none focus:ring-2 focus:ring-sky-500 transition-transform hover:scale-110`}
                             >
-                              <Mail className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              {isIncomingPhone ? (
+                                <PhoneIncoming className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              ) : isOutgoingPhone ? (
+                                <PhoneOutgoing className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              ) : (
+                                <Mail className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              )}
                               {group.events.length > 1 && (
                                 <span
                                   aria-hidden="true"
                                   className="absolute -top-2 -right-2 min-w-[14px] h-[14px] px-0.5 rounded-full bg-slate-900 dark:bg-orange-100 text-white dark:text-slate-900 text-[9px] font-bold leading-[14px] text-center border border-white dark:border-slate-900"
+                                >
+                                  {group.events.length}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+
+                      {/* Znaczniki terminów uzupełnienia (oddzielne od daty otrzymania, ikona flagi, nieprzeciągalne) */}
+                      {Array.isArray(task.events) &&
+                        task.events.length > 0 &&
+                        groupTaskEventDeadlinesByDate(task.events).map((group) => {
+                          const dueIdx = daysList.findIndex((d) => d.dateStr === group.date);
+                          const dueOffset =
+                            dueIdx !== -1
+                              ? dueIdx
+                              : Math.max(
+                                  0,
+                                  Math.floor(
+                                    (parseIsoDate(group.date).getTime() - minDate.getTime()) /
+                                      (1000 * 60 * 60 * 24)
+                                  )
+                                );
+                          const dueLeftPercent =
+                            totalDays > 0
+                              ? Math.min(99.5, Math.max(0.5, ((dueOffset + 0.5) / totalDays) * 100))
+                              : 0;
+                          const firstEv = group.events[0];
+                          const deadlineStatus = getEventDeadlineStatus(group.date, todayStr);
+                          const statusPart = deadlineStatus.label ? ` (${deadlineStatus.label})` : '';
+                          const deadlineAriaLabel =
+                            group.events.length > 1
+                              ? `Terminy uzupełnienia (${group.events.length}) w dniu ${group.date}${statusPart} dla zadania ${task.code}: ${firstEv.title}`
+                              : `Termin uzupełnienia w dniu ${group.date}${statusPart} dla zadania ${task.code}: ${firstEv.title}`;
+                          const deadlineColorClass = deadlineStatus.isOverdue
+                            ? 'bg-rose-700 hover:bg-rose-800 ring-rose-800/70 dark:ring-rose-300/70'
+                            : 'bg-amber-700 hover:bg-amber-800 ring-amber-800/70 dark:ring-amber-300/70';
+
+                          return (
+                            <button
+                              key={`${task.id}-ev-due-${group.date}`}
+                              type="button"
+                              data-testid="gantt-task-event-deadline-marker"
+                              data-task-id={task.id}
+                              data-event-due-date={group.date}
+                              data-overdue={deadlineStatus.isOverdue ? 'true' : 'false'}
+                              data-event-count={String(group.events.length)}
+                              data-draggable="false"
+                              draggable={false}
+                              aria-label={deadlineAriaLabel}
+                              title={deadlineAriaLabel}
+                              aria-describedby={
+                                taskTooltip?.taskId === task.id ? taskTooltipId : undefined
+                              }
+                              style={{ left: `${dueLeftPercent}%` }}
+                              onPointerDown={(e) => {
+                                e.stopPropagation();
+                              }}
+                              onPointerMove={(e) => {
+                                e.stopPropagation();
+                              }}
+                              onPointerUp={(e) => {
+                                e.stopPropagation();
+                              }}
+                              onMouseEnter={(e) => {
+                                if (!isDragging) showTaskTooltip(task.id, e.currentTarget);
+                              }}
+                              onMouseLeave={() => hideTaskTooltip(task.id)}
+                              onFocus={(e) => {
+                                if (!isDragging) showTaskTooltip(task.id, e.currentTarget);
+                              }}
+                              onBlur={() => hideTaskTooltip(task.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                hideTaskTooltip(task.id);
+                                onSelectTask(task);
+                              }}
+                              className={`absolute z-30 -translate-x-1/2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full ${deadlineColorClass} text-white border-2 border-white dark:border-slate-900 ring-1 shadow-md flex items-center justify-center cursor-pointer focus:outline-none focus:ring-2 focus:ring-sky-500 transition-transform hover:scale-110`}
+                            >
+                              <Flag className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              {group.events.length > 1 && (
+                                <span
+                                  aria-hidden="true"
+                                  className="absolute -top-2 -right-2 min-w-[14px] h-[14px] px-0.5 rounded-full bg-slate-900 dark:bg-amber-100 text-white dark:text-slate-900 text-[9px] font-bold leading-[14px] text-center border border-white dark:border-slate-900"
                                 >
                                   {group.events.length}
                                 </span>

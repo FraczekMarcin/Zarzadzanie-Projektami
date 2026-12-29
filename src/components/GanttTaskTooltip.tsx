@@ -1,11 +1,19 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Mail } from 'lucide-react';
-import type { Project, Task, TaskStatusOption } from '../types';
+import {
+  AlertTriangle,
+  Clock,
+  Mail,
+  PhoneIncoming,
+  PhoneOutgoing,
+} from 'lucide-react';
+import type { Project, Task, TaskEventKind, TaskStatusOption } from '../types';
 import {
   formatTaskEventTooltipPreview,
+  getEventDeadlineStatus,
   getTaskEventKindLabel,
 } from '../utils/taskEvents';
+import { getTodayIso } from '../utils/today';
 import {
   formatWaitingTaskDeadlineText,
   getTaskStatusMeta,
@@ -33,6 +41,16 @@ interface GanttTaskTooltipProps {
 const VIEWPORT_PADDING = 10;
 const ANCHOR_GAP = 8;
 
+function renderTooltipEventIcon(kind: TaskEventKind | string | undefined) {
+  if (kind === 'telefon_przychodzacy') {
+    return <PhoneIncoming className="w-3 h-3 shrink-0 text-sky-800 dark:text-sky-300" aria-hidden="true" />;
+  }
+  if (kind === 'telefon_wychodzacy') {
+    return <PhoneOutgoing className="w-3 h-3 shrink-0 text-indigo-800 dark:text-indigo-300" aria-hidden="true" />;
+  }
+  return <Mail className="w-3 h-3 shrink-0 text-orange-800 dark:text-orange-300" aria-hidden="true" />;
+}
+
 export const GanttTaskTooltip: React.FC<GanttTaskTooltipProps> = ({
   task,
   project,
@@ -50,7 +68,8 @@ export const GanttTaskTooltip: React.FC<GanttTaskTooltipProps> = ({
   const isCancelled = isTaskCancelled(task);
   const isWaiting = task.status === 'waiting';
   const statusLabel = getTaskStatusMeta(task.status, taskStatuses).label;
-  const eventPreview = formatTaskEventTooltipPreview(task.events, 3);
+  const todayIso = getTodayIso();
+  const eventPreview = formatTaskEventTooltipPreview(task.events, 3, todayIso);
 
   useLayoutEffect(() => {
     const el = tooltipRef.current;
@@ -138,32 +157,58 @@ export const GanttTaskTooltip: React.FC<GanttTaskTooltipProps> = ({
             <span>Wydarzenia ({eventPreview.totalCount})</span>
           </div>
           <ul className="space-y-1.5">
-            {eventPreview.items.map((ev) => (
-              <li
-                key={ev.id}
-                data-testid="gantt-task-tooltip-event-item"
-                className="rounded border border-orange-200/80 dark:border-orange-800/70 bg-orange-50/70 dark:bg-orange-950/40 px-2 py-1.5 space-y-0.5 text-[11px]"
-              >
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
-                    {ev.date}
-                  </span>
-                  <span className="font-semibold text-orange-900 dark:text-orange-200">
-                    {getTaskEventKindLabel(ev.kind)}
-                  </span>
-                </div>
-                <p className="font-semibold text-slate-900 dark:text-white break-words">
-                  {ev.title}
-                </p>
-                {(ev.officer || ev.phone || ev.email) && (
-                  <div className="text-[10px] text-slate-700 dark:text-slate-300 space-y-0.5">
-                    {ev.officer && <div>Prowadzący: {ev.officer}</div>}
-                    {ev.phone && <div>Tel.: {ev.phone}</div>}
-                    {ev.email && <div className="break-all">E-mail: {ev.email}</div>}
+            {eventPreview.items.map((ev) => {
+              const deadlineStatus = ev.dueDate
+                ? getEventDeadlineStatus(ev.dueDate, todayIso)
+                : null;
+              return (
+                <li
+                  key={ev.id}
+                  data-testid="gantt-task-tooltip-event-item"
+                  className="rounded border border-orange-200/80 dark:border-orange-800/70 bg-orange-50/70 dark:bg-orange-950/40 px-2 py-1.5 space-y-0.5 text-[11px]"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {renderTooltipEventIcon(ev.kind)}
+                    <span className="font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
+                      {ev.date}
+                    </span>
+                    <span className="font-semibold text-orange-900 dark:text-orange-200">
+                      {getTaskEventKindLabel(ev.kind)}
+                    </span>
                   </div>
-                )}
-              </li>
-            ))}
+                  <p className="font-semibold text-slate-900 dark:text-white break-words">
+                    {ev.title}
+                  </p>
+                  {ev.dueDate && deadlineStatus && (
+                    <div
+                      data-testid="gantt-task-tooltip-event-deadline"
+                      className={`flex flex-wrap items-center gap-1 text-[10px] font-semibold ${
+                        deadlineStatus.isOverdue
+                          ? 'text-rose-800 dark:text-rose-300'
+                          : 'text-amber-900 dark:text-amber-300'
+                      }`}
+                    >
+                      {deadlineStatus.isOverdue ? (
+                        <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>
+                        Uzupełnić do: <span className="font-mono tabular-nums">{ev.dueDate}</span> ·{' '}
+                        {deadlineStatus.label}
+                      </span>
+                    </div>
+                  )}
+                  {(ev.officer || ev.phone || ev.email) && (
+                    <div className="text-[10px] text-slate-700 dark:text-slate-300 space-y-0.5">
+                      {ev.officer && <div>Prowadzący: {ev.officer}</div>}
+                      {ev.phone && <div>Tel.: {ev.phone}</div>}
+                      {ev.email && <div className="break-all">E-mail: {ev.email}</div>}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
           {eventPreview.remainingCount > 0 && (
             <p

@@ -46,6 +46,7 @@ import {
   MAX_TASK_EVENTS,
   validateTaskEventInput,
 } from '../../utils/taskEvents.js';
+import { PRIORITY_LABELS } from '../../utils/labels.js';
 import { getClientIp } from '../security.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
 import { SessionStore } from '../sessions.js';
@@ -567,6 +568,7 @@ export function registerTaskRoutes(
       const oldProjectId = task.projectId;
       const oldParentId = typeof task.parentId === 'string' && task.parentId.trim() ? task.parentId.trim() : null;
       const previousStatus = task.status;
+      const previousPriority = task.priority;
       const prevTaskSnapshot = structuredClone(task);
       const hasExplicitStartDate =
         typeof allowedUpdates.startDate === 'string' && allowedUpdates.startDate.trim().length > 0;
@@ -658,6 +660,14 @@ export function registerTaskRoutes(
       task.revision = (task.revision || 1) + 1;
       task.updatedAt = nowIso;
 
+      let priorityActivityLog: Record<string, any> | null = null;
+      const prevLogsSnapshotForPatch =
+        leafSync.statusChangedToDone || (allowedUpdates.priority !== undefined && previousPriority !== task.priority)
+          ? Array.isArray(appState.activityLogs)
+            ? [...appState.activityLogs]
+            : []
+          : null;
+
       if (leafSync.statusChangedToDone) {
         if (!Array.isArray(appState.activityLogs)) {
           appState.activityLogs = [];
@@ -671,6 +681,28 @@ export function registerTaskRoutes(
           action: `${actorName} zmienił status [${task.code || task.id}] na "done"`,
           timestamp: nowIso,
         });
+        if (appState.activityLogs.length > 500) {
+          appState.activityLogs = appState.activityLogs.slice(0, 500);
+        }
+      }
+
+      if (allowedUpdates.priority !== undefined && previousPriority !== task.priority) {
+        if (!Array.isArray(appState.activityLogs)) {
+          appState.activityLogs = [];
+        }
+        const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+        const prevLabel = PRIORITY_LABELS[String(previousPriority || 'normal')] || String(previousPriority || 'normal');
+        const nextLabel = PRIORITY_LABELS[String(task.priority)] || String(task.priority);
+        priorityActivityLog = {
+          id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+          projectId: task.projectId || undefined,
+          taskId: task.id,
+          userId: caller.id,
+          action: `${actorName} zmienił priorytet zadania [${task.code || task.id}]`,
+          details: `${prevLabel} → ${nextLabel}`,
+          timestamp: nowIso,
+        };
+        appState.activityLogs.unshift(priorityActivityLog);
         if (appState.activityLogs.length > 500) {
           appState.activityLogs = appState.activityLogs.slice(0, 500);
         }
@@ -831,6 +863,9 @@ export function registerTaskRoutes(
           snap.project.paymentTranches = snap.paymentTranches;
           snap.project.revision = snap.revision;
         }
+        if (prevLogsSnapshotForPatch) {
+          appState.activityLogs = prevLogsSnapshotForPatch;
+        }
         appState.revision = prevAppRevForPayment;
         throw saveErr;
       }
@@ -839,6 +874,7 @@ export function registerTaskRoutes(
         success: true,
         task,
         revision: newRev,
+        ...(priorityActivityLog ? { activityLog: priorityActivityLog } : {}),
         ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
         ...(affectedProjects.length > 0 ? { affectedProjects } : {}),
         ...(dependencyEvents.length > 0 ? { events: dependencyEvents } : {}),
@@ -2533,7 +2569,7 @@ export function registerTaskRoutes(
     caller: any,
     task: any,
     verb: 'added' | 'updated' | 'deleted',
-    event: { kind: any; date: string; title: string; officer?: string },
+    event: { kind: any; date: string; dueDate?: string; replyDays?: number; title: string; officer?: string },
     now: string
   ) => {
     const entry = buildTaskEventHistoryEntry(caller?.name || caller?.email || 'Użytkownik', task.code || task.id, verb, event);

@@ -774,6 +774,7 @@ export default function App() {
     handleAddTaskEvent,
     handleUpdateTaskEvent,
     handleDeleteTaskEvent,
+    handleSetTaskPriorityCritical,
   } = useTaskActions({
     tasks,
     setTasks,
@@ -2676,6 +2677,7 @@ export default function App() {
             onAddTaskEvent={handleAddTaskEvent}
             onUpdateTaskEvent={handleUpdateTaskEvent}
             onDeleteTaskEvent={handleDeleteTaskEvent}
+            onSetTaskPriorityCritical={handleSetTaskPriorityCritical}
             comments={comments}
             activityLogs={activityLogs}
             onNavigateToTask={handleSelectTask}

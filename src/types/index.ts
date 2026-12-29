@@ -505,12 +505,19 @@ export interface Tender {
   revision: number;
 }
 
-export type TaskEventKind = 'pismo' | 'uzupelnienie' | 'inne';
+export type TaskEventKind =
+  | 'pismo'
+  | 'uzupelnienie'
+  | 'telefon_przychodzacy'
+  | 'telefon_wychodzacy'
+  | 'inne';
 
 export interface TaskEvent {
   id: string;
   kind: TaskEventKind;
-  date: string; // YYYY-MM-DD (data otrzymania)
+  date: string; // YYYY-MM-DD (data otrzymania / data rozmowy)
+  dueDate?: string; // YYYY-MM-DD (termin uzupełnienia — dla pismo / uzupelnienie)
+  replyDays?: number; // liczba dni kalendarzowych na uzupełnienie (1–365)
   title: string;
   description?: string;
   officer?: string; // prowadzący
