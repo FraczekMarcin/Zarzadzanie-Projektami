@@ -244,24 +244,6 @@ export function useTaskActions({
     if (unblockedIds.length > 0) {
       markTasksUnblocked(unblockedIds);
     }
-    if (serverTask && serverTask.id) {
-      const prevPrimary = prevById.get(serverTask.id);
-      const prevClosed = prevPrimary ? isTaskCompleted(prevPrimary, taskStatuses) : false;
-      const nextClosed = isTaskCompleted(serverTask, taskStatuses);
-      if (
-        prevPrimary &&
-        !prevClosed &&
-        nextClosed &&
-        prevPrimary.dueDate &&
-        serverTask.dueDate &&
-        prevPrimary.dueDate !== serverTask.dueDate
-      ) {
-        logActivity(
-          `Termin zmieniony z ${prevPrimary.dueDate} na ${serverTask.dueDate} (ukończenie)`,
-          serverTask.id
-        );
-      }
-    }
 
     const events = Array.isArray(data.events) ? data.events.filter(Boolean) : [];
     const combinedPool = [...allReturned, ...allCurrentTasks];
@@ -411,6 +393,21 @@ export function useTaskActions({
     }
   };
 
+  const upsertActivityLogFromServer = (incoming: unknown) => {
+    if (!incoming || typeof incoming !== 'object' || !setActivityLogs) return;
+    const logItem = incoming as ActivityLog;
+    if (!logItem.id) return;
+    setActivityLogs((prev) => {
+      const idx = prev.findIndex((a) => a.id === logItem.id);
+      if (idx === -1) {
+        return [logItem, ...prev].slice(0, 500);
+      }
+      const next = [...prev];
+      next[idx] = logItem;
+      return next;
+    });
+  };
+
   const saveTaskPatchToServer = async (
     taskId: string,
     patch: Partial<Task>,
@@ -503,6 +500,7 @@ export function useTaskActions({
             return srv ? mergeServerTaskUpdate(prev, srv) : prev;
           });
         }
+        upsertActivityLogFromServer(data.activityLog);
         applyServerDependencyEffects(data, capturedSnapshot);
         if (setProjects && Array.isArray(data.affectedProjects) && data.affectedProjects.length > 0) {
           const affectedProjMap = new Map<string, Project>();
@@ -972,12 +970,6 @@ export function useTaskActions({
         ...mergedPatch,
         updatedAt: new Date().toISOString(),
       };
-
-      logActivity(
-        `${currentUser.name} zaktualizował zadanie [${editingTask.code}]: ${savedTask.title}`,
-        editingTask.id,
-        `Status: ${savedTask.status}, Czas trwania: ${savedTask.durationDays} dni, Priorytet: ${savedTask.priority}`
-      );
 
       setEditingTask(null);
       return { ok: true, status: result.status, data: savedTask };
@@ -1588,9 +1580,6 @@ export function useTaskActions({
       if (refreshed) handleSelectTask(refreshed);
     }
 
-    const statusLabel = getTaskStatusMeta(newStatus, taskStatuses).label;
-    logActivity(`${currentUser.name} zmienił status [${task.code}] na "${statusLabel}"`, taskId);
-
     const statusPatch: Partial<Task> = isParentTask
       ? { status: newStatus }
       : { status: newStatus, progress };
@@ -1720,10 +1709,6 @@ export function useTaskActions({
     if (selectedTaskDetail?.id === taskId) {
       const refreshed = updatedTasks.find((t) => t.id === taskId);
       if (refreshed) handleSelectTask(refreshed);
-    }
-
-    if (mergedPatch.title) {
-      logActivity(`Zaktualizowano zadanie ${updated.code}: "${updated.title}"`, taskId);
     }
 
     const baseRev = queued?.baseRevision ?? (task.revision !== undefined ? task.revision : 1);
@@ -1943,13 +1928,7 @@ export function useTaskActions({
         );
       }
 
-      const targetParent = normalizedNewParentId
-        ? previousTasks.find((t) => t.id === normalizedNewParentId)
-        : undefined;
-      const activityText = targetParent
-        ? `Przeniesiono zadanie ${task.code} pod ${targetParent.code}`
-        : `Przeniesiono zadanie ${task.code} na poziom główny`;
-      logActivity(activityText, task.id);
+      upsertActivityLogFromServer(data.activityLog);
 
       if (Array.isArray(data.events) && data.events.length > 0) {
         applyServerDependencyEffects(data, previousTasks);
@@ -2111,6 +2090,7 @@ export function useTaskActions({
         });
       }
 
+      upsertActivityLogFromServer(data.activityLog);
       applyServerDependencyEffects(data, capturedSnapshot);
 
       if (setProjects && Array.isArray(data.affectedProjects) && data.affectedProjects.length > 0) {
@@ -2154,12 +2134,7 @@ export function useTaskActions({
       setTasks((prev) => prev.map((t) => (t.id === taskId ? serverTask : t)));
       setSelectedTaskDetail((prev) => (prev && prev.id === taskId ? serverTask : prev));
     }
-    if (data?.activityLog && data.activityLog.id && setActivityLogs) {
-      const incoming = data.activityLog as ActivityLog;
-      setActivityLogs((prev) =>
-        prev.some((a) => a.id === incoming.id) ? prev : [incoming, ...prev]
-      );
-    }
+    upsertActivityLogFromServer(data?.activityLog);
   };
 
   const requestTaskEventMutation = async <T,>(
@@ -2285,6 +2260,125 @@ export function useTaskActions({
       (data) => data.task as Task
     );
 
+  const handleUndoTaskChange = async (
+    taskId: string,
+    logId: string,
+    retryCount = 0
+  ): Promise<FormSubmitResult<Task> & { conflicts?: Array<{ field: string; label: string }> }> => {
+    const capturedSnapshot = tasksRef.current;
+    const currentTask = capturedSnapshot.find((t) => t.id === taskId);
+    const targetRev =
+      currentTask && typeof currentTask.revision === 'number' ? currentTask.revision : 1;
+
+    try {
+      const res = await fetch(
+        `/api/tasks/${encodeURIComponent(taskId)}/history/${encodeURIComponent(logId)}/undo`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'If-Match': String(targetRev),
+          },
+          body: JSON.stringify({ expectedRevision: targetRev }),
+        }
+      );
+
+      if (res.status === 401) {
+        const deviceAuth = await attemptSilentDeviceLogin();
+        if (deviceAuth.ok && retryCount === 0) {
+          return handleUndoTaskChange(taskId, logId, retryCount + 1);
+        }
+        if (!deviceAuth.ok) {
+          setIsAuthenticated(false);
+        }
+        return {
+          ok: false,
+          status: 401,
+          error: 'Sesja wygasła. Zaloguj się ponownie.',
+        };
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: res.status,
+          error: data?.error || 'Nie udało się cofnąć zmiany zadania.',
+          conflicts: Array.isArray(data?.conflicts) ? data.conflicts : undefined,
+        };
+      }
+
+      if (typeof data.revision === 'number') {
+        applyRevision(data.revision);
+      }
+
+      const serverUpdates = new Map<string, Task>();
+      if (data.task && data.task.id) {
+        serverUpdates.set(data.task.id, data.task);
+      }
+      if (Array.isArray(data.affectedTasks)) {
+        for (const at of data.affectedTasks) {
+          if (at && at.id) {
+            serverUpdates.set(at.id, at);
+          }
+        }
+      }
+      if (serverUpdates.size > 0) {
+        setTasks((prev) =>
+          prev.map((t) => {
+            const srv = serverUpdates.get(t.id);
+            return srv ? mergeServerTaskUpdate(t, srv) : t;
+          })
+        );
+        setSelectedTaskDetail((prev) => {
+          if (!prev) return prev;
+          const srv = serverUpdates.get(prev.id);
+          return srv ? mergeServerTaskUpdate(prev, srv) : prev;
+        });
+      }
+
+      upsertActivityLogFromServer(data.activityLog);
+      applyServerDependencyEffects(data, capturedSnapshot);
+
+      if (setProjects && Array.isArray(data.affectedProjects) && data.affectedProjects.length > 0) {
+        const affectedProjMap = new Map<string, Project>();
+        for (const ap of data.affectedProjects) {
+          if (ap && ap.id) affectedProjMap.set(ap.id, ap);
+        }
+        if (affectedProjMap.size > 0) {
+          setProjects((prev) => prev.map((p) => affectedProjMap.get(p.id) || p));
+        }
+      }
+
+      if (Array.isArray(data.activatedProjects) && data.activatedProjects.length > 0) {
+        await fetchFreshState(false);
+      }
+
+      setNotificationToast({
+        message: 'Cofnięto zmianę zadania.',
+        type: 'info',
+        durationMs: 4000,
+      });
+
+      return {
+        ok: true,
+        status: res.status,
+        data: data.task as Task | undefined,
+      };
+    } catch (err) {
+      const normalized = normalizeSubmitError(
+        err,
+        'Nie udało się cofnąć zmiany zadania.'
+      );
+      return {
+        ok: false,
+        error: normalized.error,
+        field: normalized.field,
+      };
+    }
+  };
+
   return {
     createTaskOnServer,
     saveTaskPatchToServer,
@@ -2322,5 +2416,6 @@ export function useTaskActions({
     handleUpdateTaskEvent,
     handleDeleteTaskEvent,
     handleSetTaskPriorityCritical,
+    handleUndoTaskChange,
   };
 }

@@ -46,6 +46,13 @@ import {
   MAX_TASK_EVENTS,
   validateTaskEventInput,
 } from '../../utils/taskEvents.js';
+import {
+  buildTaskChangeActivityText,
+  buildUndoPatch,
+  computeUndoableTaskChanges,
+  findUndoConflicts,
+  isUndoableTaskField,
+} from '../../utils/taskHistoryUndo.js';
 import { PRIORITY_LABELS } from '../../utils/labels.js';
 import { getClientIp } from '../security.js';
 import { DISK_FULL_ERROR_MESSAGE, isDiskFullError, StateStore } from '../state.js';
@@ -569,7 +576,6 @@ export function registerTaskRoutes(
       const oldParentId = typeof task.parentId === 'string' && task.parentId.trim() ? task.parentId.trim() : null;
       const previousStatus = task.status;
       const previousProgress = task.progress;
-      const previousPriority = task.priority;
       const prevTaskSnapshot = structuredClone(task);
       const hasExplicitStartDate =
         typeof allowedUpdates.startDate === 'string' && allowedUpdates.startDate.trim().length > 0;
@@ -671,49 +677,40 @@ export function registerTaskRoutes(
       task.revision = (task.revision || 1) + 1;
       task.updatedAt = nowIso;
 
-      let priorityActivityLog: Record<string, any> | null = null;
+      const undoableChanges = computeUndoableTaskChanges(prevTaskSnapshot, task);
+      let changeActivityLog: Record<string, any> | null = null;
       const prevLogsSnapshotForPatch =
-        leafSync.statusChangedToDone || (allowedUpdates.priority !== undefined && previousPriority !== task.priority)
+        undoableChanges.length > 0
           ? Array.isArray(appState.activityLogs)
             ? [...appState.activityLogs]
             : []
           : null;
 
-      if (leafSync.statusChangedToDone) {
+      if (undoableChanges.length > 0) {
         if (!Array.isArray(appState.activityLogs)) {
           appState.activityLogs = [];
         }
         const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
-        appState.activityLogs.unshift({
-          id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
-          projectId: task.projectId || undefined,
-          taskId: task.id,
-          userId: caller.id,
-          action: `${actorName} zmienił status [${task.code || task.id}] na "done"`,
-          timestamp: nowIso,
+        const { action, details } = buildTaskChangeActivityText({
+          actorName,
+          taskCode: task.code || task.id,
+          changes: undoableChanges,
+          taskStatuses,
+          users: appState.users || [],
+          tasks: appState.tasks || [],
+          taskTypes: appState.variables?.taskTypes,
         });
-        if (appState.activityLogs.length > 500) {
-          appState.activityLogs = appState.activityLogs.slice(0, 500);
-        }
-      }
-
-      if (allowedUpdates.priority !== undefined && previousPriority !== task.priority) {
-        if (!Array.isArray(appState.activityLogs)) {
-          appState.activityLogs = [];
-        }
-        const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
-        const prevLabel = PRIORITY_LABELS[String(previousPriority || 'normal')] || String(previousPriority || 'normal');
-        const nextLabel = PRIORITY_LABELS[String(task.priority)] || String(task.priority);
-        priorityActivityLog = {
+        changeActivityLog = {
           id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
           projectId: task.projectId || undefined,
           taskId: task.id,
           userId: caller.id,
-          action: `${actorName} zmienił priorytet zadania [${task.code || task.id}]`,
-          details: `${prevLabel} → ${nextLabel}`,
+          action,
+          ...(details ? { details } : {}),
           timestamp: nowIso,
+          changes: undoableChanges,
         };
-        appState.activityLogs.unshift(priorityActivityLog);
+        appState.activityLogs.unshift(changeActivityLog);
         if (appState.activityLogs.length > 500) {
           appState.activityLogs = appState.activityLogs.slice(0, 500);
         }
@@ -885,7 +882,7 @@ export function registerTaskRoutes(
         success: true,
         task,
         revision: newRev,
-        ...(priorityActivityLog ? { activityLog: priorityActivityLog } : {}),
+        ...(changeActivityLog ? { activityLog: changeActivityLog } : {}),
         ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
         ...(affectedProjects.length > 0 ? { affectedProjects } : {}),
         ...(dependencyEvents.length > 0 ? { events: dependencyEvents } : {}),
@@ -2216,6 +2213,7 @@ export function registerTaskRoutes(
 
       const oldStart = task.startDate;
       const oldDue = task.dueDate;
+      const prevPrimaryRescheduleSnapshot = structuredClone(task);
       const affectedTaskIds = new Set<string>();
       const alreadyBumpedIds = new Set<string>();
       const rescheduledIds = new Set<string>();
@@ -2352,14 +2350,17 @@ export function registerTaskRoutes(
         appState.activityLogs = [];
       }
       const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
-      appState.activityLogs.unshift({
+      const rescheduleUndoChanges = computeUndoableTaskChanges(prevPrimaryRescheduleSnapshot, task);
+      const rescheduleActivityLog: Record<string, any> = {
         id: `act-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
         projectId: projectId || undefined,
         taskId: task.id,
         userId: caller.id,
         action: `${actorName} przesunął termin [${task.code || task.id}]: ${oldStart}–${oldDue} → ${task.startDate}–${task.dueDate} (zmieniono zadań: ${plan.changes.length})`,
         timestamp: nowIso,
-      });
+        ...(rescheduleUndoChanges.length > 0 ? { changes: rescheduleUndoChanges } : {}),
+      };
+      appState.activityLogs.unshift(rescheduleActivityLog);
       if (appState.activityLogs.length > 500) {
         appState.activityLogs = appState.activityLogs.slice(0, 500);
       }
@@ -2537,12 +2538,443 @@ export function registerTaskRoutes(
         ...(activatedProject
           ? { activatedProjects: [filterProjectForUser(activatedProject, caller, permConfig)] }
           : {}),
+        activityLog: rescheduleActivityLog,
       });
     } catch (err: any) {
       if (isDiskFullError(err)) {
         return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
       }
       logger.error('[Server API] Błąd przesuwania terminów zadania:', err);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // POST /api/tasks/:id/history/:logId/undo (P182)
+  app.post('/api/tasks/:id/history/:logId/undo', requireAuth, async (req, res) => {
+    try {
+      const appState = stateStore.ensureStateStructure();
+      const permConfig = appState.permissionConfig;
+      const { id, logId } = req.params;
+      const caller = (req as any).user;
+
+      if (!canWrite(caller, permConfig)) {
+        return res.status(403).json({ error: 'Brak uprawnień do cofania zmian zadań.' });
+      }
+      if (hasForbiddenKeys(req.body)) {
+        return res.status(400).json({ error: 'Niedozwolony klucz w żądaniu (__proto__, constructor, prototype).' });
+      }
+
+      const task = (appState.tasks || []).find((t: any) => t.id === id);
+      if (!task) {
+        return res.status(404).json({ error: `Zadanie o ID "${id}" nie zostało znalezione.` });
+      }
+
+      const targetProject = (appState.projects || []).find((p: any) => p.id === task.projectId);
+      if (!can(caller, 'tasks.edit', { type: 'task', task, project: targetProject || null }, permConfig)) {
+        return res.status(403).json({ error: 'Brak uprawnień do edycji zadania w tym projekcie.' });
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const rawIfMatch =
+        req.headers['if-match'] ||
+        (body.expectedRevision !== undefined && body.expectedRevision !== null
+          ? String(body.expectedRevision)
+          : null);
+      if (rawIfMatch) {
+        const cleanMatch = String(rawIfMatch).replace(/["W\/]/g, '').trim();
+        const currentRev = String(task.revision !== undefined ? task.revision : 1);
+        if (cleanMatch !== '*' && cleanMatch !== currentRev) {
+          return res.status(409).json({
+            error: 'Konflikt wersji zadania (zostało zmodyfikowane przez innego użytkownika).',
+            currentTask: task,
+            revision: appState.revision,
+          });
+        }
+      }
+
+      const logEntry = (appState.activityLogs || []).find(
+        (entry: any) => entry && entry.id === logId && entry.taskId === task.id
+      );
+      if (!logEntry) {
+        return res.status(404).json({ error: 'Nie znaleziono wpisu historii dla tego zadania.' });
+      }
+      if (!Array.isArray(logEntry.changes) || logEntry.changes.length === 0) {
+        return res.status(400).json({
+          error: 'Ten wpis historii nie zawiera zmian możliwych do cofnięcia.',
+        });
+      }
+      if (logEntry.undone) {
+        return res.status(409).json({
+          error: 'Ta zmiana została już cofnięta.',
+        });
+      }
+      if (logEntry.changes.some((c: any) => !c || !isUndoableTaskField(c.field))) {
+        return res.status(400).json({
+          error: 'Wpis historii zawiera nieobsługiwane pole do cofnięcia.',
+        });
+      }
+
+      const paymentLinkTargets = findPaymentLinkedTargetsForTask(appState, task.id);
+      if (paymentLinkTargets.length > 0) {
+        for (const target of paymentLinkTargets) {
+          if (!can(caller, 'finance.edit', target.project, permConfig)) {
+            return res.status(403).json({
+              error: 'Brak uprawnień finansowych do cofnięcia zmian zadania powiązanego z płatnością.',
+            });
+          }
+        }
+      }
+
+      const conflicts = findUndoConflicts(task, logEntry.changes);
+      if (conflicts.length > 0) {
+        const fieldNames = conflicts.map((c) => c.label).join(', ');
+        return res.status(409).json({
+          error: `Nie można cofnąć zmiany — później zmieniono: ${fieldNames}.`,
+          conflicts,
+          currentTask: task,
+          revision: appState.revision,
+        });
+      }
+
+      const rawUndoPatch = buildUndoPatch(logEntry.changes);
+      let allowedUpdates: Record<string, any>;
+      try {
+        allowedUpdates = pickAllowedTaskFields(rawUndoPatch, caller, { permissionConfig: permConfig });
+      } catch (err: any) {
+        return res.status(400).json({ error: err.message });
+      }
+
+      const taskStatuses = appState.variables?.taskStatuses;
+      if (
+        allowedUpdates.status === 'cancelled' ||
+        (isTaskCancelled(task) &&
+          allowedUpdates.status !== undefined &&
+          allowedUpdates.status !== task.status)
+      ) {
+        return res.status(400).json({
+          error: 'Użyj akcji Anuluj/Przywróć zadanie.',
+        });
+      }
+      if (
+        allowedUpdates.status !== undefined &&
+        !isValidTaskStatus(allowedUpdates.status, taskStatuses)
+      ) {
+        return res.status(400).json({
+          error: `Nieprawidłowy stan zadania: "${String(allowedUpdates.status)}".`,
+        });
+      }
+      if (
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'progress') &&
+        allowedUpdates.progress !== undefined &&
+        hasDirectSubtasks(appState.tasks || [], task.id)
+      ) {
+        return res.status(400).json({
+          error: 'Postęp zadania nadrzędnego wynika z podzadań',
+        });
+      }
+      if (allowedUpdates.title !== undefined) {
+        const sanitizedTitle = String(allowedUpdates.title ?? '').trim();
+        if (!sanitizedTitle) {
+          return res.status(400).json({ error: 'Wymagany tytuł zadania.' });
+        }
+        allowedUpdates.title = sanitizedTitle;
+      }
+
+      const hasParentUndo = Object.prototype.hasOwnProperty.call(allowedUpdates, 'parentId');
+      if (hasParentUndo) {
+        const rawParent = allowedUpdates.parentId;
+        if (rawParent === '' || rawParent === null || rawParent === undefined) {
+          allowedUpdates.parentId = undefined;
+        } else {
+          const parentCheck = canReparent(appState.tasks || [], task.id, rawParent, task.projectId);
+          if (!parentCheck.ok) {
+            return res.status(400).json({ error: parentCheck.error });
+          }
+          allowedUpdates.parentId = String(rawParent).trim();
+        }
+      }
+
+      const oldProjectId = task.projectId;
+      const oldParentId = typeof task.parentId === 'string' && task.parentId.trim() ? task.parentId.trim() : null;
+      const previousStatus = task.status;
+      const previousProgress = task.progress;
+      const prevTaskSnapshot = structuredClone(task);
+      const prevLogUndone = logEntry.undone;
+      const prevAppRev = appState.revision || 0;
+      const prevTasksInProjectSnapshot = (appState.tasks || [])
+        .filter((t: any) => t && t.projectId === oldProjectId)
+        .map((t: any) => ({ target: t, data: structuredClone(t) }));
+      const prevLinkedProjectsSnapshot =
+        paymentLinkTargets.length > 0
+          ? Array.from(new Set(paymentLinkTargets.map((t) => t.project))).map((p) => ({
+              project: p,
+              costs: Array.isArray(p.costs) ? structuredClone(p.costs) : p.costs,
+              quotations: Array.isArray(p.quotations) ? structuredClone(p.quotations) : p.quotations,
+              paymentTranches: Array.isArray(p.paymentTranches)
+                ? structuredClone(p.paymentTranches)
+                : p.paymentTranches,
+              revision: p.revision,
+            }))
+          : [];
+      const prevTargetProjectProgress = targetProject ? targetProject.progress : undefined;
+      const prevTargetProjectStatus = targetProject ? targetProject.status : undefined;
+      const prevTargetProjectStartDate = targetProject ? targetProject.startDate : undefined;
+      const prevTargetProjectDueDate = targetProject ? targetProject.dueDate : undefined;
+      const prevTargetProjectDurationDays = targetProject ? targetProject.durationDays : undefined;
+      const prevTargetProjectRevision = targetProject ? targetProject.revision : undefined;
+      const prevActivityLogsSnapshot = Array.isArray(appState.activityLogs)
+        ? [...appState.activityLogs]
+        : [];
+
+      const preMutationTasks = (appState.tasks || [])
+        .filter((t: any) => t && t.projectId === oldProjectId)
+        .map((t: any) => ({ ...t }));
+
+      const hasExplicitStartDate =
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'startDate') &&
+        typeof allowedUpdates.startDate === 'string' &&
+        allowedUpdates.startDate.trim().length > 0;
+      const hasExplicitDueDate =
+        Object.prototype.hasOwnProperty.call(allowedUpdates, 'dueDate') &&
+        typeof allowedUpdates.dueDate === 'string' &&
+        allowedUpdates.dueDate.trim().length > 0;
+
+      for (const [key, value] of Object.entries(allowedUpdates)) {
+        if (
+          (key === 'parentId' || key === 'assigneeId' || key === 'startDate' || key === 'dueDate') &&
+          value === undefined
+        ) {
+          delete task[key];
+        } else if (key === 'blockingTaskIds') {
+          const nextBlockers = Array.isArray(value) ? [...value] : [];
+          task.blockingTaskIds = nextBlockers;
+          if (Array.isArray(task.dependencies)) {
+            task.dependencies = [...nextBlockers];
+          }
+        } else {
+          task[key] = value;
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const timezone = settingsService.getEffectiveReminderSettings().timezone;
+      const todayIso = getTodayIsoInTimezone(timezone);
+
+      const isRestoringWaiting =
+        previousStatus !== 'waiting' && allowedUpdates.status === 'waiting';
+      if (
+        !isRestoringWaiting &&
+        previousStatus === 'waiting' &&
+        allowedUpdates.status === 'in_progress'
+      ) {
+        activateWaitingTask(task, todayIso, {
+          nowIso,
+          forceManual: true,
+          preserveExplicitDates: hasExplicitStartDate || hasExplicitDueDate,
+        });
+      } else if (!isRestoringWaiting && task.status === 'waiting' && Number(task.progress) > 1) {
+        activateWaitingTask(task, todayIso, {
+          nowIso,
+          preserveExplicitDates: hasExplicitStartDate || hasExplicitDueDate,
+        });
+      }
+
+      if (
+        (hasExplicitStartDate || hasExplicitDueDate) &&
+        allowedUpdates.durationDays === undefined &&
+        task.startDate &&
+        task.dueDate
+      ) {
+        task.durationDays = calculateDaysBetween(task.startDate, task.dueDate);
+      }
+
+      const isParentAfterUndo = hasDirectSubtasks(appState.tasks || [], task.id);
+      reconcileLeafTaskConsistency(task, {
+        previousStatus,
+        previousProgress,
+        hasSubtasks: isParentAfterUndo,
+        taskStatuses,
+        nowIso,
+      });
+
+      task.revision = (task.revision || 1) + 1;
+      task.updatedAt = nowIso;
+
+      const actorName = caller?.name || caller?.email || caller?.id || 'Użytkownik';
+      logEntry.undone = {
+        at: nowIso,
+        by: actorName,
+        byUserId: caller.id,
+      };
+
+      const progressWeighting = settingsService.getEffectiveProgressWeighting();
+      const newParentId = typeof task.parentId === 'string' && task.parentId.trim() ? task.parentId.trim() : null;
+      const affectedTaskIds = new Set<string>();
+      const alreadyBumpedIds = new Set<string>([task.id]);
+
+      if (hasParentUndo && oldParentId !== newParentId) {
+        const rec = reconcileParentCompletionOnReparent(appState.tasks || [], {
+          movedTaskId: task.id,
+          oldParentId,
+          newParentId,
+          projectId: task.projectId,
+          progressOptions: { weighting: progressWeighting, taskStatuses },
+          nowIso,
+        });
+        const statusSet = new Set(rec.changedStatusParentIds);
+        const progressSet = new Set(rec.changedProgressTaskIds);
+        for (const updatedItem of rec.tasks) {
+          const target = (appState.tasks || []).find((t: any) => t.id === updatedItem.id);
+          if (!target || target.id === task.id) continue;
+          if (statusSet.has(target.id)) {
+            target.status = updatedItem.status;
+            if ((updatedItem as any).completedAt) {
+              target.completedAt = (updatedItem as any).completedAt;
+            } else {
+              delete target.completedAt;
+            }
+            target.updatedAt = nowIso;
+            target.revision = (target.revision || 1) + 1;
+            alreadyBumpedIds.add(target.id);
+            affectedTaskIds.add(target.id);
+          }
+          if (progressSet.has(target.id)) {
+            target.progress = updatedItem.progress;
+            affectedTaskIds.add(target.id);
+          }
+        }
+      }
+
+      const activatedProjectsRaw: any[] = [];
+      const dependencyEvents: string[] = [];
+      if (oldProjectId) {
+        recomputeProjectProgress(appState, oldProjectId, {
+          weighting: progressWeighting,
+          taskStatuses,
+        });
+        maybeActivateWaitingParentTasks(
+          appState,
+          oldProjectId,
+          todayIso,
+          nowIso,
+          caller,
+          affectedTaskIds
+        );
+        for (const idItem of affectedTaskIds) {
+          alreadyBumpedIds.add(idItem);
+        }
+
+        const depResult = applyDependencyRules(appState.tasks || [], {
+          projectId: oldProjectId,
+          today: todayIso,
+          timezone,
+          nowIso,
+          statuses: taskStatuses,
+          previousTasks: preMutationTasks,
+        });
+        for (const evt of depResult.events) {
+          if (dependencyEvents.length < MAX_DEPENDENCY_EVENTS) {
+            dependencyEvents.push(evt);
+          }
+        }
+        if (
+          applyTaskDependencyPatches(
+            appState,
+            depResult.patches,
+            nowIso,
+            task.id,
+            affectedTaskIds,
+            alreadyBumpedIds
+          )
+        ) {
+          recomputeProjectProgress(appState, oldProjectId, {
+            weighting: progressWeighting,
+            taskStatuses,
+          });
+          maybeActivateWaitingParentTasks(
+            appState,
+            oldProjectId,
+            todayIso,
+            nowIso,
+            caller,
+            affectedTaskIds
+          );
+        }
+
+        const actProj = maybeAutoActivateWaitingProject(appState, oldProjectId, caller, nowIso);
+        if (actProj) activatedProjectsRaw.push(actProj);
+      }
+
+      const paymentSyncRes = syncPaymentLinksFromTask(appState, task, prevTaskSnapshot, {
+        todayIso,
+        nowIso,
+        affectedTaskIds,
+        alreadyBumpedIds,
+      });
+
+      const affectedTasks =
+        affectedTaskIds.size > 0
+          ? (appState.tasks || []).filter((t: any) => affectedTaskIds.has(t.id))
+          : [];
+      const activatedProjects = activatedProjectsRaw.map((proj) =>
+        filterProjectForUser(proj, caller, permConfig)
+      );
+      const affectedProjects = paymentSyncRes.affectedProjects.map((proj) =>
+        filterProjectForUser(proj, caller, permConfig)
+      );
+
+      let newRev: number;
+      try {
+        newRev = stateStore.bumpStateRevision();
+        await stateStore.saveStateAtomicAsync();
+      } catch (saveErr) {
+        for (const snap of prevTasksInProjectSnapshot) {
+          for (const key of Object.keys(snap.target)) {
+            if (!Object.prototype.hasOwnProperty.call(snap.data, key)) {
+              delete snap.target[key];
+            }
+          }
+          Object.assign(snap.target, snap.data);
+        }
+        for (const snap of prevLinkedProjectsSnapshot) {
+          snap.project.costs = snap.costs;
+          snap.project.quotations = snap.quotations;
+          snap.project.paymentTranches = snap.paymentTranches;
+          snap.project.revision = snap.revision;
+        }
+        if (targetProject) {
+          targetProject.progress = prevTargetProjectProgress;
+          targetProject.status = prevTargetProjectStatus;
+          targetProject.startDate = prevTargetProjectStartDate;
+          targetProject.dueDate = prevTargetProjectDueDate;
+          targetProject.durationDays = prevTargetProjectDurationDays;
+          targetProject.revision = prevTargetProjectRevision;
+        }
+        if (prevLogUndone === undefined) {
+          delete logEntry.undone;
+        } else {
+          logEntry.undone = prevLogUndone;
+        }
+        appState.activityLogs = prevActivityLogsSnapshot;
+        appState.revision = prevAppRev;
+        throw saveErr;
+      }
+
+      res.json({
+        success: true,
+        task,
+        activityLog: logEntry,
+        revision: newRev,
+        ...(affectedTasks.length > 0 ? { affectedTasks } : {}),
+        ...(affectedProjects.length > 0 ? { affectedProjects } : {}),
+        ...(dependencyEvents.length > 0 ? { events: dependencyEvents } : {}),
+        ...(activatedProjects.length > 0 ? { activatedProjects } : {}),
+      });
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        return res.status(507).json({ error: DISK_FULL_ERROR_MESSAGE });
+      }
+      logger.error('[Server API] Błąd cofania zmiany zadania:', err);
       res.status(500).json({ error: err.message });
     }
   });

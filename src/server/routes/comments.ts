@@ -125,6 +125,15 @@ export function registerCommentRoutes(
       }
       const body = req.body || {};
 
+      if (
+        Object.prototype.hasOwnProperty.call(body, 'changes') ||
+        Object.prototype.hasOwnProperty.call(body, 'undone')
+      ) {
+        return res.status(400).json({
+          error: 'Pola changes i undone są generowane wyłącznie przez serwer i nie mogą być przesyłane przez klienta.',
+        });
+      }
+
       if (!body.projectId || typeof body.projectId !== 'string' || !body.projectId.trim()) {
         return res.status(400).json({ error: 'Wymagane pole: projectId.' });
       }

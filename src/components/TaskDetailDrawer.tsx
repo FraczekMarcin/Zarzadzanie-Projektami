@@ -24,6 +24,12 @@ import {
   isTaskStatusClosed,
 } from '../utils/taskMeta';
 import { normalizeDurationDays } from '../utils/deadlines';
+import {
+  TASK_FIELD_LABELS,
+  formatUndoableFieldValue,
+  formatUndoneMetaLabel,
+  isUndoableActivityLog,
+} from '../utils/taskHistoryUndo';
 import { 
   X, 
   Calendar, 
@@ -85,6 +91,10 @@ interface TaskDetailDrawerProps {
     eventId: string
   ) => Promise<FormSubmitResult<{ removedEventId: string }>>;
   onSetTaskPriorityCritical?: (taskId: string) => Promise<FormSubmitResult<Task>>;
+  onUndoTaskChange?: (
+    taskId: string,
+    logId: string
+  ) => Promise<FormSubmitResult<Task> & { conflicts?: Array<{ field: string; label: string }> }>;
   comments?: { id: string; taskId: string; userId: string; content: string; createdAt: string }[];
   activityLogs?: ActivityLog[];
 }
@@ -119,10 +129,11 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   onUpdateTaskEvent,
   onDeleteTaskEvent,
   onSetTaskPriorityCritical,
+  onUndoTaskChange,
   comments = [],
   activityLogs = [],
 }) => {
-  const { taskStatuses: rawTaskStatuses } = useVariables();
+  const { taskStatuses: rawTaskStatuses, taskTypes: rawTaskTypes } = useVariables();
   const orderedStatuses = useMemo(
     () => getOrderedTaskStatuses(rawTaskStatuses),
     [rawTaskStatuses]
@@ -131,6 +142,9 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [titleError, setTitleError] = useState<string | null>(null);
   const [datesError, setDatesError] = useState<string | null>(null);
+  const [undoTargetLog, setUndoTargetLog] = useState<ActivityLog | null>(null);
+  const [undoError, setUndoError] = useState<string | null>(null);
+  const [isUndoingChange, setIsUndoingChange] = useState(false);
   const commentSubmit = useFormSubmit<Comment>();
 
   const normalizePriority = (p?: Priority | string): Priority => {
@@ -156,10 +170,13 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   });
 
   const drawerRef = useRef<HTMLDivElement>(null);
+  const undoModalRef = useRef<HTMLDivElement>(null);
+  const undoAlertRef = useRef<HTMLDivElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const startDateInputRef = useRef<HTMLInputElement>(null);
   const baseId = useId();
   const titleId = `${baseId}-title`;
+  const undoModalTitleId = `${baseId}-undo-title`;
 
   const taskProject =
     task && Array.isArray(projects)
@@ -200,6 +217,9 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
       setTitleError(null);
       setDatesError(null);
       setErrorMessage(null);
+      setUndoTargetLog(null);
+      setUndoError(null);
+      setIsUndoingChange(false);
       commentSubmit.clearError();
       return;
     }
@@ -267,8 +287,14 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
     return true;
   }, [isReadOnly, onUpdateTaskFields, task]);
 
+  const closeUndoModal = useCallback(() => {
+    if (isUndoingChange) return;
+    setUndoTargetLog(null);
+    setUndoError(null);
+  }, [isUndoingChange]);
+
   const { backdropProps, requestClose } = useDismissOnOutsideClick({
-    isOpen: Boolean(task),
+    isOpen: Boolean(task) && !undoTargetLog,
     mode: 'dismiss',
     panelRef: drawerRef,
     onDismiss: onClose,
@@ -276,9 +302,15 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   });
 
   useFocusTrap({
-    isOpen: Boolean(task),
+    isOpen: Boolean(task) && !undoTargetLog,
     onClose: requestClose,
     containerRef: drawerRef,
+  });
+
+  useFocusTrap({
+    isOpen: Boolean(undoTargetLog),
+    onClose: closeUndoModal,
+    containerRef: undoModalRef,
   });
 
   if (!task) return null;
@@ -389,6 +421,31 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
       assigneeId: draftRef.current.assigneeId || undefined,
     };
     onEdit(latestTask);
+  };
+
+  const undoFormatCtx = {
+    users: safeUsers,
+    tasks: safeAllTasks,
+    taskStatuses: orderedStatuses,
+    taskTypes: rawTaskTypes,
+  };
+
+  const handleConfirmUndo = async () => {
+    if (!undoTargetLog || !onUndoTaskChange || isUndoingChange) return;
+    setIsUndoingChange(true);
+    setUndoError(null);
+    try {
+      const res = await onUndoTaskChange(task.id, undoTargetLog.id);
+      if (res.ok) {
+        setUndoTargetLog(null);
+        setUndoError(null);
+      } else {
+        setUndoError(res.error || 'Nie udało się cofnąć zmiany zadania.');
+        requestAnimationFrame(() => undoAlertRef.current?.focus());
+      }
+    } finally {
+      setIsUndoingChange(false);
+    }
   };
 
   const getPriorityBadge = (priority?: Priority | string) => {
@@ -1153,26 +1210,72 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                     entry.timestamp && entry.timestamp.length >= 16
                       ? `${entry.timestamp.slice(0, 10)} ${entry.timestamp.slice(11, 16)}`
                       : entry.timestamp || '';
+                  const isUndone = Boolean(entry.undone);
+                  const canUndoEntry = Boolean(
+                    onUndoTaskChange &&
+                      canEditThisTask &&
+                      !isCancelled &&
+                      isUndoableActivityLog(entry)
+                  );
                   return (
                     <li
                       key={entry.id}
+                      data-testid="task-history-item"
+                      data-undone={isUndone ? 'true' : 'false'}
                       className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-2 flex items-start justify-between gap-2"
                     >
-                      <div className="min-w-0">
-                        <p className="text-slate-900 dark:text-slate-100 font-medium leading-snug">
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`font-medium leading-snug ${
+                            isUndone
+                              ? 'line-through text-slate-600 dark:text-slate-300'
+                              : 'text-slate-900 dark:text-slate-100'
+                          }`}
+                        >
                           {entry.action}
                         </p>
                         {entry.details && (
-                          <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                          <p
+                            className={`text-[11px] mt-0.5 ${
+                              isUndone
+                                ? 'line-through text-slate-600 dark:text-slate-400'
+                                : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
                             {entry.details}
                           </p>
                         )}
+                        {entry.undone && (
+                          <p
+                            data-testid="task-history-undone-label"
+                            className="text-[11px] font-medium text-amber-800 dark:text-amber-300 mt-1"
+                          >
+                            {formatUndoneMetaLabel(entry.undone)}
+                          </p>
+                        )}
                       </div>
-                      {tsFormatted && (
-                        <span className="text-[10px] text-slate-600 dark:text-slate-400 font-mono tabular-nums shrink-0">
-                          {tsFormatted}
-                        </span>
-                      )}
+                      <div className="flex flex-col items-end gap-1.5 shrink-0">
+                        {tsFormatted && (
+                          <span className="text-[10px] text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+                            {tsFormatted}
+                          </span>
+                        )}
+                        {canUndoEntry && (
+                          <button
+                            type="button"
+                            data-testid="task-history-undo-btn"
+                            aria-label={`Cofnij zmianę: ${entry.action}`}
+                            onClick={() => {
+                              setUndoError(null);
+                              setUndoTargetLog(entry);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 transition-colors cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                            <span>Cofnij</span>
+                          </button>
+                        )}
+                      </div>
                     </li>
                   );
                 })}
@@ -1287,6 +1390,111 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
           </div>
         )}
       </div>
+
+      {undoTargetLog && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              closeUndoModal();
+            }
+          }}
+        >
+          <div
+            ref={undoModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={undoModalTitleId}
+            data-testid="undo-task-change-modal"
+            className="w-full max-w-lg rounded-lg bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3">
+              <h2
+                id={undoModalTitleId}
+                className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2"
+              >
+                <RotateCcw className="w-4 h-4 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+                <span>Cofnąć tę zmianę zadania?</span>
+              </h2>
+              <button
+                type="button"
+                aria-label="Zamknij okno cofania zmiany"
+                disabled={isUndoingChange}
+                onClick={closeUndoModal}
+                className="p-1 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500 disabled:opacity-50"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="px-5 py-4 space-y-3 max-h-[60vh] overflow-y-auto">
+              <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                {undoTargetLog.action}
+              </p>
+
+              <FormError
+                id={`${baseId}-undo-error`}
+                error={undoError}
+                alertRef={undoAlertRef}
+                onDismiss={() => setUndoError(null)}
+              />
+
+              <div className="border border-slate-200 dark:border-slate-700 rounded overflow-hidden">
+                <table className="w-full text-xs border-collapse">
+                  <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                    <tr>
+                      <th scope="col" className="text-left font-semibold px-3 py-2 border-b border-slate-200 dark:border-slate-700">
+                        Pole
+                      </th>
+                      <th scope="col" className="text-left font-semibold px-3 py-2 border-b border-slate-200 dark:border-slate-700">
+                        Po zmianie (obecnie)
+                      </th>
+                      <th scope="col" className="text-left font-semibold px-3 py-2 border-b border-slate-200 dark:border-slate-700">
+                        Przed zmianą (przywrócenie)
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
+                    {(undoTargetLog.changes || []).map((chg) => (
+                      <tr key={chg.field} className="bg-white dark:bg-slate-900">
+                        <td className="px-3 py-2 font-medium text-slate-900 dark:text-slate-100 align-top">
+                          {TASK_FIELD_LABELS[chg.field] || chg.field}
+                        </td>
+                        <td className="px-3 py-2 text-slate-700 dark:text-slate-300 align-top break-words">
+                          {formatUndoableFieldValue(chg.field, chg.after, undoFormatCtx)}
+                        </td>
+                        <td className="px-3 py-2 font-medium text-sky-800 dark:text-sky-300 align-top break-words">
+                          {formatUndoableFieldValue(chg.field, chg.before, undoFormatCtx)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isUndoingChange}
+                onClick={closeUndoModal}
+                className="px-3 py-1.5 text-xs font-medium rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 disabled:opacity-50 cursor-pointer"
+              >
+                Anuluj
+              </button>
+              <button
+                type="button"
+                data-testid="undo-confirm-btn"
+                disabled={isUndoingChange}
+                onClick={handleConfirmUndo}
+                className="px-3 py-1.5 text-xs font-semibold rounded bg-sky-700 hover:bg-sky-800 dark:bg-sky-700 dark:hover:bg-sky-600 text-white focus:outline-none focus:ring-2 focus:ring-sky-500 focus:ring-offset-1 dark:focus:ring-offset-slate-900 disabled:opacity-50 cursor-pointer"
+              >
+                {isUndoingChange ? 'Cofanie...' : 'Potwierdź cofnięcie'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -2,6 +2,7 @@ import { FIELD_LIMITS, hasForbiddenKeys } from './access.js';
 import { USER_ROLES } from './permissions.js';
 import { validateImportedTaskEvents } from './taskEvents.js';
 import { isValidContractDate, validateImportedContractAnnexes } from './contractAnnexes.js';
+import { validateActivityLogChangesAndUndone } from './taskHistoryUndo.js';
 
 const USER_ROLE_SET = new Set<string>(USER_ROLES);
 
@@ -366,7 +367,7 @@ export function validateImportedState(
         if (typeof log.details === 'string' && log.details.length > limits.maxLongTextLength) {
           return `Pole „${label}.details” przekracza maksymalną długość (${limits.maxLongTextLength} znaków).`;
         }
-        return null;
+        return validateActivityLogChangesAndUndone(log, label);
       },
     });
     if (err) return { ok: false, error: err };

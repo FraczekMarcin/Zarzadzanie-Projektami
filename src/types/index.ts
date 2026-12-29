@@ -579,6 +579,34 @@ export interface Task {
   updatedAt: string;
 }
 
+export type UndoableTaskField =
+  | 'status'
+  | 'progress'
+  | 'priority'
+  | 'title'
+  | 'description'
+  | 'startDate'
+  | 'dueDate'
+  | 'durationDays'
+  | 'assigneeId'
+  | 'type'
+  | 'parentId'
+  | 'blockingTaskIds';
+
+export type UndoableTaskFieldValue = string | number | string[] | null;
+
+export interface ActivityLogChange {
+  field: UndoableTaskField;
+  before: UndoableTaskFieldValue;
+  after: UndoableTaskFieldValue;
+}
+
+export interface ActivityLogUndoneMeta {
+  at: string;
+  by: string;
+  byUserId?: string;
+}
+
 export interface ActivityLog {
   id: string;
   taskId?: string;
@@ -587,6 +615,8 @@ export interface ActivityLog {
   action: string;
   timestamp: string;
   details?: string;
+  changes?: ActivityLogChange[];
+  undone?: ActivityLogUndoneMeta;
 }
 
 export interface Comment {
