@@ -8,6 +8,8 @@
 
 Nowoczesny, kompleksowy system zarządzania projektami architektonicznymi, inżynieryjnymi i wykonawczymi. Zbudowany z myślą o pracowniach projektowych, biurach konstrukcyjnych i generalnych wykonawcach.
 
+> Uruchamiasz aplikację na serwerze NAS? Przejdź do rozdziału [Instalacja na serwerze NAS (Synology, QNAP, UGREEN)](#instalacja-na-serwerze-nas-synology-qnap-ugreen).
+
 ---
 
 ## 🖼️ Zrzuty ekranu
@@ -46,6 +48,162 @@ sudo bash install.sh
 
 Aplikacja natychmiast uruchomi się w kontenerach Docker i będzie dostępna pod adresem:
 👉 **http://adres-twojego-serwera:3000** (lub `http://localhost:3000`)
+
+---
+
+## Instalacja na serwerze NAS (Synology, QNAP, UGREEN)
+
+Na serwerach NAS nie używaj skryptu `install.sh` — jest on przeznaczony dla standardowych systemów Linux (zakłada katalog `/opt/zarzadzanie-projektami`, `/etc/cron.d` oraz menedżery pakietów `apt`/`dnf`/`yum`). Poniżej znajdziesz procedurę ręcznego wdrożenia przez Docker Compose, wspólną dla wszystkich trzech platform, oraz szczegóły dla Synology, QNAP i UGREEN.
+
+### Wymagania i przygotowanie wspólne
+
+- **Docker z Compose v2:** wymagane polecenie `docker compose` (sprawdź przez `docker compose version`). Jeśli planujesz włączyć tryb HTTPS z Caddy (`docker-compose.https.yml`), wymagana jest wersja **>= 2.24** ze względu na dyrektywę `ports: !reset []`.
+- **Architektura CPU:** obrazy bazowe w `Dockerfile` (`node:24-slim`, `node:24-alpine`) oraz `caddy:2-alpine` są wieloarchitekturowe (`amd64` / `x86_64` i `arm64`).
+- **Pamięć RAM:** działający kontener ma limit `mem_limit: 512m` w `docker-compose.yml`, jednak samo **budowanie obrazu** (`npm ci` + `npm run build`) zużywa znacznie więcej pamięci — zalecane jest co najmniej **2 GB wolnego RAM** (komfortowo 4 GB lub aktywny swap). Na słabszych modelach NAS pierwsze budowanie może potrwać kilka minut.
+- **Katalog z całym repozytorium:** plik `docker-compose.yml` buduje obraz z kontekstu lokalnego (`build: context: .`, `dockerfile: Dockerfile`). **Samo skopiowanie lub wklejenie pliku YAML nie wystarczy** — na dysku NAS musi znajdować się pełna zawartość repozytorium (wszystkie pliki i podkatalogi wraz z `Dockerfile`, `package.json`, `package-lock.json`, `VERSION`, `src/`, itp.).
+
+#### Krok 1. Włącz SSH i pobierz repozytorium
+Włącz dostęp SSH zgodnie z podrozdziałem swojego producenta poniżej, zaloguj się z terminala (np. `ssh <użytkownik>@<IP-NAS>`) i przejdź do folderu współdzielonego na projekty Dockera (przykłady ścieżek poniżej). Następnie pobierz **całe repozytorium** jedną z dwóch metod:
+
+- **Przez `git` (jeśli jest zainstalowany na NAS):**
+  ```bash
+  git clone https://github.com/FraczekMarcin/Zarzadzanie-Projektami.git zarzadzanie-projektami
+  cd zarzadzanie-projektami
+  ```
+- **Przez archiwum ZIP z GitHuba (gdy brak `git`):**
+  Pobierz archiwum na komputerze ze strony repozytorium (`Code → Download ZIP`), rozpakuj i prześlij **całą zawartość** do katalogu projektu na NAS (np. przez Menedżer plików / File Station / SMB) tak, aby pliki `docker-compose.yml`, `Dockerfile` i `docker.env.example` leżały bezpośrednio w tym folderze.
+
+#### Krok 2. Utwórz plik `.env` i wygeneruj `APP_SECRET`
+Skopiuj wzór `docker.env.example` do `.env` i ustaw wymagany klucz `APP_SECRET` (w trybie `NODE_ENV=production` serwer wymaga co najmniej **32 znaków**, zalecane są 64 znaki hex = 32 bajty entropii):
+
+```bash
+cp docker.env.example .env
+# Wygenerowanie losowego APP_SECRET (64 znaki hex):
+openssl rand -hex 32
+# Jeśli na NAS brakuje polecenia openssl:
+head -c 48 /dev/urandom | base64 | tr -d '\n=+/' | head -c 64; echo
+```
+
+Wklej wygenerowany ciąg do linii `APP_SECRET=...` (usuń znak `#` na początku linii) w pliku `.env`. Na NAS warto także odkomentować `BACKUP_REMOTE_DIR` i ustawić **ścieżkę bezwzględną** (patrz [Pułapki NAS](#pułapki-nas)), a w razie konfliktu portu zmienić `APP_PORT`. Następnie ogranicz uprawnienia do pliku:
+
+```bash
+chmod 600 .env
+mkdir -p backups backups-remote
+sudo chown 1001:1001 backups-remote
+```
+
+> 🔐 **Ważne:** natychmiast zapisz wartość `APP_SECRET` poza serwerem NAS (np. w menedżerze haseł). Szczegóły i procedura odzyskiwania w rozdziale [APP_SECRET – zapisz poza serwerem](#-app_secret--zapisz-poza-serwerem).
+
+#### Krok 3. Zbuduj i uruchom kontener
+W katalogu z **całym repozytorium** oraz plikiem `.env` uruchom:
+
+```bash
+docker compose up -d --build
+```
+*(Na systemach wymagających uprawnień administratora dodaj `sudo` przed poleceniem.)*
+
+Stan kontenera sprawdzisz poleceniem `docker compose ps`, a logi przez `docker compose logs -f app` (więcej w rozdziale [Logi i diagnostyka kontenerów Docker](#-logi-i-diagnostyka-kontenerów-docker)).
+
+#### Krok 4. Pierwsze uruchomienie i logowanie
+Otwórz w przeglądarce `http://<IP-NAS>:3000` (lub port ustawiony w `APP_PORT`). Gdy baza danych nie zawiera jeszcze żadnego użytkownika, aplikacja automatycznie otwiera ekran **Kreator Konfiguracji Administratora** (`setupRequired === true`):
+1. Wypełnij dane pierwszego konta (imię i nazwisko, e-mail, hasło) — zostanie ono utworzone jako konto **Administratora**.
+2. Jeśli w `.env` ustawiono zmienną `SETUP_TOKEN`, kreator poprosi o podanie dokładnie tej samej wartości.
+
+---
+
+### Synology (DSM 7.2+, Container Manager)
+
+- **Instalacja pakietu:** otwórz *Centrum pakietów* (*Package Center*) i zainstaluj pakiet **Container Manager**. Instalator automatycznie tworzy folder współdzielony `/volume1/docker`.
+- **Włączenie SSH:** *Panel sterowania → Terminal i SNMP* (*Control Panel → Terminal & SNMP*) → włącz usługę SSH *(dokładne polskie etykiety w zainstalowanej wersji DSM — do weryfikacji na urządzeniu)*.
+- **Przykładowa ścieżka folderu:** `/volume1/docker/zarzadzanie-projektami` *(numer wolumenu może być inny, np. `/volume2/docker/...` — do weryfikacji na urządzeniu)*.
+- **Uruchomienie przez SSH (zalecane):**
+  ```bash
+  cd /volume1/docker/zarzadzanie-projektami
+  sudo docker compose up -d --build
+  ```
+- **Uruchomienie z interfejsu Container Manager:**
+  1. Upewnij się, że w `/volume1/docker/zarzadzanie-projektami` znajduje się **całe repozytorium** oraz przygotowany plik `.env` (samo przesłanie pliku YAML bez reszty plików nie zbuduje obrazu).
+  2. Otwórz *Container Manager → Projekt → Utwórz* (*Project → Create*).
+  3. Podaj nazwę projektu (np. `zarzadzanie-projektami`), w polu **Ścieżka** (*Path*) wskaż `/volume1/docker/zarzadzanie-projektami`, a jako źródło wskaż istniejący / przesłany plik `docker-compose.yml` *(dokładna nazwa opcji źródła w wersji DSM: „Prześlij docker-compose.yml” / użyj istniejącego — do weryfikacji na urządzeniu)*.
+  4. Zakończ kreator, aby zbudować obraz i uruchomić projekt.
+- **Porty 80/443:** DSM rezerwuje porty **80** i **443** dla usług systemowych (Web Station / wbudowane reverse proxy). Zamiast `docker-compose.https.yml` z Caddy możesz wystawić HTTPS przez wbudowane odwrotne proxy DSM (*Panel sterowania → Portal logowania → Zaawansowane → Odwrotne proxy* / *Login Portal → Advanced → Reverse Proxy*) kierujące na `http://127.0.0.1:<APP_PORT>` z ustawieniem `TRUST_PROXY=1` w `.env` *(dokładne polskie etykiety — do weryfikacji na urządzeniu)*.
+- **Harmonogram `backup.sh`:** *Panel sterowania → Harmonogram zadań* (*Control Panel → Task Scheduler*) → *Utwórz → Zaplanowane zadanie → Skrypt zdefiniowany przez użytkownika* (*User-defined script*), użytkownik **`root`**. W polu skryptu jawnie przekaż `INSTALL_DIR` (patrz [Aktualizacja i kopie na NAS](#aktualizacja-i-kopie-na-nas)).
+
+---
+
+### QNAP (QTS / QuTS hero, Container Station)
+
+- **Instalacja pakietu:** otwórz *App Center* i zainstaluj **Container Station** (zalecana wersja **3.x** z natywnym `docker compose`). Instalator tworzy folder współdzielony `Container` (dostępny jako `/share/Container`, fizycznie np. `/share/CACHEDEV1_DATA/Container` — *do weryfikacji na urządzeniu*).
+- **Włączenie SSH:** *Panel sterowania → Usługi sieciowe i plików → Telnet / SSH* (*Control Panel → Network & File Services → Telnet / SSH*) → zaznacz *Zezwalaj na połączenie SSH* (*Allow SSH connection*) i kliknij *Zastosuj*.
+- **Przykładowa ścieżka folderu:** `/share/Container/zarzadzanie-projektami` *(rzeczywista ścieżka puli danych, np. `CACHEDEV1_DATA` lub `ZFS...`, zależna od konfiguracji wolumenów — do weryfikacji na urządzeniu)*.
+- **Uruchomienie przez SSH (wymagane przy budowaniu z lokalnego kontekstu):**
+  ```bash
+  cd /share/Container/zarzadzanie-projektami
+  docker compose up -d --build
+  ```
+  *(Na starszym firmware dostępne może być starsze polecenie `docker-compose` zamiast `docker compose`, a binarka Dockera znajduje się w katalogu pakietu, np. `/share/CACHEDEV1_DATA/.qpkg/container-station/bin` — do weryfikacji na urządzeniu.)*
+- **Uruchomienie z interfejsu Container Station:** zakładka *Container Station → Aplikacje → Utwórz* (*Applications → Create*) przyjmuje wklejony plik YAML. Ponieważ `docker-compose.yml` tej aplikacji buduje obraz z kontekstu lokalnego (`build: context: .`), **samo wklejenie YAML bez pełnego repozytorium na dysku nie zadziała**. Po pierwszym zbudowaniu i uruchomieniu projektu przez SSH będzie on widoczny i możliwy do monitorowania w interfejsie *Container Station*.
+- **Harmonogram `backup.sh`:** na QNAP zwykłe `crontab -e` jest nadpisywane po restarcie systemu. Zgodnie z dokumentacją QNAP edytuj plik `/etc/config/crontab`, ustaw `PATH` wskazujący binarkę Dockera w Container Station oraz `INSTALL_DIR=/share/Container/zarzadzanie-projektami`, a następnie przeładuj harmonogram:
+  ```bash
+  crontab /etc/config/crontab && /etc/init.d/crond.sh restart
+  ```
+
+---
+
+### UGREEN (UGOS Pro, aplikacja Docker)
+
+- **Instalacja pakietu:** otwórz **App Center** i zainstaluj aplikację **Docker**. *(Obsługa Dockera zależy od modelu NAS — wspierana m.in. w serii DXP oraz DH4300 Plus; podstawowe modele, np. DH2300, nie wspierają jej oficjalnie — do weryfikacji na urządzeniu.)*
+- **Włączenie SSH:** *Panel sterowania → Terminal* (*Control Panel → Terminal*) → włącz SSH *(dokładna nazwa menu w Twojej wersji UGOS Pro — do weryfikacji na urządzeniu)*.
+- **Przykładowa ścieżka folderu:** utwórz folder współdzielony w Menedżerze plików (poza katalogiem domowym `/home/...`), np. `/volume1/docker/zarzadzanie-projektami` *(dokładna nazwa wolumenu i domyślnego folderu — do weryfikacji na urządzeniu)*.
+- **Uruchomienie z interfejsu:** otwórz *Docker → Project → Create* *(nazwa aplikacji może różnić się między wersjami UGOS Pro — do weryfikacji na urządzeniu)*. Ponieważ `docker-compose.yml` buduje z kontekstu lokalnego (`build: context: .`), w katalogu projektu musi znajdować się **całe repozytorium** oraz przygotowany plik `.env` — samo wklejenie YAML bez reszty plików nie zbuduje obrazu.
+- **Uruchomienie przez SSH:**
+  ```bash
+  cd /volume1/docker/zarzadzanie-projektami
+  sudo docker compose up -d --build
+  ```
+- **Harmonogram `backup.sh`:** dostępność natywnego harmonogramu skryptów w interfejsie UGOS Pro zależy od wersji systemu *(do weryfikacji na urządzeniu)*. Alternatywnie możesz użyć systemowego `crontab` (UGOS Pro bazuje na Debianie) przez SSH albo polegać na wbudowanym harmonogramie kopii wewnątrz aplikacji ([Kopie zapasowe w aplikacji](#-kopie-zapasowe-w-aplikacji)).
+
+---
+
+### Pułapki NAS
+
+- **Zajęte porty:**
+  - Jeśli port `3000` jest zajęty przez inną aplikację na NAS, ustaw w `.env` inny port, np. `APP_PORT=3080` (aplikacja będzie dostępna pod `http://<IP-NAS>:3080`).
+  - Wariant HTTPS z Caddy (`docker-compose.https.yml`) zajmuje porty **80** i **443** hosta, które na wielu NAS-ach (szczególnie Synology i QNAP) są zarezerwowane przez interfejs WWW lub systemowe usługi. W takiej sytuacji skorzystaj z wbudowanego odwrotnego proxy NAS kierującego na `http://127.0.0.1:<APP_PORT>` (z `TRUST_PROXY=1` w `.env`) albo zmień mapowanie portów Caddy. Ogólny opis konfiguracji Caddy znajdziesz w sekcji [Opcjonalny HTTPS dla sieci lokalnej](#-opcjonalny-https-dla-sieci-lokalnej-caddy-reverse-proxy).
+- **Uprawnienia folderu `backups-remote` dla UID 1001:** proces w kontenerze działa jako użytkownik `appuser` (`UID 1001`, `GID 1001` — zdefiniowane w `Dockerfile`). Katalog hosta mapowany do `/app/backups-remote` musi istnieć i być zapisywalny dla `1001:1001`:
+  ```bash
+  sudo mkdir -p <ścieżka-projektu>/backups-remote
+  sudo chown 1001:1001 <ścieżka-projektu>/backups-remote
+  ```
+  Na udziałach z listami ACL lub SMB może być dodatkowo konieczne nadanie uprawnień w panelu folderów współdzielonych NAS. Więcej o mapowaniu udziału sieciowego: [Montowanie udziału SMB](#-montowanie-udziału-smb).
+- **Ścieżki bezwzględne w `BACKUP_REMOTE_DIR`:** domyślna wartość w `docker-compose.yml` to `./backups-remote` (względem katalogu projektu). Przy uruchamianiu z interfejsu graficznego NAS lub z harmonogramu podaj w `.env` **pełną ścieżkę bezwzględną** (np. `BACKUP_REMOTE_DIR=/volume1/docker/zarzadzanie-projektami/backups-remote` albo `/share/Container/zarzadzanie-projektami/backups-remote`).
+- **Zapora sieciowa (Firewall):** jeśli na NAS włączona jest zapora, dodaj regułę zezwalającą na ruch przychodzący na `APP_PORT` (domyślnie `3000/TCP`) lub `443/TCP` (HTTPS) wyłącznie z sieci lokalnej (LAN) albo interfejsu VPN.
+- **Tylko sieć lokalna lub VPN:** **nie przekierowuj portu aplikacji na routerze bezpośrednio do Internetu**. Jeśli potrzebujesz dostępu spoza biura, korzystaj wyłącznie z sieci VPN (np. WireGuard, OpenVPN, Tailscale).
+- **Brak narzędzi systemowych na części NAS-ów:**
+  - `bash` — skrypty `backup.sh` i `restore-test.sh` wymagają `bash` (np. `mapfile`, `set -Eeuo pipefail`). Na okrojonych środowiskach (np. BusyBox) może go brakować.
+  - `git` — gdy brak `git`, pobieraj repozytorium i aktualizacje jako archiwum ZIP z GitHuba.
+  - `jq` — `backup.sh` i `restore-test.sh` mają awaryjne sprawdzenie JSON przez `node`, ale przy ręcznym odtwarzaniu z [Odtwarzanie kopii](#-odtwarzanie-kopii) używany jest `jq`.
+  - `openssl` — wymagany do szyfrowania kopii `.enc` przez `backup.sh` i `restore-test.sh`; do wygenerowania samego `APP_SECRET` możesz użyć alternatywy z `/dev/urandom` z Kroku 2.
+  - `rsync` — wymagany wyłącznie wtedy, gdy w `backup.sh` ustawisz zmienne `BACKUP_COPY_DIR` lub `BACKUP_REMOTE`.
+
+---
+
+### Aktualizacja i kopie na NAS
+
+> ⚠️ **OSTRZEŻENIE:** Nigdy nie uruchamiaj polecenia `docker compose down -v`. Flaga `-v` **usuwa trwałe wolumeny danych** (w tym `zarzadzanie_app_data` z bazą `app_state.json`). Do zatrzymania używaj wyłącznie `docker compose down`.
+
+1. **Kopia przed aktualizacją:** wykonaj kopię skryptem `backup.sh` (z poprawnym `INSTALL_DIR`) lub ręcznie w interfejsie aplikacji (*Ustawienia → Kopie zapasowe → Wyślij teraz*).
+2. **Pobranie nowej wersji:**
+   - Z `git`: `git pull origin main`
+   - Bez `git` (ZIP z GitHuba): pobierz nowe archiwum, rozpakuj i nadpisz pliki aplikacji w katalogu projektu, **zachowując** istniejący plik `.env`, katalogi `backups/`, `backups-remote/` oraz ewentualne `backup.key` i `secrets/`.
+3. **Przebudowanie i uruchomienie:** w katalogu projektu wykonaj `docker compose up -d --build`. Szczegóły trwałości danych, sprawdzania CI i sprzątania starych obrazów znajdziesz w rozdziale [Trwałość danych przy aktualizacjach Docker](#-trwałość-danych-przy-aktualizacjach-docker).
+4. **Harmonogram `backup.sh` w narzędziu systemowym NAS:** domyślna wartość `INSTALL_DIR` w `backup.sh` to `/opt/zarzadzanie-projektami`, dlatego w zadaniu harmonogramu **zawsze ustaw pełną ścieżkę do katalogu projektu na NAS** oraz (w razie potrzeby) `PATH` do binarki `docker`, np.:
+   ```bash
+   PATH=/usr/local/bin:/usr/bin:/bin INSTALL_DIR=/volume1/docker/zarzadzanie-projektami /bin/bash /volume1/docker/zarzadzanie-projektami/backup.sh >> /volume1/docker/zarzadzanie-projektami/backups/backup.log 2>&1
+   ```
+   *(Na QNAP dostosuj `INSTALL_DIR` do `/share/Container/zarzadzanie-projektami` oraz `PATH` do katalogu pakietu Container Station. Jeśli używasz szyfrowania kopii, dopisz `BACKUP_PASSPHRASE_FILE=<pełna-ścieżka>/backup.key` — zob. [Szyfrowanie kopii](#-szyfrowanie-kopii).)*
+5. **Kopie w aplikacji, odtwarzanie i test:** niezależnie od harmonogramu systemowego możesz skonfigurować wysyłkę poza NAS w [Kopie zapasowe w aplikacji](#-kopie-zapasowe-w-aplikacji). Procedury odtwarzania i weryfikacji kopii opisują rozdziały [Odtwarzanie kopii](#-odtwarzanie-kopii) oraz [Test przywracania](#-test-przywracania).
+6. **`APP_SECRET` poza NAS:** trzymaj aktualny `APP_SECRET` (oraz ewentualne hasło szyfrowania kopii) w menedżerze haseł poza urządzeniem NAS — szczegóły w [APP_SECRET – zapisz poza serwerem](#-app_secret--zapisz-poza-serwerem).
 
 ---
 
