@@ -12,6 +12,7 @@ import type { NotificationToast } from './useAuthSession';
 import { attemptSilentDeviceLogin } from '../utils/deviceLoginClient';
 import {
   DEFAULT_PROGRESS_WEIGHTING,
+  enforceTaskProgressStatusCap,
   hasDirectSubtasks,
   type ProgressWeighting,
 } from '../utils/progress';
@@ -1548,18 +1549,16 @@ export function useTaskActions({
 
     const isParentTask = hasDirectSubtasks(tasks, taskId);
     const nextIsClosed = isTaskStatusClosed(newStatus, taskStatuses);
-    const prevIsClosed = isTaskCompleted(task, taskStatuses);
-    const progress = nextIsClosed
-      ? 100
-      : prevIsClosed && task.progress === 100 && !isTaskCancelled(newStatus)
-        ? 99
-        : task.progress;
+    const progress = enforceTaskProgressStatusCap(newStatus, task.progress, taskStatuses);
     const updated: Task = {
       ...task,
       status: newStatus,
-      ...(isParentTask ? {} : { progress }),
+      progress,
       updatedAt: new Date().toISOString(),
     };
+    if (!nextIsClosed) {
+      delete updated.completedAt;
+    }
 
     const prevSnapshot = tasks;
     const newTaskList = tasks.map((t) => (t.id === taskId ? updated : t));

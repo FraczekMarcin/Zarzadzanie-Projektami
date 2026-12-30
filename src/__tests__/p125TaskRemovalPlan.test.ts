@@ -643,7 +643,8 @@ describe('P125: endpointy POST /api/tasks/:id/cancel (taskIds) i POST /api/tasks
 
     const stateMid = await getState(ctx.baseUrl, admin.cookie);
     expect(stateMid.tasks.some((t: any) => t.id === childTodo.id)).toBe(false);
-    expect(stateMid.tasks.find((t: any) => t.id === parent.id).progress).toBe(100);
+    expect(stateMid.tasks.find((t: any) => t.id === parent.id).status).toBe('to_do');
+    expect(stateMid.tasks.find((t: any) => t.id === parent.id).progress).toBe(99);
 
     // Usuń rodzica z całym pozostałym poddrzewem (bez niezaznaczonego dep)
     const delTreeRes = await fetch(`${ctx.baseUrl}/api/tasks/${parent.id}/delete-selected`, {

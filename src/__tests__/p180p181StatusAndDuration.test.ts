@@ -160,7 +160,7 @@ describe('P180: status przy 100% postępu (jednostkowe i HTTP)', () => {
     );
     expect(rManualModal.updatedTasks[0].status).toBe('in_progress');
 
-    // 3. Liść: reconcileLeafTaskConsistency przy braku przejścia nie wymusza done
+    // 3. Liść: reconcileLeafTaskConsistency przy braku przejścia nie wymusza done, ale ogranicza postęp do 99%
     const leafAt100: any = { id: 'L2', status: 'review', progress: 100 };
     expect(
       reconcileLeafTaskConsistency(leafAt100, {
@@ -168,8 +168,9 @@ describe('P180: status przy 100% postępu (jednostkowe i HTTP)', () => {
         previousProgress: 100,
         hasSubtasks: false,
       })
-    ).toEqual({ changed: false, statusChangedToDone: false });
+    ).toEqual({ changed: true, statusChangedToDone: false });
     expect(leafAt100.status).toBe('review');
+    expect(leafAt100.progress).toBe(99);
 
     // 4. Przywrócone z anulowanych zadanie z progress: 100 nie zamienia się automatycznie w done
     const cancelledPrev = makeTask({ id: 'LC', status: 'cancelled', progress: 100 });
@@ -205,7 +206,7 @@ describe('P180: status przy 100% postępu (jednostkowe i HTTP)', () => {
     });
     const heldParent = rParentManualHold.updatedTasks.find((t) => t.id === 'P')!;
     expect(heldParent.status).toBe('in_progress');
-    expect(heldParent.progress).toBe(100);
+    expect(heldParent.progress).toBe(99);
 
     // Kolejna edycja rodzica (np. zmiana tytułu) również zachowuje ręczny status
     const rParentEdit = applyDependencyRules(
@@ -235,7 +236,7 @@ describe('P180: status przy 100% postępu (jednostkowe i HTTP)', () => {
     expect(rParentAutoAgain.updatedTasks.find((t) => t.id === 'P')!.status).toBe('done');
   });
 
-  it('HTTP: zachowuje ręczny status liścia (99%), modalu edycji, rodzica (100%) i zadania przywróconego z anulowanych po przeładowaniu', async () => {
+  it('HTTP: zachowuje ręczny status liścia (99%), modalu edycji, rodzica (99%) i zadania przywróconego z anulowanych po przeładowaniu', async () => {
     ctx = await startServer();
     const { user, cookie } = await setupAdmin(ctx.baseUrl);
 
@@ -309,7 +310,7 @@ describe('P180: status przy 100% postępu (jednostkowe i HTTP)', () => {
     expect(modalOpenJson.task.status).toBe('review');
     expect(modalOpenJson.task.progress).toBe(99);
 
-    // C) Rodzic z ukończonymi podzadaniami: ręczny status otwarty utrzymuje się przy 100%
+    // C) Rodzic z ukończonymi podzadaniami: ręczny status otwarty utrzymuje się przy 99%
     const parent = await createTask({
       title: 'Rodzic P180',
       status: 'in_progress',
@@ -347,7 +348,7 @@ describe('P180: status przy 100% postępu (jednostkowe i HTTP)', () => {
     expect(reopenParentRes.status).toBe(200);
     const reopenedParent = (await reopenParentRes.json()).task;
     expect(reopenedParent.status).toBe('in_progress');
-    expect(reopenedParent.progress).toBe(100);
+    expect(reopenedParent.progress).toBe(99);
 
     const editParentTitleRes = await fetch(`${ctx.baseUrl}/api/tasks/${parent.id}`, {
       method: 'PATCH',
@@ -390,7 +391,7 @@ describe('P180: status przy 100% postępu (jednostkowe i HTTP)', () => {
     expect(finalState.tasks.find((t: Task) => t.id === leaf.id).progress).toBe(99);
     expect(finalState.tasks.find((t: Task) => t.id === modalTask.id).status).toBe('review');
     expect(finalState.tasks.find((t: Task) => t.id === parent.id).status).toBe('in_progress');
-    expect(finalState.tasks.find((t: Task) => t.id === parent.id).progress).toBe(100);
+    expect(finalState.tasks.find((t: Task) => t.id === parent.id).progress).toBe(99);
     expect(finalState.tasks.find((t: Task) => t.id === toCancel.id).status).toBe(restoredTask.status);
   });
 });

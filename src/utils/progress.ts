@@ -83,15 +83,74 @@ export function getTaskWeight(
   return 1;
 }
 
+/**
+ * Wspólna reguła spójności statusu i postępu zadania (zwykłego i nadrzędnego):
+ * - zadania anulowane: wartość postępu bez zmian (znormalizowana do 0..100 gdy liczba);
+ * - status zakończony: 100;
+ * - status niezakończony: najwyżej 99 (0..99).
+ */
+export function enforceTaskProgressStatusCap(
+  status: unknown,
+  rawProgress: unknown,
+  taskStatuses?: readonly TaskStatusOption[] | null
+): number {
+  const statusObj = { status };
+  const raw = Number(rawProgress);
+  const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(100, Math.round(raw))) : 0;
+  if (isTaskCancelled(statusObj)) return clamped;
+  if (isTaskCompleted(statusObj, taskStatuses)) return 100;
+  return Math.min(clamped, 99);
+}
+
+/**
+ * Naprawia w miejscu stare dane: dla każdego nieanulowanego, niezakończonego zadania
+ * (zarówno zwykłego, jak i nadrzędnego) ogranicza postęp do maks. 99% i usuwa `completedAt`.
+ * Status zadania pozostaje bez zmian.
+ */
+export function capUncompletedTasksProgress(
+  tasks: any[] | null | undefined,
+  options: { projectId?: string; taskStatuses?: readonly TaskStatusOption[] | null } = {}
+): { fixedCount: number; fixedTaskIds: string[] } {
+  if (!Array.isArray(tasks) || tasks.length === 0) {
+    return { fixedCount: 0, fixedTaskIds: [] };
+  }
+
+  const fixedTaskIds: string[] = [];
+  for (const task of tasks) {
+    if (!task || !task.id) continue;
+    if (options.projectId && task.projectId !== options.projectId) continue;
+    if (isCancelledTask(task) || isTaskCompleted(task, options.taskStatuses)) continue;
+
+    let changed = false;
+    const raw = Number(task.progress);
+    if (Number.isFinite(raw) && raw > 99) {
+      const capped = enforceTaskProgressStatusCap(task.status, raw, options.taskStatuses);
+      if (task.progress !== capped) {
+        task.progress = capped;
+        changed = true;
+      }
+    }
+    if (task.completedAt) {
+      delete task.completedAt;
+      changed = true;
+    }
+    if (changed) {
+      fixedTaskIds.push(task.id);
+    }
+  }
+
+  return {
+    fixedCount: fixedTaskIds.length,
+    fixedTaskIds,
+  };
+}
+
 function clampLeafProgress(
   task: ProgressTaskLike,
   taskStatuses?: readonly TaskStatusOption[] | null
 ): number {
   if (isTaskCancelled(task)) return 0;
-  if (isTaskCompleted(task, taskStatuses)) return 100;
-  const raw = Number(task.progress);
-  if (!Number.isFinite(raw)) return 0;
-  return Math.max(0, Math.min(100, Math.round(raw)));
+  return enforceTaskProgressStatusCap(task.status, task.progress, taskStatuses);
 }
 
 function computeWeightedAverage(
@@ -185,7 +244,8 @@ export function computeProgressMap(
         weight: getTaskWeight(child, weighting),
         status: child.status,
       }));
-      result = computeWeightedAverage(childEntries, options.taskStatuses);
+      const avg = computeWeightedAverage(childEntries, options.taskStatuses);
+      result = isTaskCompleted(task, options.taskStatuses) ? avg : Math.min(avg, 99);
     }
 
     visiting.delete(taskId);
@@ -315,6 +375,10 @@ export function recomputeProjectProgress(
       task.progress = computed;
       changed = true;
     }
+    if (!isTaskCompleted(task, options.taskStatuses) && task.completedAt) {
+      delete task.completedAt;
+      changed = true;
+    }
   }
 
   const projects = Array.isArray(appState.projects) ? appState.projects : [];
@@ -438,12 +502,17 @@ export function reconcileLeafTaskConsistency(
     return { changed: true, statusChangedToDone: true };
   }
 
-  if (typeof task.progress === 'number' && task.progress !== clamped) {
-    task.progress = clamped;
-    return { changed: true, statusChangedToDone: false };
+  let changed = false;
+  if (task.completedAt) {
+    delete task.completedAt;
+    changed = true;
   }
-
-  return { changed: false, statusChangedToDone: false };
+  const capped = enforceTaskProgressStatusCap(task.status, clamped, taskStatuses);
+  if (task.progress !== capped && (typeof task.progress === 'number' || capped < clamped)) {
+    task.progress = capped;
+    changed = true;
+  }
+  return { changed, statusChangedToDone: false };
 }
 
 /**

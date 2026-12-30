@@ -15,6 +15,7 @@ import { can, canUserUseCompanyPermission, hasMatchingCompanyMembership, sanitiz
 import { canReparent, reconcileParentCompletionOnReparent } from '../../utils/taskTree.js';
 import { activateWaitingProject, getTodayIsoInTimezone } from '../../utils/deadlines.js';
 import {
+  enforceTaskProgressStatusCap,
   hasDirectSubtasks,
   reconcileLeafTaskConsistency,
   recomputeProjectProgress,
@@ -673,11 +674,22 @@ export function registerTaskRoutes(
         taskStatuses,
         nowIso,
       });
+      if (isParentAfterPatch && !isTaskCancelled(task) && !isTaskCompleted(task, taskStatuses)) {
+        if (task.completedAt) {
+          delete task.completedAt;
+        }
+        if (typeof task.progress === 'number' && task.progress > 99) {
+          task.progress = enforceTaskProgressStatusCap(task.status, task.progress, taskStatuses);
+        }
+      }
 
       task.revision = (task.revision || 1) + 1;
       task.updatedAt = nowIso;
 
-      const undoableChanges = computeUndoableTaskChanges(prevTaskSnapshot, task);
+      const rawUndoableChanges = computeUndoableTaskChanges(prevTaskSnapshot, task);
+      const undoableChanges = isParentAfterPatch
+        ? rawUndoableChanges.filter((c) => c.field !== 'progress')
+        : rawUndoableChanges;
       let changeActivityLog: Record<string, any> | null = null;
       const prevLogsSnapshotForPatch =
         undoableChanges.length > 0
@@ -2625,7 +2637,17 @@ export function registerTaskRoutes(
         }
       }
 
-      const conflicts = findUndoConflicts(task, logEntry.changes);
+      const isParentBeforeUndo = hasDirectSubtasks(appState.tasks || [], task.id);
+      const effectiveChanges = isParentBeforeUndo
+        ? logEntry.changes.filter((c: any) => c.field !== 'progress')
+        : logEntry.changes;
+      if (effectiveChanges.length === 0) {
+        return res.status(400).json({
+          error: 'Postęp zadania nadrzędnego wynika z podzadań',
+        });
+      }
+
+      const conflicts = findUndoConflicts(task, effectiveChanges);
       if (conflicts.length > 0) {
         const fieldNames = conflicts.map((c) => c.label).join(', ');
         return res.status(409).json({
@@ -2636,7 +2658,7 @@ export function registerTaskRoutes(
         });
       }
 
-      const rawUndoPatch = buildUndoPatch(logEntry.changes);
+      const rawUndoPatch = buildUndoPatch(effectiveChanges);
       let allowedUpdates: Record<string, any>;
       try {
         allowedUpdates = pickAllowedTaskFields(rawUndoPatch, caller, { permissionConfig: permConfig });
@@ -2796,6 +2818,14 @@ export function registerTaskRoutes(
         taskStatuses,
         nowIso,
       });
+      if (isParentAfterUndo && !isTaskCancelled(task) && !isTaskCompleted(task, taskStatuses)) {
+        if (task.completedAt) {
+          delete task.completedAt;
+        }
+        if (typeof task.progress === 'number' && task.progress > 99) {
+          task.progress = enforceTaskProgressStatusCap(task.status, task.progress, taskStatuses);
+        }
+      }
 
       task.revision = (task.revision || 1) + 1;
       task.updatedAt = nowIso;

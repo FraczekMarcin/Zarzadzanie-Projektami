@@ -95,7 +95,7 @@ async function setupAdmin(baseUrl: string) {
 }
 
 describe('P65: Reguły wyliczania postępu zadań nadrzędnych i projektów (progress.ts)', () => {
-  it('zadania liściowe zachowują własny postęp (0..100), a status done wymusza 100', () => {
+  it('zadania liściowe zachowują własny postęp (0..99 dla niezakończonych), a status done wymusza 100', () => {
     const map = computeProgressMap([
       { id: 't1', projectId: 'p1', status: 'in_progress', progress: 42 },
       { id: 't2', projectId: 'p1', status: 'done', progress: 10 },
@@ -106,7 +106,7 @@ describe('P65: Reguły wyliczania postępu zadań nadrzędnych i projektów (pro
     expect(map.get('t1')).toBe(42);
     expect(map.get('t2')).toBe(100);
     expect(map.get('t3')).toBe(0);
-    expect(map.get('t4')).toBe(100);
+    expect(map.get('t4')).toBe(99);
   });
 
   it('wylicza wagi zadań poprawnie dla trybu estimate i equal', () => {
@@ -173,13 +173,14 @@ describe('P65: Reguły wyliczania postępu zadań nadrzędnych i projektów (pro
     tasks[2].progress = 99;
     expect(computeProgressMap(tasks, { weighting: 'estimate' }).get('parent')).toBe(99);
 
-    // Dopiero gdy s2 ma status 'done' -> rodzic osiąga 100
+    // P183: gdy s2 ma status 'done', ale rodzic wciąż ma status 'in_progress' -> rodzic zatrzymuje się na 99%
     tasks[2].status = 'done';
-    expect(computeProgressMap(tasks, { weighting: 'estimate' }).get('parent')).toBe(100);
+    expect(computeProgressMap(tasks, { weighting: 'estimate' }).get('parent')).toBe(99);
     // Projekt ma wciąż parent ze statusem 'in_progress', więc nie może osiągnąć 100
     expect(computeProjectProgress(tasks, { weighting: 'estimate' })).toBe(99);
-    // Po oznaczeniu zadania najwyższego poziomu jako 'done' -> projekt osiąga 100
+    // Po oznaczeniu zadania najwyższego poziomu jako 'done' -> rodzic i projekt osiągają 100
     tasks[0].status = 'done';
+    expect(computeProgressMap(tasks, { weighting: 'estimate' }).get('parent')).toBe(100);
     expect(computeProjectProgress(tasks, { weighting: 'estimate' })).toBe(100);
   });
 
@@ -506,8 +507,8 @@ describe('P65: Walidacja settingsSchema oraz pełna integracja API po stronie se
 
     stateRes = await fetch(`${ctx.baseUrl}/api/state`, { headers: { Cookie: cookie } });
     stateJson = await stateRes.json();
-    // Wszystkie zliczane podzadania są done -> parent = 100, ale parent ma wciąż status != 'done', więc projA = 99
-    expect(stateJson.state.tasks.find((t: any) => t.id === parentTask.id).progress).toBe(100);
+    // P183: wszystkie zliczane podzadania są done, ale parent ma wciąż status != 'done' -> parent = 99 i projA = 99
+    expect(stateJson.state.tasks.find((t: any) => t.id === parentTask.id).progress).toBe(99);
     expect(stateJson.state.projects.find((p: any) => p.id === projA.id).progress).toBe(99);
 
     // 7. Przywrócenie sub2 z kosza -> parent i projA wracają do 60
@@ -557,11 +558,12 @@ describe('P69: Spójność postępu i statusu zadania (serwer, migracja, import,
     expect(r1).toEqual({ changed: true, statusChangedToDone: true });
     expect(tProgress100.status).toBe('done');
 
-    // P180: brak przejścia (np. ręczny status otwarty przy już 100%) nie nadpisuje statusu
+    // P180+P183: brak przejścia nie nadpisuje statusu, ale niezakończone zadanie ma maks. 99%
     const tManualOpenAt100: any = { id: 'l1b', status: 'in_progress', progress: 100 };
     const r1b = reconcileLeafTaskConsistency(tManualOpenAt100, { previousStatus: 'in_progress', previousProgress: 100, hasSubtasks: false });
-    expect(r1b).toEqual({ changed: false, statusChangedToDone: false });
+    expect(r1b).toEqual({ changed: true, statusChangedToDone: false });
     expect(tManualOpenAt100.status).toBe('in_progress');
+    expect(tManualOpenAt100.progress).toBe(99);
 
     const tStatusDone: any = { id: 'l2', status: 'done', progress: 35 };
     const r2 = reconcileLeafTaskConsistency(tStatusDone, { previousStatus: 'in_progress', hasSubtasks: false });
@@ -592,9 +594,10 @@ describe('P69: Spójność postępu i statusu zadania (serwer, migracja, import,
       { id: 'c3', projectId: 'p1', parentId: 'parent', status: 'cancelled', progress: 100 },
     ];
     const batchRes = reconcileLeafTasksConsistency(batch);
-    expect(batchRes.fixedCount).toBe(1);
+    expect(batchRes.fixedCount).toBe(2);
     expect(batch[0].status).toBe('in_progress');
     expect(batch[1].status).toBe('to_do');
+    expect(batch[1].progress).toBe(99);
     expect(batch[2].progress).toBe(100);
     expect(batch[3].status).toBe('cancelled');
   });
@@ -821,9 +824,9 @@ describe('P69: Spójność postępu i statusu zadania (serwer, migracja, import,
       const parent = diskState.tasks.find((t: any) => t.id === 't-parent');
       const proj = diskState.projects.find((p: any) => p.id === 'prj-m');
 
-      // P180: ręcznie wybrany status otwarty przy 100% nie jest nadpisywany podczas migracji startowej
+      // P180+P183: status otwarty nie jest nadpisywany, a postęp jest ograniczany do 99% przy odczycie
       expect(leaf100.status).toBe('in_progress');
-      expect(leaf100.progress).toBe(100);
+      expect(leaf100.progress).toBe(99);
       expect(leafDoneLow.status).toBe('done');
       expect(leafDoneLow.progress).toBe(100);
       expect(cancelled.status).toBe('cancelled');
@@ -939,8 +942,9 @@ describe('P69: Spójność postępu i statusu zadania (serwer, migracja, import,
     expect(stateRes.status).toBe(200);
     const stateJson = await stateRes.json();
 
-    // P180: import stanu oraz przywracanie z kosza zachowują ręczny status otwarty przy 100%
+    // P180+P183: import stanu oraz przywracanie z kosza zachowują ręczny status otwarty i ograniczają postęp do 99%
     expect(stateJson.state.tasks.find((t: any) => t.id === 'imp-c1').status).toBe('to_do');
+    expect(stateJson.state.tasks.find((t: any) => t.id === 'imp-c1').progress).toBe(99);
     expect(stateJson.state.tasks.find((t: any) => t.id === 'imp-c2').progress).toBe(100);
     expect(stateJson.state.tasks.find((t: any) => t.id === 'imp-cancelled').status).toBe('cancelled');
     expect(stateJson.state.tasks.find((t: any) => t.id === 'imp-parent').progress).toBe(99);
@@ -961,7 +965,7 @@ describe('P69: Spójność postępu i statusu zadania (serwer, migracja, import,
     expect(restoreRes.status).toBe(200);
     const restoredJson = await restoreRes.json();
     expect(restoredJson.restored.task.status).toBe('to_do');
-    expect(restoredJson.restored.task.progress).toBe(100);
+    expect(restoredJson.restored.task.progress).toBe(99);
   });
 });
 

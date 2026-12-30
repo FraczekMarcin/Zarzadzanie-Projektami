@@ -5,7 +5,7 @@ import {
   diffCalendarDays,
   getTodayIsoInTimezone,
 } from './deadlines.js';
-import { isCancelledTask } from './progress.js';
+import { enforceTaskProgressStatusCap, isCancelledTask } from './progress.js';
 import { isTaskCompleted } from './taskMeta.js';
 import { getDepth } from './taskTree.js';
 
@@ -402,10 +402,14 @@ export function applyDependencyRules(
         if (task.startDate !== prevStart || task.dueDate !== prevDue) {
           changedDateTaskIds.add(task.id);
         }
-      } else if (!isClosedNow && wasClosedStatusBefore && task.completedAt) {
-        delete task.completedAt;
-      } else if (!isClosedNow && Number(task.progress) < 100 && task.completedAt) {
-        delete task.completedAt;
+      } else if (!isClosedNow) {
+        if (task.completedAt) {
+          delete task.completedAt;
+        }
+        const rawProg = Number(task.progress);
+        if (Number.isFinite(rawProg) && rawProg > 99) {
+          task.progress = enforceTaskProgressStatusCap(task.status, rawProg, statuses);
+        }
       }
     }
 
@@ -471,11 +475,23 @@ export function applyDependencyRules(
             if (parent.startDate !== prevStart || parent.dueDate !== prevDue) {
               changedDateTaskIds.add(parent.id);
             }
+          } else if (!isParentClosedNow) {
+            if (parent.completedAt) {
+              delete parent.completedAt;
+            }
+            const rawParentProg = Number(parent.progress);
+            if (Number.isFinite(rawParentProg) && rawParentProg > 99) {
+              parent.progress = enforceTaskProgressStatusCap(parent.status, rawParentProg, statuses);
+            }
           }
         } else if (isParentClosedNow && wasParentClosedBefore) {
           // Jeśli rodzic był zamknięty, a któreś podzadanie zostało ponownie otwarte -> otwórz rodzica i wyczyść completedAt (bez zmiany dueDate)
           parent.status = 'in_progress';
           delete parent.completedAt;
+          const rawParentProg = Number(parent.progress);
+          if (Number.isFinite(rawParentProg) && rawParentProg > 99) {
+            parent.progress = enforceTaskProgressStatusCap(parent.status, rawParentProg, statuses);
+          }
         }
       }
     }

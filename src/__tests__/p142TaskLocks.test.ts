@@ -406,6 +406,15 @@ describe('P142: POST /api/tasks/:id/reschedule (HTTP)', () => {
       dueDate: '2026-04-08',
       durationDays: 4,
     });
+    const blockedDone = await createTask({
+      title: 'Zadanie zakończone zależne od korzenia',
+      blockingTaskIds: [root.id],
+      status: 'done',
+      progress: 100,
+      startDate: '2026-04-05',
+      dueDate: '2026-04-08',
+      durationDays: 4,
+    });
     // Symuluj zadanie ze statusem 'blocked' i progress === 100 (np. po wcześniejszych zmianach stanu)
     const statePath = path.join(sharedDataDir, 'app_state.json');
     const rawState = JSON.parse(fs.readFileSync(statePath, 'utf8'));
@@ -462,9 +471,10 @@ describe('P142: POST /api/tasks/:id/reschedule (HTTP)', () => {
     expect(data.skipped).toEqual(
       expect.arrayContaining([
         { id: offStarted.id, reason: 'termin_urzedowy_rozpoczete' },
-        { id: blockedPct100.id, reason: 'zakonczone' },
+        { id: blockedDone.id, reason: 'zakonczone' },
       ])
     );
+    expect(data.skipped.some((s: any) => s.id === blockedPct100.id)).toBe(false);
     expect(data.warnings.length).toBeGreaterThanOrEqual(1);
     expect(data.warnings.some((w: any) => w.message.startsWith('Konflikt z zależnością: '))).toBe(true);
 
@@ -477,9 +487,14 @@ describe('P142: POST /api/tasks/:id/reschedule (HTTP)', () => {
       startDate: '2026-04-05',
       dueDate: '2026-04-10',
     });
-    expect(persisted.tasks.find((t: any) => t.id === blockedPct100.id)).toMatchObject({
+    expect(persisted.tasks.find((t: any) => t.id === blockedDone.id)).toMatchObject({
       startDate: '2026-04-05',
       dueDate: '2026-04-08',
+    });
+    // P183: status 'blocked' (niezakończony) z progress=100 jest przy odczycie ograniczany do 99% i nie jest blokowany jako zakończone
+    expect(persisted.tasks.find((t: any) => t.id === blockedPct100.id)).toMatchObject({
+      status: 'blocked',
+      progress: 99,
     });
     expect(persisted.tasks.find((t: any) => t.id === root.id)).toMatchObject({
       startDate: '2026-04-04',

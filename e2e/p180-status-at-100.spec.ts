@@ -190,7 +190,7 @@ test.describe.serial('P180: Ręczna zmiana statusu przy 100% postępu (E2E)', ()
     }
   });
 
-  test('zmiana statusu z done na in_progress utrzymuje się po przeładowaniu (liść = 99%, rodzic = 100%)', async ({
+  test('zmiana statusu z done na in_progress utrzymuje się po przeładowaniu (liść = 99%, rodzic = 99%)', async ({
     page,
   }) => {
     await loginThroughUi(page, baseUrl);
@@ -212,7 +212,7 @@ test.describe.serial('P180: Ręczna zmiana statusu przy 100% postępu (E2E)', ()
     await expect(leafDrawer.locator('input[type="range"]')).toHaveValue('99');
     await leafDrawer.getByRole('button', { name: 'Zamknij panel szczegółów' }).click();
 
-    // 2. Rodzic 100% (podzadania ukończone) -> ręcznie in_progress -> postęp pozostaje 100%
+    // 2. Rodzic (podzadania ukończone) -> ręcznie in_progress -> postęp spada do 99%
     const parentRow = page.locator(`[data-testid="task-list-row"][data-task-id="${parentTaskId}"]`);
     await expect(parentRow).toBeVisible();
     await parentRow.locator('button').first().click();
@@ -223,7 +223,7 @@ test.describe.serial('P180: Ręczna zmiana statusu przy 100% postępu (E2E)', ()
     await expect(parentStatusSelect).toHaveValue('done');
     await parentStatusSelect.selectOption('in_progress');
     await expect(parentStatusSelect).toHaveValue('in_progress');
-    await expect(parentDrawer).toContainText('100%');
+    await expect(parentDrawer).toContainText('99%');
 
     // 3. Przeładowanie strony: oba statusy pozostają in_progress
     await page.reload();
@@ -239,6 +239,6 @@ test.describe.serial('P180: Ręczna zmiana statusu przy 100% postępu (E2E)', ()
     await page.locator(`[data-testid="task-list-row"][data-task-id="${parentTaskId}"]`).locator('button').first().click();
     const parentDrawerAfter = page.locator('[role="dialog"]').filter({ hasText: parentTaskCode });
     await expect(parentDrawerAfter.getByLabel('Status zadania')).toHaveValue('in_progress');
-    await expect(parentDrawerAfter).toContainText('100%');
+    await expect(parentDrawerAfter).toContainText('99%');
   });
 });

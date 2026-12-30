@@ -17,6 +17,7 @@ import { clearOrphanedDeliverableTrancheLinks } from './deliverables.js';
 import { resolveTypeAndSubtypeBySubtypeId } from './projectMeta.js';
 import { sanitizeVatExemptionLimits } from './vatLimit.js';
 import { normalizeEntitiesDurationDays } from './deadlines.js';
+import { capUncompletedTasksProgress } from './progress.js';
 
 import type {
   Client,
@@ -192,6 +193,9 @@ export function normalizeStateStructure(raw?: any): AppState {
   for (const t of state.tasks) {
     if (t && typeof t.revision !== 'number') t.revision = 1;
   }
+  capUncompletedTasksProgress(state.tasks, {
+    taskStatuses: state.variables?.taskStatuses,
+  });
   for (const p of state.projects) {
     if (!p || typeof p !== 'object') continue;
     if (typeof p.revision !== 'number') p.revision = 1;
