@@ -270,23 +270,37 @@ export function resolveServerConfig(options: CreateAppOptions = {}): ServerConfi
   const devSecretFile = path.join(dataDir, '.dev_app_secret');
 
   if (isProduction) {
-    const secretValidation = validateAppSecret(effectiveRawSecret, true);
-    if (!secretValidation.ok) {
-      logger.error(`[Server FATAL] Niepoprawna wartość APP_SECRET: ${secretValidation.reason}`);
-      logger.error(
-        '[Server FATAL] W środowisku produkcyjnym (NODE_ENV=production) zmienna APP_SECRET jest wymagana (min. 32 znaki, bez wartości przykładowych).'
+    const cloudRunService = (process.env.K_SERVICE || '').trim();
+    const isManagedPreviewCloudRun =
+      optionSecretRaw === undefined &&
+      envSecretRaw === undefined &&
+      /^ais-pre-/.test(cloudRunService);
+
+    if (isManagedPreviewCloudRun) {
+      effectiveAppSecret = crypto.randomBytes(32).toString('hex');
+      appSecretSource = 'dev_file';
+      logger.warn(
+        `[Server WARN] Zmienna APP_SECRET nie jest ustawiona w zarządzanym środowisku podglądu Cloud Run (${cloudRunService}). Wygenerowano tymczasowy losowy klucz w pamięci. Aby zaszyfrowane dane (np. 2FA, hasło SMTP) zachowały ważność po restarcie lub wdrożeniu nowej rewizji, ustaw trwałą zmienną środowiskową APP_SECRET (min. 32 znaki: openssl rand -hex 32).`
       );
-      logger.error('[Server FATAL] Wygeneruj bezpieczny klucz poleceniem: openssl rand -hex 32');
-      throw new Error(`Niepoprawna wartość APP_SECRET: ${secretValidation.reason}`);
-    }
-    try {
-      if (fs.existsSync(devSecretFile)) {
-        logger.warn(
-          `[Server WARN] Wykryto nieużywany plik lokalnego klucza ${devSecretFile}. W trybie produkcyjnym używana jest wyłącznie zmienna APP_SECRET; plik można usunąć ręcznie po upewnieniu się, że żadne dane (np. sekrety 2FA lub hasło SMTP) nie były nim szyfrowane.`
+    } else {
+      const secretValidation = validateAppSecret(effectiveRawSecret, true);
+      if (!secretValidation.ok) {
+        logger.error(`[Server FATAL] Niepoprawna wartość APP_SECRET: ${secretValidation.reason}`);
+        logger.error(
+          '[Server FATAL] W środowisku produkcyjnym (NODE_ENV=production) zmienna APP_SECRET jest wymagana (min. 32 znaki, bez wartości przykładowych).'
         );
+        logger.error('[Server FATAL] Wygeneruj bezpieczny klucz poleceniem: openssl rand -hex 32');
+        throw new Error(`Niepoprawna wartość APP_SECRET: ${secretValidation.reason}`);
       }
-    } catch {
-      // Ignoruj błąd odczytu metadanych pliku .dev_app_secret
+      try {
+        if (fs.existsSync(devSecretFile)) {
+          logger.warn(
+            `[Server WARN] Wykryto nieużywany plik lokalnego klucza ${devSecretFile}. W trybie produkcyjnym używana jest wyłącznie zmienna APP_SECRET; plik można usunąć ręcznie po upewnieniu się, że żadne dane (np. sekrety 2FA lub hasło SMTP) nie były nim szyfrowane.`
+          );
+        }
+      } catch {
+        // Ignoruj błąd odczytu metadanych pliku .dev_app_secret
+      }
     }
   } else if (!rawAppSecret) {
     appSecretSource = 'dev_file';
