@@ -83,6 +83,7 @@ import { DeliverablesEditor } from './projects/DeliverablesEditor';
 import { ContractAnnexesEditor } from './projects/ContractAnnexesEditor';
 import {
   CONTRACT_FIELD_LIMITS,
+  MAX_CONTRACT_DURATION_DAYS,
   computeEffectiveContractTerms,
   isValidContractDate,
 } from '../utils/contractAnnexes';
@@ -351,9 +352,13 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   const [projectVatRate, setProjectVatRate] = useState<number>(23);
   const [contractNumber, setContractNumber] = useState<string>('');
   const [contractDate, setContractDate] = useState<string>('');
+  const [contractDurationDaysStr, setContractDurationDaysStr] = useState<string>('');
+  const [contractEndDate, setContractEndDate] = useState<string>('');
   const [originalDueDate, setOriginalDueDate] = useState<string>('');
+  const [originalDurationDaysStr, setOriginalDurationDaysStr] = useState<string>('');
   const [originalValueNetStr, setOriginalValueNetStr] = useState<string>('');
   const [contractAnnexes, setContractAnnexes] = useState<ContractAnnex[]>([]);
+  const [dueFollowsContract, setDueFollowsContract] = useState<boolean>(true);
   const [ownerId, setOwnerId] = useState<string>('');
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>(['usr-1', 'usr-2']);
   const [deliverables, setDeliverables] = useState<ProjectDeliverable[]>([]);
@@ -395,7 +400,10 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     projectVatRate: number;
     contractNumber: string;
     contractDate: string;
+    contractDurationDaysStr: string;
+    contractEndDate: string;
     originalDueDate: string;
+    originalDurationDaysStr: string;
     originalValueNetStr: string;
     contractAnnexes: ContractAnnex[];
     ownerId: string;
@@ -429,7 +437,10 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     projectVatRate,
     contractNumber,
     contractDate,
+    contractDurationDaysStr,
+    contractEndDate,
     originalDueDate,
+    originalDurationDaysStr,
     originalValueNetStr,
     contractAnnexes,
     ownerId,
@@ -596,8 +607,13 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     setDueDate(newEnd);
     if (newEnd) {
       setRequiredFieldErrors((prev) => (prev.dueDate ? { ...prev, dueDate: undefined } : prev));
-      if (startDate) {
-        setDurationDays(calculateDays(startDate, newEnd));
+      const effectiveStart = contractDate && isValidContractDate(contractDate) ? contractDate : startDate;
+      if (effectiveStart) {
+        setDurationDays(calculateDays(effectiveStart, newEnd));
+      }
+      if (contractDate && isValidContractDate(contractDate)) {
+        const effContractEnd = hasContractAnnexes ? computedContractTerms.effectiveDueDate : contractEndDate;
+        setDueFollowsContract(Boolean(effContractEnd && newEnd === effContractEnd));
       }
     }
   };
@@ -715,9 +731,13 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     setProjectVatRate(initVat);
     setContractNumber('');
     setContractDate('');
+    setContractDurationDaysStr('');
+    setContractEndDate('');
     setOriginalDueDate('');
+    setOriginalDurationDaysStr('');
     setOriginalValueNetStr('');
     setContractAnnexes([]);
+    setDueFollowsContract(true);
     setDeliverables(initDeliverables);
     setDeliverablesEditedManually(false);
     setClientId('');
@@ -749,7 +769,10 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
         projectVatRate: initVat,
         contractNumber: '',
         contractDate: '',
+        contractDurationDaysStr: '',
+        contractEndDate: '',
         originalDueDate: '',
+        originalDurationDaysStr: '',
         originalValueNetStr: '',
         contractAnnexes: [],
         ownerId: '',
@@ -907,7 +930,27 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     const initContractNumber = project.contractNumber || '';
     const initContractDate = project.contractDate || '';
     const initAnnexes = Array.isArray(project.contractAnnexes) ? project.contractAnnexes : [];
-    const initOriginalDue = project.originalDueDate || (initAnnexes.length > 0 ? project.dueDate : '');
+    const initOriginalDue = project.originalDueDate || (initAnnexes.length > 0 ? project.contractEndDate || project.dueDate : '');
+    const initOriginalDurStr =
+      project.originalDurationDays !== undefined
+        ? String(project.originalDurationDays)
+        : initContractDate && isValidContractDate(initContractDate) && initOriginalDue && isValidContractDate(initOriginalDue)
+        ? String(calculateDays(initContractDate, initOriginalDue))
+        : '';
+    const initContractEnd =
+      initContractDate && isValidContractDate(initContractDate)
+        ? project.contractEndDate || project.dueDate || ''
+        : '';
+    const initContractDurStr =
+      initContractDate && isValidContractDate(initContractDate)
+        ? project.contractDurationDays !== undefined
+          ? String(project.contractDurationDays)
+          : initContractEnd && isValidContractDate(initContractEnd)
+          ? String(calculateDays(initContractDate, initContractEnd))
+          : ''
+        : '';
+    const initDueFollows =
+      !initContractDate || !initContractEnd || project.dueDate === initContractEnd;
     const initOriginalValStr =
       project.originalValueNet !== undefined && project.originalValueNet !== null
         ? String(project.originalValueNet)
@@ -933,9 +976,13 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     setProjectVatRate(initVat);
     setContractNumber(initContractNumber);
     setContractDate(initContractDate);
+    setContractDurationDaysStr(initContractDurStr);
+    setContractEndDate(initContractEnd);
     setOriginalDueDate(initOriginalDue);
+    setOriginalDurationDaysStr(initOriginalDurStr);
     setOriginalValueNetStr(initOriginalValStr);
     setContractAnnexes(initAnnexes);
+    setDueFollowsContract(initDueFollows);
     setOwnerId(initOwner);
     setSelectedMemberIds(initMembers);
     setDeliverables(initDeliverables);
@@ -967,7 +1014,10 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
         projectVatRate: initVat,
         contractNumber: initContractNumber,
         contractDate: initContractDate,
+        contractDurationDaysStr: initContractDurStr,
+        contractEndDate: initContractEnd,
         originalDueDate: initOriginalDue,
+        originalDurationDaysStr: initOriginalDurStr,
         originalValueNetStr: initOriginalValStr,
         contractAnnexes: initAnnexes,
         ownerId: initOwner,
@@ -1016,7 +1066,17 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     : true;
 
   const computedContractTerms = useMemo(() => {
-    const baseDue = hasContractAnnexes ? originalDueDate || dueDate : dueDate;
+    const baseDue = hasContractAnnexes
+      ? originalDueDate || contractEndDate || dueDate
+      : contractEndDate || dueDate;
+    const baseOrigDur =
+      originalDurationDaysStr.trim() !== '' && Number.isFinite(Number(originalDurationDaysStr))
+        ? Number(originalDurationDaysStr)
+        : undefined;
+    const baseContractDur =
+      contractDurationDaysStr.trim() !== '' && Number.isFinite(Number(contractDurationDaysStr))
+        ? Number(contractDurationDaysStr)
+        : undefined;
     const baseVal = hasContractAnnexes
       ? hasValidOriginalValueNet
         ? parsedOriginalValueNet
@@ -1036,7 +1096,10 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
         projectVatRate: effectiveVatRate,
         valueFromMilestones: editingProject?.valueFromMilestones,
         contractDate: contractDate || undefined,
+        contractDurationDays: baseContractDur,
+        contractEndDate: contractEndDate || undefined,
         originalDueDate: hasContractAnnexes ? baseDue : undefined,
+        originalDurationDays: hasContractAnnexes ? baseOrigDur : undefined,
         originalValueNet: hasContractAnnexes ? baseVal : undefined,
         contractAnnexes,
         paymentTranches: editingProject?.paymentTranches,
@@ -1046,6 +1109,9 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
   }, [
     hasContractAnnexes,
     originalDueDate,
+    originalDurationDaysStr,
+    contractDurationDaysStr,
+    contractEndDate,
     dueDate,
     hasValidOriginalValueNet,
     parsedOriginalValueNet,
@@ -1060,20 +1126,140 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     isSelectedCompanyVatExempt,
   ]);
 
+  const effectiveContractEndForForm = contractDate
+    ? hasContractAnnexes
+      ? computedContractTerms.effectiveDueDate
+      : contractEndDate || dueDate
+    : '';
+  const scheduleDiffersFromContractInForm = Boolean(
+    contractDate &&
+      isValidContractDate(contractDate) &&
+      effectiveContractEndForForm &&
+      dueDate &&
+      dueDate !== effectiveContractEndForForm
+  );
+
   const handleContractDateChange = (nextDate: string) => {
     setContractDate(nextDate);
     if (isValidContractDate(nextDate)) {
       setStartDate(nextDate);
-      const refDue = hasContractAnnexes ? computedContractTerms.effectiveDueDate : dueDate;
-      if (refDue && isValidContractDate(refDue)) {
-        setDurationDays(calculateDays(nextDate, refDue));
+      const parsedDur =
+        contractDurationDaysStr.trim() !== '' ? Number(contractDurationDaysStr.trim()) : NaN;
+      let nextEnd = hasContractAnnexes ? computedContractTerms.effectiveDueDate : contractEndDate;
+      if (!hasContractAnnexes) {
+        if (nextEnd && isValidContractDate(nextEnd) && nextEnd >= nextDate) {
+          setContractDurationDaysStr(String(calculateDays(nextDate, nextEnd)));
+        } else if (
+          Number.isFinite(parsedDur) &&
+          Number.isInteger(parsedDur) &&
+          parsedDur >= 0 &&
+          parsedDur <= MAX_CONTRACT_DURATION_DAYS
+        ) {
+          nextEnd = calculateDueDate(nextDate, parsedDur);
+          setContractEndDate(nextEnd);
+        } else if (dueDate && isValidContractDate(dueDate) && dueDate >= nextDate) {
+          nextEnd = dueDate;
+          setContractEndDate(dueDate);
+          setContractDurationDaysStr(String(calculateDays(nextDate, dueDate)));
+        }
+      }
+      if (dueFollowsContract && nextEnd && isValidContractDate(nextEnd)) {
+        setDueDate(nextEnd);
+        setDurationDays(calculateDays(nextDate, nextEnd));
+      } else if (dueDate && isValidContractDate(dueDate)) {
+        setDurationDays(calculateDays(nextDate, dueDate));
+      }
+    } else if (!nextDate) {
+      setContractEndDate('');
+      setContractDurationDaysStr('');
+      setDueFollowsContract(true);
+    }
+  };
+
+  const handleContractDurationDaysChange = (raw: string) => {
+    setContractDurationDaysStr(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setContractEndDate('');
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (
+      contractDate &&
+      isValidContractDate(contractDate) &&
+      Number.isFinite(parsed) &&
+      Number.isInteger(parsed) &&
+      parsed >= 0 &&
+      parsed <= MAX_CONTRACT_DURATION_DAYS
+    ) {
+      const nextEnd = calculateDueDate(contractDate, parsed);
+      setContractEndDate(nextEnd);
+      if (dueFollowsContract) {
+        setDueDate(nextEnd);
+        setDurationDays(parsed);
+        setRequiredFieldErrors((prev) => (prev.dueDate ? { ...prev, dueDate: undefined } : prev));
       }
     }
   };
 
+  const handleContractEndDateChange = (nextEnd: string) => {
+    setContractEndDate(nextEnd);
+    if (!nextEnd) {
+      setContractDurationDaysStr('');
+      return;
+    }
+    if (contractDate && isValidContractDate(contractDate) && isValidContractDate(nextEnd) && nextEnd >= contractDate) {
+      const nextDur = calculateDays(contractDate, nextEnd);
+      setContractDurationDaysStr(String(nextDur));
+      if (dueFollowsContract) {
+        setDueDate(nextEnd);
+        setDurationDays(nextDur);
+        setRequiredFieldErrors((prev) => (prev.dueDate ? { ...prev, dueDate: undefined } : prev));
+      }
+    }
+  };
+
+  const handleRestoreDueFromContract = () => {
+    if (!effectiveContractEndForForm || !isValidContractDate(effectiveContractEndForForm)) return;
+    setDueDate(effectiveContractEndForForm);
+    setDueFollowsContract(true);
+    if (contractDate && isValidContractDate(contractDate)) {
+      setDurationDays(calculateDays(contractDate, effectiveContractEndForForm));
+    }
+    setRequiredFieldErrors((prev) => (prev.dueDate ? { ...prev, dueDate: undefined } : prev));
+  };
+
+  const handleOriginalDueDateChange = (nextOrigDue: string) => {
+    setOriginalDueDate(nextOrigDue);
+    if (contractDate && isValidContractDate(contractDate) && isValidContractDate(nextOrigDue) && nextOrigDue >= contractDate) {
+      setOriginalDurationDaysStr(String(calculateDays(contractDate, nextOrigDue)));
+    }
+  };
+
+  const handleOriginalDurationDaysChange = (raw: string) => {
+    setOriginalDurationDaysStr(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const parsed = Number(trimmed);
+    if (
+      contractDate &&
+      isValidContractDate(contractDate) &&
+      Number.isFinite(parsed) &&
+      Number.isInteger(parsed) &&
+      parsed >= 0 &&
+      parsed <= MAX_CONTRACT_DURATION_DAYS
+    ) {
+      setOriginalDueDate(calculateDueDate(contractDate, parsed));
+    }
+  };
+
   const handleAnnexesChange = (nextAnnexes: ContractAnnex[]) => {
+    const prevBaseEnd = contractAnnexes.length > 0 ? computedContractTerms.effectiveDueDate : contractEndDate || dueDate;
     if (contractAnnexes.length === 0 && nextAnnexes.length > 0) {
-      setOriginalDueDate(dueDate);
+      setOriginalDueDate(prevBaseEnd);
+      if (contractDate && isValidContractDate(contractDate) && prevBaseEnd && isValidContractDate(prevBaseEnd)) {
+        setOriginalDurationDaysStr(String(calculateDays(contractDate, prevBaseEnd)));
+      }
       if (hasValidProjectValue && parsedProjectValue !== null) {
         setOriginalValueNetStr(String(parsedProjectValue));
       }
@@ -1081,16 +1267,42 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
     const hadAnnexes = contractAnnexes.length > 0;
     setContractAnnexes(nextAnnexes);
     if (hadAnnexes && nextAnnexes.length === 0) {
-      const restoredDue = originalDueDate || dueDate;
-      setDueDate(restoredDue);
-      if (contractDate || startDate) {
-        setDurationDays(calculateDays(contractDate || startDate, restoredDue));
+      const restoredDue = originalDueDate || contractEndDate || dueDate;
+      setContractEndDate(restoredDue);
+      if (contractDate && isValidContractDate(contractDate) && restoredDue && isValidContractDate(restoredDue)) {
+        const restoredDur = calculateDays(contractDate, restoredDue);
+        setContractDurationDaysStr(String(restoredDur));
+        if (dueFollowsContract) {
+          setDueDate(restoredDue);
+          setDurationDays(restoredDur);
+        }
+      } else if (dueFollowsContract) {
+        setDueDate(restoredDue);
       }
       if (hasValidOriginalValueNet && parsedOriginalValueNet !== undefined) {
         setProjectValueStr(String(parsedOriginalValueNet));
       }
       setOriginalDueDate('');
+      setOriginalDurationDaysStr('');
       setOriginalValueNetStr('');
+    } else if (nextAnnexes.length > 0) {
+      const nextTerms = computeEffectiveContractTerms(
+        {
+          startDate: contractDate || startDate,
+          dueDate: contractAnnexes.length === 0 ? prevBaseEnd : originalDueDate || prevBaseEnd,
+          durationDays,
+          contractDate: contractDate || undefined,
+          originalDueDate: contractAnnexes.length === 0 ? prevBaseEnd : originalDueDate || prevBaseEnd,
+          contractAnnexes: nextAnnexes,
+        },
+        { isVatExempt: isSelectedCompanyVatExempt }
+      );
+      if (dueFollowsContract && isValidContractDate(nextTerms.effectiveDueDate)) {
+        setDueDate(nextTerms.effectiveDueDate);
+        if (contractDate && isValidContractDate(contractDate)) {
+          setDurationDays(calculateDays(contractDate, nextTerms.effectiveDueDate));
+        }
+      }
     }
   };
 
@@ -1218,8 +1430,17 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
             Array.isArray(editingProject.contractAnnexes) && editingProject.contractAnnexes.length > 0;
           const nextContractNumber = contractNumber.trim();
           const nextContractDate = contractDate.trim();
-          const effectiveDueForSave = hasContractAnnexes
+          const effectiveContractEndForSave = hasContractAnnexes
             ? computedContractTerms.effectiveDueDate
+            : contractEndDate || dueDate;
+          const effectiveContractDurForSave =
+            nextContractDate && isValidContractDate(nextContractDate) && isValidContractDate(effectiveContractEndForSave)
+              ? calculateDays(nextContractDate, effectiveContractEndForSave)
+              : contractDurationDaysStr.trim() !== ''
+              ? Number(contractDurationDaysStr.trim())
+              : undefined;
+          const effectiveDueForSave = dueFollowsContract && nextContractDate && isValidContractDate(nextContractDate)
+            ? effectiveContractEndForSave
             : dueDate;
           const effectiveDurationForSave =
             nextContractDate && isValidContractDate(nextContractDate) && isValidContractDate(effectiveDueForSave)
@@ -1252,12 +1473,28 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
             durationDays: effectiveDurationForSave,
             contractNumber: nextContractNumber || (null as unknown as undefined),
             contractDate: nextContractDate || (null as unknown as undefined),
+            ...(nextContractDate && isValidContractDate(nextContractDate)
+              ? {
+                  ...(effectiveContractEndForSave && isValidContractDate(effectiveContractEndForSave)
+                    ? { contractEndDate: effectiveContractEndForSave }
+                    : {}),
+                  ...(effectiveContractDurForSave !== undefined && Number.isFinite(effectiveContractDurForSave)
+                    ? { contractDurationDays: effectiveContractDurForSave }
+                    : {}),
+                }
+              : {
+                  contractEndDate: null as unknown as undefined,
+                  contractDurationDays: null as unknown as undefined,
+                }),
             ...(hasContractAnnexes || hadInitialAnnexes
               ? { contractAnnexes }
               : {}),
             ...(hasContractAnnexes
               ? {
-                  originalDueDate: originalDueDate || editingProject.originalDueDate || editingProject.dueDate,
+                  originalDueDate: originalDueDate || editingProject.originalDueDate || editingProject.contractEndDate || editingProject.dueDate,
+                  ...(originalDurationDaysStr.trim() !== '' && Number.isFinite(Number(originalDurationDaysStr.trim()))
+                    ? { originalDurationDays: Number(originalDurationDaysStr.trim()) }
+                    : {}),
                   ...(canEditCurrentProjectFinance && hasValidOriginalValueNet && parsedOriginalValueNet !== undefined
                     ? { originalValueNet: parsedOriginalValueNet }
                     : {}),
@@ -1337,6 +1574,16 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
             ...(delCheck.deliverables.length > 0 ? { deliverables: delCheck.deliverables } : {}),
             ...(contractNumber.trim() ? { contractNumber: contractNumber.trim() } : {}),
             ...(contractDate.trim() ? { contractDate: contractDate.trim() } : {}),
+            ...(contractDate.trim() && isValidContractDate(contractDate.trim())
+              ? {
+                  ...(contractEndDate && isValidContractDate(contractEndDate)
+                    ? { contractEndDate }
+                    : {}),
+                  ...(contractDurationDaysStr.trim() !== '' && Number.isFinite(Number(contractDurationDaysStr.trim()))
+                    ? { contractDurationDays: Number(contractDurationDaysStr.trim()) }
+                    : {}),
+                }
+              : {}),
             description,
             priority,
             status,
@@ -1353,7 +1600,6 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
               : {}),
             projectVatRate: effectiveVatRate,
             ownerId: ownerId || undefined,
-            spentHours: 0,
             memberIds: selectedMemberIds,
             color: '#0284c7',
             ...(clientId ? { clientId } : {}),
@@ -2379,7 +2625,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                             data-testid="template-selection-summary"
                             className="text-[11px] font-bold text-purple-950 dark:text-purple-100"
                           >
-                            {templateSelectionSummary.selectedCount} zadań, {templateSelectionSummary.totalEstimatedHours} godzin
+                            {templateSelectionSummary.selectedCount} zadań
                           </span>
                         )}
                       </div>
@@ -2475,9 +2721,6 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                                   </span>
                                   <span className="text-[10px] font-mono text-slate-600 dark:text-slate-300 shrink-0">
                                     {taskStart}–{taskEnd} · {node.task.durationDays}d
-                                    {typeof node.task.estimatedHours === 'number'
-                                      ? ` · ${node.task.estimatedHours}h`
-                                      : ''}
                                   </span>
                                 </label>
                               );
@@ -2980,17 +3223,123 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                   </div>
                 </div>
                 {contractDate && (
-                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                    Data umowy ustawia datę startu projektu (bez przesuwania dat istniejących zadań).
-                  </p>
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="project-contract-duration-days"
+                          className="block font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          Czas trwania umowy (dni)
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            id="project-contract-duration-days"
+                            data-testid="contract-duration-days-input"
+                            type="number"
+                            min={0}
+                            max={MAX_CONTRACT_DURATION_DAYS}
+                            step={1}
+                            disabled={hasContractAnnexes}
+                            value={
+                              hasContractAnnexes
+                                ? computedContractTerms.effectiveDurationDays
+                                : contractDurationDaysStr
+                            }
+                            onChange={(e) => handleContractDurationDaysChange(e.target.value)}
+                            className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono font-bold disabled:opacity-60"
+                          />
+                          <span className="font-mono text-slate-600 dark:text-slate-400 shrink-0">dni</span>
+                        </div>
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="project-contract-end-date"
+                          className="block font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          Termin zakończenia umowy
+                        </label>
+                        <input
+                          id="project-contract-end-date"
+                          data-testid="contract-end-date-input"
+                          type="date"
+                          min={contractDate}
+                          disabled={hasContractAnnexes}
+                          value={
+                            hasContractAnnexes
+                              ? computedContractTerms.effectiveDueDate
+                              : contractEndDate
+                          }
+                          onChange={(e) => handleContractEndDateChange(e.target.value)}
+                          className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono disabled:opacity-60"
+                        />
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                      Data umowy ustawia datę startu projektu (bez przesuwania dat istniejących zadań). 0 dni oznacza ten sam dzień co data umowy.
+                    </p>
+                    {hasContractAnnexes && (
+                      <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1.5">
+                        <p
+                          data-testid="due-date-annex-lock-note"
+                          className="text-[11px] text-indigo-800 dark:text-indigo-300"
+                        >
+                          Projekt posiada aneksy — obowiązujący termin umowy wynika z umowy i aneksów. Aby go skorygować, zmień termin pierwotny lub edytuj aneks.
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-md">
+                          <div>
+                            <label htmlFor="project-original-duration-days" className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                              Pierwotny czas trwania (dni)
+                            </label>
+                            <input
+                              id="project-original-duration-days"
+                              data-testid="original-duration-days-input"
+                              type="number"
+                              min={0}
+                              max={MAX_CONTRACT_DURATION_DAYS}
+                              step={1}
+                              value={originalDurationDaysStr}
+                              onChange={(e) => handleOriginalDurationDaysChange(e.target.value)}
+                              className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1 text-xs text-slate-900 dark:text-white font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="project-original-due-date" className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                              Pierwotny termin zakończenia umowy
+                            </label>
+                            <input
+                              id="project-original-due-date"
+                              data-testid="original-due-date-input"
+                              type="date"
+                              value={originalDueDate}
+                              onChange={(e) => handleOriginalDueDateChange(e.target.value)}
+                              className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1 text-xs text-slate-900 dark:text-white font-mono"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
 
-              {/* DURATION & DATES */}
+              {/* DURATION & DATES (HARMONOGRAM) */}
               <div className="p-3 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2">
-                <span className="font-semibold text-slate-800 dark:text-slate-200 block text-[11px] uppercase tracking-wide">
-                  Harmonogram i Czas trwania w dniach
-                </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 block text-[11px] uppercase tracking-wide">
+                    Harmonogram i Czas trwania w dniach
+                  </span>
+                  {scheduleDiffersFromContractInForm && (
+                    <button
+                      type="button"
+                      data-testid="restore-due-from-contract-btn"
+                      onClick={handleRestoreDueFromContract}
+                      className="px-2 py-0.5 rounded text-[11px] font-semibold bg-indigo-700 hover:bg-indigo-800 text-white transition-colors"
+                    >
+                      Przywróć termin z umowy
+                    </button>
+                  )}
+                </div>
 
                 <div className="grid grid-cols-3 gap-3">
                   <div>
@@ -3010,7 +3359,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
 
                   <div>
                     <label htmlFor="project-duration-days" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Czas trwania *
+                      Czas trwania harmonogramu *
                     </label>
                     <div className="flex items-center">
                       <input
@@ -3019,10 +3368,18 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                         min={0}
                         max={3650}
                         required
-                        disabled={hasContractAnnexes}
-                        value={hasContractAnnexes ? computedContractTerms.effectiveDurationDays : durationDays}
-                        onChange={(e) => handleDurationDaysChange(Number(e.target.value))}
-                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono font-bold disabled:opacity-60"
+                        value={durationDays}
+                        onChange={(e) => {
+                          const val = normalizeDurationDays(Number(e.target.value), 0);
+                          handleDurationDaysChange(val);
+                          if (contractDate && isValidContractDate(contractDate)) {
+                            const nextDue = calculateDueDate(contractDate, val);
+                            setDueFollowsContract(
+                              Boolean(effectiveContractEndForForm && nextDue === effectiveContractEndForForm)
+                            );
+                          }
+                        }}
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono font-bold"
                       />
                       <span className="ml-1.5 font-mono text-slate-600 dark:text-slate-400">dni</span>
                     </div>
@@ -3030,15 +3387,15 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
 
                   <div>
                     <label htmlFor="project-due-date" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      {contractDate ? 'Termin zakończenia umowy' : 'Termin końcowy'}
+                      Termin końcowy harmonogramu
                       {!editingProject && <span className="text-rose-600 dark:text-rose-400"> *</span>}
                     </label>
                     <input
                       id="project-due-date"
+                      data-testid="project-due-date-input"
                       type="date"
                       required
-                      disabled={hasContractAnnexes}
-                      value={hasContractAnnexes ? computedContractTerms.effectiveDueDate : dueDate}
+                      value={dueDate}
                       aria-invalid={Boolean(!editingProject && requiredFieldErrors.dueDate) || undefined}
                       aria-describedby={
                         !editingProject && requiredFieldErrors.dueDate
@@ -3046,7 +3403,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                           : undefined
                       }
                       onChange={(e) => handleDueDateChange(e.target.value)}
-                      className={`w-full bg-white dark:bg-slate-900 border rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono disabled:opacity-60 ${
+                      className={`w-full bg-white dark:bg-slate-900 border rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white font-mono ${
                         !editingProject && requiredFieldErrors.dueDate
                           ? 'border-rose-600 dark:border-rose-400'
                           : 'border-slate-300 dark:border-slate-700'
@@ -3065,28 +3422,13 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                   </div>
                 </div>
 
-                {hasContractAnnexes && (
-                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1.5">
-                    <p
-                      data-testid="due-date-annex-lock-note"
-                      className="text-[11px] text-indigo-800 dark:text-indigo-300"
-                    >
-                      Projekt posiada aneksy — obowiązujący termin wynika z umowy i aneksów. Aby go skorygować, zmień termin pierwotny lub edytuj aneks.
-                    </p>
-                    <div className="max-w-xs">
-                      <label htmlFor="project-original-due-date" className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        Pierwotny termin zakończenia umowy
-                      </label>
-                      <input
-                        id="project-original-due-date"
-                        data-testid="original-due-date-input"
-                        type="date"
-                        value={originalDueDate}
-                        onChange={(e) => setOriginalDueDate(e.target.value)}
-                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1 text-xs text-slate-900 dark:text-white font-mono"
-                      />
-                    </div>
-                  </div>
+                {scheduleDiffersFromContractInForm && (
+                  <p
+                    data-testid="schedule-contract-diff-note"
+                    className="text-[11px] text-amber-800 dark:text-amber-300"
+                  >
+                    Termin harmonogramu ({dueDate}) różni się od terminu zakończenia umowy ({effectiveContractEndForForm}). Zmiany umowy i aneksów nie nadpisują go, dopóki nie przywrócisz terminu z umowy.
+                  </p>
                 )}
               </div>
 
@@ -3205,8 +3547,13 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                   canEditFinance={canEditCurrentProjectFinance}
                   valueFromMilestones={Boolean(editingProject.valueFromMilestones)}
                   disabled={isSubmittingForm}
-                  originalDueDate={computedContractTerms.originalDueDate || originalDueDate || dueDate}
+                  originalDueDate={computedContractTerms.originalDueDate || originalDueDate || contractEndDate || dueDate}
+                  originalDurationDays={
+                    computedContractTerms.originalDurationDays ??
+                    (originalDurationDaysStr.trim() !== '' ? Number(originalDurationDaysStr.trim()) : undefined)
+                  }
                   effectiveDueDate={computedContractTerms.effectiveDueDate}
+                  effectiveDurationDays={computedContractTerms.effectiveDurationDays}
                   originalValueNet={
                     computedContractTerms.originalValueNet ??
                     (hasValidOriginalValueNet ? parsedOriginalValueNet : undefined)

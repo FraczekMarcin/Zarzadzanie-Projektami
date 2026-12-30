@@ -13,7 +13,11 @@ import {
 } from '../../utils/access.js';
 import { can, canUserUseCompanyPermission, hasMatchingCompanyMembership, sanitizePermissionArray } from '../../utils/permissions.js';
 import { canReparent, reconcileParentCompletionOnReparent } from '../../utils/taskTree.js';
-import { activateWaitingProject, getTodayIsoInTimezone } from '../../utils/deadlines.js';
+import {
+  activateWaitingProject,
+  calculateDueDateFromDuration,
+  getTodayIsoInTimezone,
+} from '../../utils/deadlines.js';
 import {
   enforceTaskProgressStatusCap,
   hasDirectSubtasks,
@@ -657,9 +661,17 @@ export function registerTaskRoutes(
         });
       }
 
-      if (
+      const hasExplicitDurationDays =
+        typeof allowedUpdates.durationDays === 'number' &&
+        Number.isFinite(allowedUpdates.durationDays) &&
+        allowedUpdates.durationDays >= 0;
+      if (hasExplicitDurationDays && !hasExplicitDueDate && task.startDate) {
+        const roundedDur = Math.max(0, Math.round(allowedUpdates.durationDays));
+        task.durationDays = roundedDur;
+        task.dueDate = calculateDueDateFromDuration(task.startDate, roundedDur);
+      } else if (
         (hasExplicitStartDate || hasExplicitDueDate) &&
-        allowedUpdates.durationDays === undefined &&
+        !hasExplicitDurationDays &&
         task.startDate &&
         task.dueDate
       ) {

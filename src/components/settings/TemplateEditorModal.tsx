@@ -619,8 +619,7 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
                 Edytor szablonu: {draft.name || template.name}
               </h2>
               <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                Wersja {expectedRevision} · {summary.taskCount} zadań · {summary.totalDurationDays} dni ·{' '}
-                {summary.totalEstimatedHours} godz.
+                Wersja {expectedRevision} · {summary.taskCount} zadań · {summary.totalDurationDays} dni
               </p>
             </div>
           </div>
@@ -974,7 +973,6 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
                                 <div className="text-[10px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-2 font-mono">
                                   <span>+{t.offsetDays}d</span>
                                   <span>{t.durationDays}d</span>
-                                  {t.estimatedHours !== undefined && <span>{t.estimatedHours}h</span>}
                                   {t.isOfficialDeadline && (
                                     <span className="text-rose-700 dark:text-rose-300 font-bold">Urząd</span>
                                   )}
@@ -1197,39 +1195,6 @@ export const TemplateEditorModal: React.FC<TemplateEditorModalProps> = ({
                           onChange={(e) => {
                             const val = Math.max(0, Math.min(MAX_TEMPLATE_DAYS, Math.round(Number(e.target.value) || 0)));
                             updateSelectedTask((t) => ({ ...t, offsetDays: val }));
-                          }}
-                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white px-2.5 py-1.5 font-mono"
-                        />
-                      </div>
-
-                      <div>
-                        <label htmlFor={`${uid}-t-hrs`} className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                          Szacowane godziny
-                        </label>
-                        <input
-                          id={`${uid}-t-hrs`}
-                          type="number"
-                          min={0}
-                          step="0.5"
-                          value={selectedTask.estimatedHours ?? ''}
-                          placeholder="np. 16"
-                          onChange={(e) => {
-                            const raw = e.target.value.trim();
-                            if (!raw) {
-                              updateSelectedTask((t) => {
-                                const next = { ...t };
-                                delete next.estimatedHours;
-                                return next;
-                              });
-                            } else {
-                              const num = Math.max(0, Number(raw));
-                              if (Number.isFinite(num)) {
-                                updateSelectedTask((t) => ({
-                                  ...t,
-                                  estimatedHours: Math.round(num * 100) / 100,
-                                }));
-                              }
-                            }
                           }}
                           className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white px-2.5 py-1.5 font-mono"
                         />

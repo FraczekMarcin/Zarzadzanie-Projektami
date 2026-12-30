@@ -294,9 +294,36 @@ export function validateImportedState(
             return `Nieprawidłowa data „contractDate” w ${label}.`;
           }
         }
+        if (project.contractEndDate !== undefined && project.contractEndDate !== null && project.contractEndDate !== '') {
+          if (!isValidContractDate(project.contractEndDate)) {
+            return `Nieprawidłowa data „contractEndDate” w ${label}.`;
+          }
+        }
+        if (project.contractDurationDays !== undefined && project.contractDurationDays !== null) {
+          if (
+            typeof project.contractDurationDays !== 'number' ||
+            !Number.isFinite(project.contractDurationDays) ||
+            !Number.isInteger(project.contractDurationDays) ||
+            project.contractDurationDays < 0 ||
+            project.contractDurationDays > 3650
+          ) {
+            return `Nieprawidłowa liczba dni „contractDurationDays” w ${label}.`;
+          }
+        }
         if (project.originalDueDate !== undefined && project.originalDueDate !== null && project.originalDueDate !== '') {
           if (!isValidContractDate(project.originalDueDate)) {
             return `Nieprawidłowa data „originalDueDate” w ${label}.`;
+          }
+        }
+        if (project.originalDurationDays !== undefined && project.originalDurationDays !== null) {
+          if (
+            typeof project.originalDurationDays !== 'number' ||
+            !Number.isFinite(project.originalDurationDays) ||
+            !Number.isInteger(project.originalDurationDays) ||
+            project.originalDurationDays < 0 ||
+            project.originalDurationDays > 3650
+          ) {
+            return `Nieprawidłowa liczba dni „originalDurationDays” w ${label}.`;
           }
         }
         if (project.originalValueNet !== undefined && project.originalValueNet !== null) {

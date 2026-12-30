@@ -468,13 +468,39 @@ describe('P179 — API serwera: aneksy, uprawnienia, 409, kosz i przywracanie wa
     expect(afterAnnex1.project.projectValueGross).toBe(147600);
     expect(afterAnnex1.warnings?.some((w: string) => w.includes('Suma aktywnych transz'))).toBe(true);
 
-    // Bezpośrednia zmiana dueDate lub projectValue przy istniejących aneksach -> 400
+    // P184: bezpośrednia zmiana terminu z umowy (contractEndDate / contractDurationDays) przy istniejących aneksach -> 400
+    const directContractDueRes = await fetch(`${srv.baseUrl}/api/projects/${projectId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ contractEndDate: '2026-12-31' }),
+    });
+    expect(directContractDueRes.status).toBe(400);
+
+    const directContractDurRes = await fetch(`${srv.baseUrl}/api/projects/${projectId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ contractDurationDays: 500 }),
+    });
+    expect(directContractDurRes.status).toBe(400);
+
+    // P184: termin końcowy harmonogramu (dueDate) jest oddzielnym polem i nie zmienia terminu z umowy
     const directDueRes = await fetch(`${srv.baseUrl}/api/projects/${projectId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
       body: JSON.stringify({ dueDate: '2026-12-31' }),
     });
-    expect(directDueRes.status).toBe(400);
+    expect(directDueRes.status).toBe(200);
+    const afterDirectDue = await directDueRes.json();
+    expect(afterDirectDue.project.dueDate).toBe('2026-12-31');
+    expect(afterDirectDue.project.contractEndDate).toBe('2026-06-30');
+
+    // Przywróć termin harmonogramu do terminu z umowy dla dalszych asercji śledzenia aneksów
+    const restoreDueRes = await fetch(`${srv.baseUrl}/api/projects/${projectId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ dueDate: '2026-06-30' }),
+    });
+    expect(restoreDueRes.status).toBe(200);
 
     const directValRes = await fetch(`${srv.baseUrl}/api/projects/${projectId}`, {
       method: 'PATCH',

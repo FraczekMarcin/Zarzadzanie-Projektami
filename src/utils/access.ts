@@ -1,4 +1,8 @@
-import { calculateDurationDays, normalizeDurationDays } from './deadlines.js';
+import {
+  calculateDueDateFromDuration,
+  calculateDurationDays,
+  normalizeDurationDays,
+} from './deadlines.js';
 import type {
   PermissionConfig,
   Project,
@@ -811,7 +815,10 @@ export function pickAllowedProjectFields(
     'durationDays',
     'contractNumber',
     'contractDate',
+    'contractDurationDays',
+    'contractEndDate',
     'originalDueDate',
+    'originalDurationDays',
     'contractAnnexes',
     'progress',
     'spentHours',
@@ -1064,6 +1071,33 @@ export function buildNewTaskRecord(
     allowed.code ||
     generateTaskCode(projectKey, existingCount);
 
+  const resolvedStartDate =
+    typeof allowed.startDate === 'string' && allowed.startDate.trim()
+      ? allowed.startDate.trim()
+      : now.slice(0, 10);
+  const hasExplicitDueDate =
+    typeof allowed.dueDate === 'string' && allowed.dueDate.trim().length > 0;
+  const hasExplicitDuration =
+    typeof allowed.durationDays === 'number' &&
+    Number.isFinite(allowed.durationDays) &&
+    allowed.durationDays >= 0;
+
+  let resolvedDueDate: string;
+  let resolvedDurationDays: number;
+  if (hasExplicitDueDate && hasExplicitDuration) {
+    resolvedDueDate = allowed.dueDate.trim();
+    resolvedDurationDays = normalizeDurationDays(allowed.durationDays, 0);
+  } else if (hasExplicitDuration) {
+    resolvedDurationDays = normalizeDurationDays(allowed.durationDays, 0);
+    resolvedDueDate = calculateDueDateFromDuration(resolvedStartDate, resolvedDurationDays);
+  } else if (hasExplicitDueDate) {
+    resolvedDueDate = allowed.dueDate.trim();
+    resolvedDurationDays = calculateDurationDays(resolvedStartDate, resolvedDueDate);
+  } else {
+    resolvedDueDate = resolvedStartDate;
+    resolvedDurationDays = 0;
+  }
+
   return {
     ...allowed,
     id: generatedId,
@@ -1075,12 +1109,9 @@ export function buildNewTaskRecord(
     priority: allowed.priority || 'normal',
     status: allowed.status || defaultStatus || getDefaultTaskStatusId(taskStatuses),
     progress: typeof allowed.progress === 'number' ? allowed.progress : 0,
-    startDate: allowed.startDate || now.slice(0, 10),
-    dueDate: allowed.dueDate || now.slice(0, 10),
-    durationDays: normalizeDurationDays(
-      allowed.durationDays,
-      calculateDurationDays(allowed.startDate || now.slice(0, 10), allowed.dueDate || now.slice(0, 10))
-    ),
+    startDate: resolvedStartDate,
+    dueDate: resolvedDueDate,
+    durationDays: resolvedDurationDays,
     revision: 1,
     createdAt: now,
     updatedAt: now,

@@ -91,7 +91,9 @@ test.describe('P179 — Umowa i aneksy do umowy', () => {
     await expect(page.getByTestId('contract-annex-item')).toHaveCount(1);
     await expect(page.getByTestId('due-date-annex-lock-note')).toBeVisible();
     await expect(page.getByTestId('value-annex-lock-note')).toBeVisible();
-    await expect(page.locator('#project-due-date')).toBeDisabled();
+    await expect(page.getByTestId('contract-end-date-input')).toBeDisabled();
+    await expect(page.getByTestId('contract-duration-days-input')).toBeDisabled();
+    await expect(page.locator('#project-due-date')).toBeEnabled();
     await expect(page.locator('#project-value-net')).toBeDisabled();
 
     // Zapisz projekt

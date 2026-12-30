@@ -12,11 +12,16 @@ import {
 } from 'lucide-react';
 import type { ContractAnnex } from '../../types';
 import {
+  MAX_CONTRACT_DURATION_DAYS,
   isValidContractDate,
   sortContractAnnexes,
   validateContractAnnexInput,
   type ContractTrancheMismatchInfo,
 } from '../../utils/contractAnnexes';
+import {
+  calculateDueDateFromDuration,
+  calculateDurationDays,
+} from '../../utils/deadlines';
 import { formatMoney, parseMoney } from '../../utils/money';
 
 interface ContractAnnexesEditorProps {
@@ -28,7 +33,9 @@ interface ContractAnnexesEditorProps {
   valueFromMilestones?: boolean;
   disabled?: boolean;
   originalDueDate?: string;
+  originalDurationDays?: number;
   effectiveDueDate?: string;
+  effectiveDurationDays?: number;
   originalValueNet?: number;
   effectiveValueNet?: number;
   effectiveValueGross?: number;
@@ -44,7 +51,9 @@ export const ContractAnnexesEditor: React.FC<ContractAnnexesEditorProps> = ({
   valueFromMilestones = false,
   disabled = false,
   originalDueDate,
+  originalDurationDays,
   effectiveDueDate,
+  effectiveDurationDays,
   originalValueNet,
   effectiveValueNet,
   effectiveValueGross,
@@ -54,6 +63,7 @@ export const ContractAnnexesEditor: React.FC<ContractAnnexesEditorProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [number, setNumber] = useState('');
   const [date, setDate] = useState('');
+  const [newDurationDaysStr, setNewDurationDaysStr] = useState('');
   const [newDueDate, setNewDueDate] = useState('');
   const [newValueNetStr, setNewValueNetStr] = useState('');
   const [notes, setNotes] = useState('');
@@ -69,6 +79,7 @@ export const ContractAnnexesEditor: React.FC<ContractAnnexesEditorProps> = ({
     setEditingId(null);
     setNumber('');
     setDate('');
+    setNewDurationDaysStr('');
     setNewDueDate('');
     setNewValueNetStr('');
     setNotes('');
@@ -80,6 +91,7 @@ export const ContractAnnexesEditor: React.FC<ContractAnnexesEditorProps> = ({
     setEditingId(null);
     setNumber(`Aneks nr ${annexes.length + 1}`);
     setDate(contractDate);
+    setNewDurationDaysStr('');
     setNewDueDate('');
     setNewValueNetStr('');
     setNotes('');
@@ -93,7 +105,20 @@ export const ContractAnnexesEditor: React.FC<ContractAnnexesEditorProps> = ({
     setEditingId(annex.id);
     setNumber(annex.number);
     setDate(annex.date);
-    setNewDueDate(annex.newDueDate || '');
+    const initDue = annex.newDueDate || '';
+    const initDur =
+      annex.newDurationDays !== undefined
+        ? String(annex.newDurationDays)
+        : initDue && hasValidContractDate
+        ? String(calculateDurationDays(contractDate, initDue))
+        : '';
+    setNewDurationDaysStr(initDur);
+    setNewDueDate(
+      initDue ||
+        (annex.newDurationDays !== undefined && hasValidContractDate
+          ? calculateDueDateFromDuration(contractDate, annex.newDurationDays)
+          : '')
+    );
     setNewValueNetStr(
       annex.newValueNet !== undefined && annex.newValueNet !== null
         ? String(annex.newValueNet)
@@ -103,6 +128,38 @@ export const ContractAnnexesEditor: React.FC<ContractAnnexesEditorProps> = ({
     setFormError(null);
     setConfirmDeleteId(null);
     setIsFormOpen(true);
+  };
+
+  const handleAnnexDurationChange = (raw: string) => {
+    setNewDurationDaysStr(raw);
+    setFormError(null);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setNewDueDate('');
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (
+      hasValidContractDate &&
+      Number.isFinite(parsed) &&
+      Number.isInteger(parsed) &&
+      parsed >= 0 &&
+      parsed <= MAX_CONTRACT_DURATION_DAYS
+    ) {
+      setNewDueDate(calculateDueDateFromDuration(contractDate, parsed));
+    }
+  };
+
+  const handleAnnexDueDateChange = (nextDue: string) => {
+    setNewDueDate(nextDue);
+    setFormError(null);
+    if (!nextDue) {
+      setNewDurationDaysStr('');
+      return;
+    }
+    if (hasValidContractDate && isValidContractDate(nextDue) && nextDue >= contractDate) {
+      setNewDurationDaysStr(String(calculateDurationDays(contractDate, nextDue)));
+    }
   };
 
   const handleSaveAnnex = () => {
@@ -125,11 +182,13 @@ export const ContractAnnexesEditor: React.FC<ContractAnnexesEditorProps> = ({
         ? existingAnnex.newValueNet
         : rawValueNet;
 
+    const trimmedDur = newDurationDaysStr.trim();
     const validation = validateContractAnnexInput(
       {
         id: editingId || undefined,
         number,
         date,
+        newDurationDays: trimmedDur !== '' ? Number(trimmedDur) : undefined,
         newDueDate: newDueDate.trim() || undefined,
         newValueNet: preservedValueNet,
         notes: notes.trim() || undefined,
@@ -218,7 +277,10 @@ export const ContractAnnexesEditor: React.FC<ContractAnnexesEditorProps> = ({
               Termin zakończenia (pierwotny → obowiązujący)
             </span>
             <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-              {originalDueDate || '—'} → {effectiveDueDate || '—'}
+              {originalDueDate || '—'}
+              {originalDurationDays !== undefined ? ` (${originalDurationDays} dni)` : ''} →{' '}
+              {effectiveDueDate || '—'}
+              {effectiveDurationDays !== undefined ? ` (${effectiveDurationDays} dni)` : ''}
             </span>
           </div>
           {canViewFinance && (
@@ -317,6 +379,30 @@ export const ContractAnnexesEditor: React.FC<ContractAnnexesEditorProps> = ({
 
             <div>
               <label
+                htmlFor="contract-annex-duration-input"
+                className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1"
+              >
+                Nowy czas trwania umowy (dni)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="contract-annex-duration-input"
+                  data-testid="contract-annex-duration-input"
+                  type="number"
+                  min={0}
+                  max={MAX_CONTRACT_DURATION_DAYS}
+                  step={1}
+                  placeholder="Bez zmiany"
+                  value={newDurationDaysStr}
+                  onChange={(e) => handleAnnexDurationChange(e.target.value)}
+                  className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-900 dark:text-white font-mono"
+                />
+                <span className="font-mono text-slate-600 dark:text-slate-400 shrink-0">dni</span>
+              </div>
+            </div>
+
+            <div>
+              <label
                 htmlFor="contract-annex-due-date-input"
                 className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1"
               >
@@ -328,10 +414,7 @@ export const ContractAnnexesEditor: React.FC<ContractAnnexesEditorProps> = ({
                 type="date"
                 min={hasValidContractDate ? contractDate : undefined}
                 value={newDueDate}
-                onChange={(e) => {
-                  setNewDueDate(e.target.value);
-                  setFormError(null);
-                }}
+                onChange={(e) => handleAnnexDueDateChange(e.target.value)}
                 className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-900 dark:text-white font-mono"
               />
             </div>
@@ -445,10 +528,15 @@ export const ContractAnnexesEditor: React.FC<ContractAnnexesEditorProps> = ({
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-700 dark:text-slate-300">
-                      {annex.newDueDate && (
+                      {(annex.newDueDate || annex.newDurationDays !== undefined) && (
                         <span className="inline-flex items-center gap-1 font-mono">
                           <Calendar className="w-3 h-3 text-indigo-700 dark:text-indigo-400" aria-hidden="true" />
-                          Nowy termin: {annex.newDueDate}
+                          Nowy termin: {annex.newDueDate || (hasValidContractDate && annex.newDurationDays !== undefined ? calculateDueDateFromDuration(contractDate, annex.newDurationDays) : '—')}
+                          {annex.newDurationDays !== undefined
+                            ? ` (${annex.newDurationDays} dni)`
+                            : annex.newDueDate && hasValidContractDate
+                            ? ` (${calculateDurationDays(contractDate, annex.newDueDate)} dni)`
+                            : ''}
                         </span>
                       )}
                       {canViewFinance && annex.newValueNet !== undefined && (

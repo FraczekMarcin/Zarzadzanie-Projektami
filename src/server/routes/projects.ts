@@ -22,7 +22,12 @@ import {
   isValidProjectCodeFormat,
 } from '../../utils/projectCode.js';
 import { recomputeProjectProgress } from '../../utils/progress.js';
-import { activateWaitingProject, getTodayIsoInTimezone } from '../../utils/deadlines.js';
+import {
+  activateWaitingProject,
+  calculateDueDateFromDuration,
+  calculateDurationDays,
+  getTodayIsoInTimezone,
+} from '../../utils/deadlines.js';
 import {
   SHORT_NAME_MAX,
   applyQuickDeliverableProgress,
@@ -44,10 +49,12 @@ import { applyCostOrderTransitions, canViewContractor } from '../../utils/contra
 import { getTodayIso } from '../../utils/today.js';
 import {
   CONTRACT_FIELD_LIMITS,
+  MAX_CONTRACT_DURATION_DAYS,
   calculateInclusiveDurationDays,
   computeEffectiveContractTerms,
   doesAnnexPatchTouchFinance,
   isValidContractDate,
+  normalizeProjectContractTerms,
   preserveAnnexFinanceValues,
   validateContractAnnexesList,
 } from '../../utils/contractAnnexes.js';
@@ -703,6 +710,79 @@ export function registerProjectRoutes(
         resolvedContractDate = String(body.contractDate).trim();
       }
 
+      let resolvedContractDurationDays: number | undefined;
+      if (
+        body.contractDurationDays !== undefined &&
+        body.contractDurationDays !== null &&
+        String(body.contractDurationDays).trim() !== ''
+      ) {
+        const parsedDur =
+          typeof body.contractDurationDays === 'number'
+            ? body.contractDurationDays
+            : Number(String(body.contractDurationDays).trim());
+        if (
+          !Number.isFinite(parsedDur) ||
+          !Number.isInteger(parsedDur) ||
+          parsedDur < 0 ||
+          parsedDur > MAX_CONTRACT_DURATION_DAYS
+        ) {
+          return res.status(400).json({
+            error: `Czas trwania umowy musi być liczbą całkowitą od 0 do ${MAX_CONTRACT_DURATION_DAYS} dni.`,
+            field: 'contractDurationDays',
+          });
+        }
+        resolvedContractDurationDays = parsedDur;
+      }
+
+      let resolvedContractEndDate: string | undefined;
+      if (
+        body.contractEndDate !== undefined &&
+        body.contractEndDate !== null &&
+        String(body.contractEndDate).trim() !== ''
+      ) {
+        if (!isValidContractDate(body.contractEndDate)) {
+          return res.status(400).json({
+            error: 'Nieprawidłowy format terminu zakończenia umowy (contractEndDate w formacie RRRR-MM-DD).',
+            field: 'contractEndDate',
+          });
+        }
+        resolvedContractEndDate = String(body.contractEndDate).trim();
+        if (resolvedContractDate && resolvedContractEndDate < resolvedContractDate) {
+          return res.status(400).json({
+            error: 'Termin zakończenia umowy nie może być wcześniejszy niż data umowy.',
+            field: 'contractEndDate',
+          });
+        }
+      }
+
+      if (resolvedContractDate) {
+        if (resolvedContractDurationDays !== undefined && resolvedContractEndDate === undefined) {
+          resolvedContractEndDate = calculateDueDateFromDuration(
+            resolvedContractDate,
+            resolvedContractDurationDays
+          );
+        } else if (resolvedContractEndDate !== undefined && resolvedContractDurationDays === undefined) {
+          resolvedContractDurationDays = calculateDurationDays(
+            resolvedContractDate,
+            resolvedContractEndDate
+          );
+        } else if (
+          resolvedContractDurationDays !== undefined &&
+          resolvedContractEndDate !== undefined
+        ) {
+          const expectedEnd = calculateDueDateFromDuration(
+            resolvedContractDate,
+            resolvedContractDurationDays
+          );
+          if (expectedEnd !== resolvedContractEndDate) {
+            return res.status(400).json({
+              error: `Czas trwania umowy (${resolvedContractDurationDays} dni) nie odpowiada terminowi zakończenia (${resolvedContractEndDate}).`,
+              field: 'contractDurationDays',
+            });
+          }
+        }
+      }
+
       const canEditNewProjectFinance = canEditFinance(
         caller,
         selectedCompany ? { companyId: selectedCompany.id } : null,
@@ -727,15 +807,36 @@ export function registerProjectRoutes(
           ? allowed.startDate.trim()
           : now.slice(0, 10));
 
-      let effectiveDueDate =
-        typeof allowed.dueDate === 'string' && isValidIsoDateString(allowed.dueDate)
-          ? allowed.dueDate.trim()
-          : resolvedTemplate
-          ? addDaysUtc(effectiveStartDate, Math.max(0, resolvedTemplate.defaultDurationDays ?? 60))
-          : now.slice(0, 10);
+      const hasExplicitPostDueDate =
+        typeof allowed.dueDate === 'string' && isValidIsoDateString(allowed.dueDate);
+
+      let effectiveDueDate = hasExplicitPostDueDate
+        ? allowed.dueDate.trim()
+        : resolvedContractEndDate
+        ? resolvedContractEndDate
+        : resolvedTemplate
+        ? addDaysUtc(effectiveStartDate, Math.max(0, resolvedTemplate.defaultDurationDays ?? 60))
+        : now.slice(0, 10);
+
+      if (resolvedContractDate) {
+        if (!resolvedContractEndDate && isValidContractDate(effectiveDueDate)) {
+          resolvedContractEndDate = effectiveDueDate;
+          resolvedContractDurationDays = calculateDurationDays(
+            resolvedContractDate,
+            resolvedContractEndDate
+          );
+        }
+        if (!hasExplicitPostDueDate && resolvedContractEndDate) {
+          effectiveDueDate = resolvedContractEndDate;
+        }
+      }
+
+      const postWasDueFollowingContract = Boolean(
+        resolvedContractEndDate && effectiveDueDate === resolvedContractEndDate
+      );
 
       let effectiveDurationDays =
-        resolvedContractDate && isValidContractDate(effectiveDueDate)
+        isValidContractDate(effectiveStartDate) && isValidContractDate(effectiveDueDate)
           ? calculateInclusiveDurationDays(effectiveStartDate, effectiveDueDate)
           : typeof allowed.durationDays === 'number' && Number.isFinite(allowed.durationDays) && allowed.durationDays >= 0
           ? Math.round(allowed.durationDays)
@@ -830,15 +931,32 @@ export function registerProjectRoutes(
       }
       if (resolvedContractDate) {
         newProject.contractDate = resolvedContractDate;
+        if (resolvedContractEndDate) {
+          newProject.contractEndDate = resolvedContractEndDate;
+        }
+        if (resolvedContractDurationDays !== undefined) {
+          newProject.contractDurationDays = resolvedContractDurationDays;
+        }
       } else {
         delete newProject.contractDate;
+        delete newProject.contractEndDate;
+        delete newProject.contractDurationDays;
       }
       if (resolvedContractAnnexes && resolvedContractAnnexes.length > 0) {
         newProject.contractAnnexes = resolvedContractAnnexes;
-        newProject.originalDueDate =
+        const baseOriginalDue =
           typeof allowed.originalDueDate === 'string' && isValidContractDate(allowed.originalDueDate)
             ? allowed.originalDueDate.trim()
-            : effectiveDueDate;
+            : resolvedContractEndDate || effectiveDueDate;
+        newProject.originalDueDate = baseOriginalDue;
+        newProject.originalDurationDays =
+          typeof allowed.originalDurationDays === 'number' &&
+          Number.isFinite(allowed.originalDurationDays) &&
+          allowed.originalDurationDays >= 0
+            ? Math.round(allowed.originalDurationDays)
+            : resolvedContractDate && isValidContractDate(baseOriginalDue)
+            ? calculateDurationDays(resolvedContractDate, baseOriginalDue)
+            : effectiveDurationDays;
         if (typeof allowed.originalValueNet === 'number' && Number.isFinite(allowed.originalValueNet) && allowed.originalValueNet >= 0) {
           newProject.originalValueNet = roundMoney(allowed.originalValueNet);
         } else if (typeof newProject.projectValue === 'number' && Number.isFinite(newProject.projectValue)) {
@@ -848,8 +966,12 @@ export function registerProjectRoutes(
           isVatExempt: selectedCompany?.vatPayer === false,
         });
         newProject.startDate = computedTerms.effectiveStartDate;
-        newProject.dueDate = computedTerms.effectiveDueDate;
-        newProject.durationDays = computedTerms.effectiveDurationDays;
+        newProject.contractEndDate = computedTerms.effectiveDueDate;
+        newProject.contractDurationDays = computedTerms.effectiveDurationDays;
+        if (postWasDueFollowingContract) {
+          newProject.dueDate = computedTerms.effectiveDueDate;
+          newProject.durationDays = computedTerms.effectiveDurationDays;
+        }
         if (computedTerms.effectiveValueNet !== undefined) {
           newProject.projectValue = computedTerms.effectiveValueNet;
         }
@@ -862,6 +984,7 @@ export function registerProjectRoutes(
       } else {
         delete newProject.contractAnnexes;
         delete newProject.originalDueDate;
+        delete newProject.originalDurationDays;
         delete newProject.originalValueNet;
       }
       if (resolvedShortName) {
@@ -1584,7 +1707,10 @@ export function registerProjectRoutes(
       const prevContractSnapshot = {
         contractNumber: project.contractNumber,
         contractDate: project.contractDate,
+        contractDurationDays: project.contractDurationDays,
+        contractEndDate: project.contractEndDate,
         originalDueDate: project.originalDueDate,
+        originalDurationDays: project.originalDurationDays,
         originalValueNet: project.originalValueNet,
         contractAnnexes: Array.isArray(project.contractAnnexes)
           ? structuredClone(project.contractAnnexes)
@@ -1596,10 +1722,31 @@ export function registerProjectRoutes(
         projectValueGross: project.projectValueGross,
       };
 
+      // Idempotentnie uzupełnij contractEndDate/contractDurationDays dla starych projektów przed oceną PATCH
+      normalizeProjectContractTerms(project);
+      const prevEffectiveContractEnd =
+        typeof project.contractEndDate === 'string' && isValidContractDate(project.contractEndDate)
+          ? project.contractEndDate.trim()
+          : typeof project.contractDate === 'string' && isValidContractDate(project.contractDate)
+          ? project.dueDate
+          : undefined;
+      const wasDueFollowingContract = Boolean(
+        prevEffectiveContractEnd && project.dueDate === prevEffectiveContractEnd
+      );
+
       // Walidacja pól umowy i aneksów przed mutacją projektu
       const hasContractNumberPatch = Object.prototype.hasOwnProperty.call(patch, 'contractNumber');
       const hasContractDatePatch = Object.prototype.hasOwnProperty.call(patch, 'contractDate');
+      const hasContractDurationDaysPatch = Object.prototype.hasOwnProperty.call(
+        patch,
+        'contractDurationDays'
+      );
+      const hasContractEndDatePatch = Object.prototype.hasOwnProperty.call(patch, 'contractEndDate');
       const hasOriginalDueDatePatch = Object.prototype.hasOwnProperty.call(patch, 'originalDueDate');
+      const hasOriginalDurationDaysPatch = Object.prototype.hasOwnProperty.call(
+        patch,
+        'originalDurationDays'
+      );
       const hasOriginalValueNetPatch = Object.prototype.hasOwnProperty.call(patch, 'originalValueNet');
       const hasContractAnnexesPatch = Object.prototype.hasOwnProperty.call(patch, 'contractAnnexes');
 
@@ -1639,6 +1786,66 @@ export function registerProjectRoutes(
         }
       }
 
+      if (hasContractDurationDaysPatch) {
+        if (patch.contractDurationDays === null || patch.contractDurationDays === '') {
+          allowedUpdates.contractDurationDays = undefined;
+        } else {
+          const parsedDur =
+            typeof patch.contractDurationDays === 'number'
+              ? patch.contractDurationDays
+              : Number(String(patch.contractDurationDays).trim());
+          if (
+            !Number.isFinite(parsedDur) ||
+            !Number.isInteger(parsedDur) ||
+            parsedDur < 0 ||
+            parsedDur > MAX_CONTRACT_DURATION_DAYS
+          ) {
+            return res.status(400).json({
+              error: `Czas trwania umowy musi być liczbą całkowitą od 0 do ${MAX_CONTRACT_DURATION_DAYS} dni.`,
+              field: 'contractDurationDays',
+            });
+          }
+          allowedUpdates.contractDurationDays = parsedDur;
+        }
+      }
+
+      if (hasContractEndDatePatch) {
+        if (patch.contractEndDate === null || patch.contractEndDate === '') {
+          allowedUpdates.contractEndDate = undefined;
+        } else if (!isValidContractDate(patch.contractEndDate)) {
+          return res.status(400).json({
+            error: 'Nieprawidłowy format terminu zakończenia umowy (RRRR-MM-DD).',
+            field: 'contractEndDate',
+          });
+        } else {
+          const trimmedEnd = String(patch.contractEndDate).trim();
+          if (resolvedNextContractDate && trimmedEnd < resolvedNextContractDate) {
+            return res.status(400).json({
+              error: 'Termin zakończenia umowy nie może być wcześniejszy niż data umowy.',
+              field: 'contractEndDate',
+            });
+          }
+          allowedUpdates.contractEndDate = trimmedEnd;
+        }
+      }
+
+      if (
+        resolvedNextContractDate &&
+        typeof allowedUpdates.contractDurationDays === 'number' &&
+        typeof allowedUpdates.contractEndDate === 'string'
+      ) {
+        const expectedEnd = calculateDueDateFromDuration(
+          resolvedNextContractDate,
+          allowedUpdates.contractDurationDays
+        );
+        if (expectedEnd !== allowedUpdates.contractEndDate) {
+          return res.status(400).json({
+            error: `Czas trwania umowy (${allowedUpdates.contractDurationDays} dni) nie odpowiada terminowi zakończenia (${allowedUpdates.contractEndDate}).`,
+            field: 'contractDurationDays',
+          });
+        }
+      }
+
       if (hasOriginalDueDatePatch) {
         if (patch.originalDueDate === null || patch.originalDueDate === '') {
           allowedUpdates.originalDueDate = undefined;
@@ -1649,6 +1856,29 @@ export function registerProjectRoutes(
           });
         } else {
           allowedUpdates.originalDueDate = String(patch.originalDueDate).trim();
+        }
+      }
+
+      if (hasOriginalDurationDaysPatch) {
+        if (patch.originalDurationDays === null || patch.originalDurationDays === '') {
+          allowedUpdates.originalDurationDays = undefined;
+        } else {
+          const parsedOrigDur =
+            typeof patch.originalDurationDays === 'number'
+              ? patch.originalDurationDays
+              : Number(String(patch.originalDurationDays).trim());
+          if (
+            !Number.isFinite(parsedOrigDur) ||
+            !Number.isInteger(parsedOrigDur) ||
+            parsedOrigDur < 0 ||
+            parsedOrigDur > MAX_CONTRACT_DURATION_DAYS
+          ) {
+            return res.status(400).json({
+              error: `Pierwotny czas trwania umowy musi być liczbą całkowitą od 0 do ${MAX_CONTRACT_DURATION_DAYS} dni.`,
+              field: 'originalDurationDays',
+            });
+          }
+          allowedUpdates.originalDurationDays = parsedOrigDur;
         }
       }
 
@@ -1729,14 +1959,27 @@ export function registerProjectRoutes(
         !hasContractAnnexesPatch
       ) {
         if (
-          Object.prototype.hasOwnProperty.call(patch, 'dueDate') &&
+          hasContractEndDatePatch &&
           !hasOriginalDueDatePatch &&
-          typeof patch.dueDate === 'string' &&
-          patch.dueDate.trim() !== project.dueDate
+          !hasOriginalDurationDaysPatch &&
+          typeof patch.contractEndDate === 'string' &&
+          patch.contractEndDate.trim() !== prevEffectiveContractEnd
         ) {
           return res.status(400).json({
-            error: 'Projekt posiada aneksy do umowy — termin zakończenia wynika z umowy i aneksów. Popraw pierwotny termin lub edytuj aneks.',
-            field: 'dueDate',
+            error: 'Projekt posiada aneksy do umowy — termin zakończenia umowy wynika z umowy i aneksów. Popraw pierwotny termin lub edytuj aneks.',
+            field: 'contractEndDate',
+          });
+        }
+        if (
+          hasContractDurationDaysPatch &&
+          !hasOriginalDueDatePatch &&
+          !hasOriginalDurationDaysPatch &&
+          typeof allowedUpdates.contractDurationDays === 'number' &&
+          allowedUpdates.contractDurationDays !== project.contractDurationDays
+        ) {
+          return res.status(400).json({
+            error: 'Projekt posiada aneksy do umowy — czas trwania umowy wynika z umowy i aneksów. Popraw pierwotny termin lub edytuj aneks.',
+            field: 'contractDurationDays',
           });
         }
         if (
@@ -1798,7 +2041,10 @@ export function registerProjectRoutes(
             key === 'clientId' ||
             key === 'contractNumber' ||
             key === 'contractDate' ||
+            key === 'contractDurationDays' ||
+            key === 'contractEndDate' ||
             key === 'originalDueDate' ||
+            key === 'originalDurationDays' ||
             key === 'originalValueNet') &&
           value === undefined
         ) {
@@ -1826,7 +2072,10 @@ export function registerProjectRoutes(
       let contractTrancheWarning: string | null = null;
       const shouldRecomputeContract =
         hasContractDatePatch ||
+        hasContractDurationDaysPatch ||
+        hasContractEndDatePatch ||
         hasOriginalDueDatePatch ||
+        hasOriginalDurationDaysPatch ||
         hasOriginalValueNetPatch ||
         hasContractAnnexesPatch ||
         Object.prototype.hasOwnProperty.call(allowedUpdates, 'projectVatRate') ||
@@ -1842,10 +2091,49 @@ export function registerProjectRoutes(
           if (
             existingAnnexes.length === 0 &&
             !hasOriginalDueDatePatch &&
-            !project.originalDueDate &&
-            prevContractSnapshot.dueDate
+            !project.originalDueDate
           ) {
-            project.originalDueDate = prevContractSnapshot.dueDate;
+            const baseOrigDue = prevEffectiveContractEnd || prevContractSnapshot.dueDate;
+            if (baseOrigDue && isValidContractDate(baseOrigDue)) {
+              project.originalDueDate = baseOrigDue;
+            }
+          }
+          if (
+            existingAnnexes.length === 0 &&
+            !hasOriginalDurationDaysPatch &&
+            project.originalDurationDays === undefined &&
+            project.contractDate &&
+            isValidContractDate(project.contractDate) &&
+            project.originalDueDate &&
+            isValidContractDate(project.originalDueDate)
+          ) {
+            project.originalDurationDays = calculateDurationDays(
+              project.contractDate,
+              project.originalDueDate
+            );
+          } else if (
+            hasOriginalDueDatePatch &&
+            !hasOriginalDurationDaysPatch &&
+            project.contractDate &&
+            isValidContractDate(project.contractDate) &&
+            project.originalDueDate &&
+            isValidContractDate(project.originalDueDate)
+          ) {
+            project.originalDurationDays = calculateDurationDays(
+              project.contractDate,
+              project.originalDueDate
+            );
+          } else if (
+            hasOriginalDurationDaysPatch &&
+            !hasOriginalDueDatePatch &&
+            project.contractDate &&
+            isValidContractDate(project.contractDate) &&
+            typeof project.originalDurationDays === 'number'
+          ) {
+            project.originalDueDate = calculateDueDateFromDuration(
+              project.contractDate,
+              project.originalDurationDays
+            );
           }
           if (
             existingAnnexes.length === 0 &&
@@ -1859,8 +2147,19 @@ export function registerProjectRoutes(
             isVatExempt: targetCompany?.vatPayer === false,
           });
           project.startDate = terms.effectiveStartDate;
-          project.dueDate = terms.effectiveDueDate;
-          project.durationDays = terms.effectiveDurationDays;
+          project.contractEndDate = terms.effectiveDueDate;
+          project.contractDurationDays = terms.effectiveDurationDays;
+          project.originalDueDate = terms.originalDueDate;
+          project.originalDurationDays = terms.originalDurationDays;
+          if (!hasExplicitDueDate && wasDueFollowingContract) {
+            project.dueDate = terms.effectiveDueDate;
+          }
+          if (isValidContractDate(project.startDate) && isValidContractDate(project.dueDate)) {
+            project.durationDays = calculateInclusiveDurationDays(
+              project.startDate,
+              project.dueDate
+            );
+          }
           if (!project.valueFromMilestones && terms.effectiveValueNet !== undefined) {
             project.projectValue = terms.effectiveValueNet;
             project.projectValueGross = terms.effectiveValueGross;
@@ -1869,11 +2168,13 @@ export function registerProjectRoutes(
             contractTrancheWarning = terms.trancheMismatch.message;
           }
         } else if (existingAnnexes.length > 0 && hasContractAnnexesPatch) {
-          // Wszystkie aneksy usunięte — przywróć wartości pierwotne
+          // Wszystkie aneksy usunięte — przywróć pierwotne warunki umowy
           const restoreSource = {
             ...project,
             originalDueDate:
-              project.originalDueDate ?? prevContractSnapshot.originalDueDate ?? project.dueDate,
+              project.originalDueDate ?? prevContractSnapshot.originalDueDate ?? prevEffectiveContractEnd ?? project.dueDate,
+            originalDurationDays:
+              project.originalDurationDays ?? prevContractSnapshot.originalDurationDays,
             originalValueNet:
               project.originalValueNet ?? prevContractSnapshot.originalValueNet ?? project.projectValue,
             contractAnnexes: [],
@@ -1882,14 +2183,26 @@ export function registerProjectRoutes(
             isVatExempt: targetCompany?.vatPayer === false,
           });
           project.startDate = terms.effectiveStartDate;
-          project.dueDate = terms.effectiveDueDate;
-          project.durationDays = terms.effectiveDurationDays;
+          if (project.contractDate && isValidContractDate(project.contractDate)) {
+            project.contractEndDate = terms.effectiveDueDate;
+            project.contractDurationDays = terms.effectiveDurationDays;
+          }
+          if (!hasExplicitDueDate && wasDueFollowingContract) {
+            project.dueDate = terms.effectiveDueDate;
+          }
+          if (isValidContractDate(project.startDate) && isValidContractDate(project.dueDate)) {
+            project.durationDays = calculateInclusiveDurationDays(
+              project.startDate,
+              project.dueDate
+            );
+          }
           if (!project.valueFromMilestones && terms.effectiveValueNet !== undefined) {
             project.projectValue = terms.effectiveValueNet;
             project.projectValueGross = terms.effectiveValueGross;
           }
           delete project.contractAnnexes;
           delete project.originalDueDate;
+          delete project.originalDurationDays;
           delete project.originalValueNet;
           if (terms.trancheMismatch) {
             contractTrancheWarning = terms.trancheMismatch.message;
@@ -1898,13 +2211,58 @@ export function registerProjectRoutes(
           // Projekt bez aneksów
           delete project.contractAnnexes;
           if (project.contractDate && isValidContractDate(project.contractDate)) {
-            project.startDate = project.contractDate;
+            const cDate = project.contractDate.trim();
+            project.startDate = cDate;
+            if (hasContractDurationDaysPatch && !hasContractEndDatePatch && typeof project.contractDurationDays === 'number') {
+              project.contractEndDate = calculateDueDateFromDuration(cDate, project.contractDurationDays);
+            } else if (hasContractEndDatePatch && !hasContractDurationDaysPatch && isValidContractDate(project.contractEndDate)) {
+              project.contractDurationDays = calculateDurationDays(cDate, project.contractEndDate.trim());
+            } else if (hasContractDatePatch && !hasContractEndDatePatch && !hasContractDurationDaysPatch) {
+              if (isValidContractDate(project.contractEndDate) && project.contractEndDate >= cDate) {
+                project.contractDurationDays = calculateDurationDays(cDate, project.contractEndDate.trim());
+              } else if (typeof project.contractDurationDays === 'number' && project.contractDurationDays >= 0) {
+                project.contractEndDate = calculateDueDateFromDuration(cDate, project.contractDurationDays);
+              } else if (isValidContractDate(project.dueDate)) {
+                project.contractEndDate = project.dueDate;
+                project.contractDurationDays = calculateDurationDays(cDate, project.dueDate);
+              }
+            } else if (!isValidContractDate(project.contractEndDate) && isValidContractDate(project.dueDate)) {
+              project.contractEndDate = project.dueDate;
+              project.contractDurationDays = calculateDurationDays(cDate, project.dueDate);
+            } else if (
+              isValidContractDate(project.contractEndDate) &&
+              typeof project.contractDurationDays !== 'number'
+            ) {
+              project.contractDurationDays = calculateDurationDays(cDate, project.contractEndDate.trim());
+            }
+
+            if (
+              !hasExplicitDueDate &&
+              isValidContractDate(project.contractEndDate) &&
+              (wasDueFollowingContract || !isValidContractDate(project.dueDate))
+            ) {
+              project.dueDate = project.contractEndDate;
+            }
             if (isValidContractDate(project.dueDate)) {
               project.durationDays = calculateInclusiveDurationDays(
                 project.startDate,
                 project.dueDate
               );
             }
+          } else if (hasContractDatePatch) {
+            delete project.contractEndDate;
+            delete project.contractDurationDays;
+            if (isValidContractDate(project.startDate) && isValidContractDate(project.dueDate)) {
+              project.durationDays = calculateInclusiveDurationDays(
+                project.startDate,
+                project.dueDate
+              );
+            }
+          } else if (isValidContractDate(project.startDate) && isValidContractDate(project.dueDate)) {
+            project.durationDays = calculateInclusiveDurationDays(
+              project.startDate,
+              project.dueDate
+            );
           }
         }
       }
@@ -2137,7 +2495,10 @@ export function registerProjectRoutes(
         project.paymentTranches = prevTranchesBeforeSync;
         project.contractNumber = prevContractSnapshot.contractNumber;
         project.contractDate = prevContractSnapshot.contractDate;
+        project.contractDurationDays = prevContractSnapshot.contractDurationDays;
+        project.contractEndDate = prevContractSnapshot.contractEndDate;
         project.originalDueDate = prevContractSnapshot.originalDueDate;
+        project.originalDurationDays = prevContractSnapshot.originalDurationDays;
         project.originalValueNet = prevContractSnapshot.originalValueNet;
         project.contractAnnexes = prevContractSnapshot.contractAnnexes;
         project.startDate = prevContractSnapshot.startDate;

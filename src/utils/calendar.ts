@@ -126,7 +126,6 @@ export function generateGoogleCalendarUrl(task: Task, project?: Project): string
     `Status: ${statusText}`,
     durationText,
     task.progress !== undefined ? `Postęp: ${task.progress}%` : '',
-    task.estimatedHours ? `Szacowany czas: ${task.estimatedHours}h (przepracowano: ${task.spentHours || 0}h)` : '',
     '',
     `Opis zadania:`,
     task.description || '',

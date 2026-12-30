@@ -23,7 +23,11 @@ import {
   isTaskCompleted,
   isTaskStatusClosed,
 } from '../utils/taskMeta';
-import { normalizeDurationDays } from '../utils/deadlines';
+import {
+  calculateDueDateFromDuration,
+  calculateDurationDays,
+  normalizeDurationDays,
+} from '../utils/deadlines';
 import {
   TASK_FIELD_LABELS,
   formatUndoableFieldValue,
@@ -104,6 +108,7 @@ interface DraftFields {
   description: string;
   startDate: string;
   dueDate: string;
+  durationDays: string;
   priority: Priority;
   assigneeId: string;
 }
@@ -157,6 +162,9 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   const [descriptionDraft, setDescriptionDraft] = useState(task?.description || '');
   const [startDateDraft, setStartDateDraft] = useState(task?.startDate || '');
   const [dueDateDraft, setDueDateDraft] = useState(task?.dueDate || '');
+  const [durationDaysDraft, setDurationDaysDraft] = useState(
+    task ? String(normalizeDurationDays(task.durationDays, 0)) : ''
+  );
   const [priorityDraft, setPriorityDraft] = useState<Priority>(normalizePriority(task?.priority));
   const [assigneeIdDraft, setAssigneeIdDraft] = useState(task?.assigneeId || '');
 
@@ -165,6 +173,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
     description: task?.description || '',
     startDate: task?.startDate || '',
     dueDate: task?.dueDate || '',
+    durationDays: task ? String(normalizeDurationDays(task.durationDays, 0)) : '',
     priority: normalizePriority(task?.priority),
     assigneeId: task?.assigneeId || '',
   });
@@ -204,6 +213,12 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
         description: task.description || '',
         startDate: task.startDate || '',
         dueDate: task.dueDate || '',
+        durationDays: String(
+          normalizeDurationDays(
+            task.durationDays,
+            task.startDate && task.dueDate ? calculateDurationDays(task.startDate, task.dueDate) : 0
+          )
+        ),
         priority: normalizePriority(task.priority),
         assigneeId: task.assigneeId || '',
       };
@@ -211,6 +226,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
       setDescriptionDraft(nextDraft.description);
       setStartDateDraft(nextDraft.startDate);
       setDueDateDraft(nextDraft.dueDate);
+      setDurationDaysDraft(nextDraft.durationDays);
       setPriorityDraft(nextDraft.priority);
       setAssigneeIdDraft(nextDraft.assigneeId);
       draftRef.current = nextDraft;
@@ -226,6 +242,12 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
 
     const nextStart = task.startDate || '';
     const nextDue = task.dueDate || '';
+    const nextDur = String(
+      normalizeDurationDays(
+        task.durationDays,
+        nextStart && nextDue ? calculateDurationDays(nextStart, nextDue) : 0
+      )
+    );
     if (nextStart !== draftRef.current.startDate && document.activeElement !== startDateInputRef.current) {
       setStartDateDraft(nextStart);
       draftRef.current.startDate = nextStart;
@@ -235,7 +257,12 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
       setDueDateDraft(nextDue);
       draftRef.current.dueDate = nextDue;
     }
-  }, [task?.id, task?.startDate, task?.dueDate, baseId]);
+    const durInput = document.getElementById(`${baseId}-duration-days`);
+    if (nextDur !== draftRef.current.durationDays && document.activeElement !== durInput) {
+      setDurationDaysDraft(nextDur);
+      draftRef.current.durationDays = nextDur;
+    }
+  }, [task?.id, task?.startDate, task?.dueDate, task?.durationDays, baseId]);
 
   const validateAndCommit = useCallback((): boolean => {
     if (!task) return true;
@@ -246,6 +273,14 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
       setTitleError('Tytuł zadania nie może być pusty.');
       titleInputRef.current?.focus({ preventScroll: true });
       return false;
+    }
+
+    if (current.durationDays.trim() !== '') {
+      const parsedDur = Number(current.durationDays.trim());
+      if (!Number.isFinite(parsedDur) || !Number.isInteger(parsedDur) || parsedDur < 0 || parsedDur > 3650) {
+        setDatesError('Czas trwania musi być liczbą całkowitą od 0 do 3650 dni.');
+        return false;
+      }
     }
 
     if (current.startDate && current.dueDate && current.startDate > current.dueDate) {
@@ -271,6 +306,12 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
     }
     if (current.dueDate && current.dueDate !== task.dueDate) {
       patch.dueDate = current.dueDate;
+    }
+    if (current.durationDays.trim() !== '') {
+      const nextDurNum = Number(current.durationDays.trim());
+      if (nextDurNum !== normalizeDurationDays(task.durationDays, 0)) {
+        patch.durationDays = nextDurNum;
+      }
     }
     if (current.priority !== normalizePriority(task.priority)) {
       patch.priority = current.priority;
@@ -1100,6 +1141,19 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                     const nextVal = e.target.value;
                     setStartDateDraft(nextVal);
                     draftRef.current.startDate = nextVal;
+                    const durRaw = draftRef.current.durationDays.trim();
+                    const durNum = durRaw !== '' ? Number(durRaw) : NaN;
+                    if (
+                      nextVal &&
+                      Number.isFinite(durNum) &&
+                      Number.isInteger(durNum) &&
+                      durNum >= 0 &&
+                      durNum <= 3650
+                    ) {
+                      const nextDue = calculateDueDateFromDuration(nextVal, durNum);
+                      setDueDateDraft(nextDue);
+                      draftRef.current.dueDate = nextDue;
+                    }
                     if (datesError && (!nextVal || !draftRef.current.dueDate || nextVal <= draftRef.current.dueDate)) {
                       setDatesError(null);
                     }
@@ -1125,6 +1179,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               ) : (
                 <input
                   id={`${baseId}-due-date`}
+                  data-testid="drawer-due-date-input"
                   type="date"
                   value={dueDateDraft}
                   aria-invalid={Boolean(datesError)}
@@ -1132,6 +1187,11 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                     const nextVal = e.target.value;
                     setDueDateDraft(nextVal);
                     draftRef.current.dueDate = nextVal;
+                    if (nextVal && draftRef.current.startDate && nextVal >= draftRef.current.startDate) {
+                      const nextDur = String(calculateDurationDays(draftRef.current.startDate, nextVal));
+                      setDurationDaysDraft(nextDur);
+                      draftRef.current.durationDays = nextDur;
+                    }
                     if (datesError && (!draftRef.current.startDate || !nextVal || draftRef.current.startDate <= nextVal)) {
                       setDatesError(null);
                     }
@@ -1158,10 +1218,58 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
             </div>
 
             <div>
-              <span className="text-slate-600 dark:text-slate-400 block text-[11px]">Czas trwania:</span>
-              <span className="font-mono tabular-nums text-slate-900 dark:text-white font-bold">
-                {normalizeDurationDays(task.durationDays, 0)} dni ({task.estimatedHours || 0} h)
-              </span>
+              <label htmlFor={`${baseId}-duration-days`} className="text-slate-600 dark:text-slate-400 block text-[11px] mb-1">
+                Czas trwania (dni)
+              </label>
+              {isReadOnly ? (
+                <span className="font-mono tabular-nums text-slate-900 dark:text-white font-bold">
+                  {normalizeDurationDays(task.durationDays, 0)} dni
+                </span>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id={`${baseId}-duration-days`}
+                    data-testid="drawer-duration-input"
+                    type="number"
+                    min={0}
+                    max={3650}
+                    step={1}
+                    value={durationDaysDraft}
+                    aria-invalid={Boolean(datesError)}
+                    onChange={(e) => {
+                      const nextRaw = e.target.value;
+                      setDurationDaysDraft(nextRaw);
+                      draftRef.current.durationDays = nextRaw;
+                      const trimmed = nextRaw.trim();
+                      if (trimmed !== '') {
+                        const parsed = Number(trimmed);
+                        if (
+                          Number.isFinite(parsed) &&
+                          Number.isInteger(parsed) &&
+                          parsed >= 0 &&
+                          parsed <= 3650 &&
+                          draftRef.current.startDate
+                        ) {
+                          const nextDue = calculateDueDateFromDuration(
+                            draftRef.current.startDate,
+                            parsed
+                          );
+                          setDueDateDraft(nextDue);
+                          draftRef.current.dueDate = nextDue;
+                          if (datesError) setDatesError(null);
+                        }
+                      }
+                    }}
+                    onBlur={() => {
+                      validateAndCommit();
+                    }}
+                    className={`w-full bg-white dark:bg-slate-800 border rounded px-2 py-1 text-xs font-mono font-bold text-slate-900 dark:text-slate-100 ${
+                      datesError ? 'border-rose-500 dark:border-rose-500' : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  />
+                  <span className="font-mono text-slate-600 dark:text-slate-400 shrink-0">dni</span>
+                </div>
+              )}
             </div>
           </div>
 

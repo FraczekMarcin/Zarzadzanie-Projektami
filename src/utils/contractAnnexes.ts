@@ -1,8 +1,13 @@
 import type { ContractAnnex, PaymentTranche, Project } from '../types/index.js';
 import { addMoney, calcGrossFromNet, parseMoney, roundMoney, toGrosze } from './money.js';
-import { calculateDurationDays, normalizeDurationDays } from './deadlines.js';
+import {
+  calculateDueDateFromDuration,
+  calculateDurationDays,
+  normalizeDurationDays,
+} from './deadlines.js';
 
 export const MAX_CONTRACT_ANNEXES = 100;
+export const MAX_CONTRACT_DURATION_DAYS = 3650;
 
 export const CONTRACT_FIELD_LIMITS = {
   contractNumber: 100,
@@ -141,8 +146,39 @@ export function validateContractAnnexInput(
     };
   }
 
+  let newDurationDays: number | undefined;
+  const hasRawDuration =
+    obj.newDurationDays !== undefined &&
+    obj.newDurationDays !== null &&
+    String(obj.newDurationDays).trim() !== '';
+
+  if (hasRawDuration) {
+    const parsedDays =
+      typeof obj.newDurationDays === 'number'
+        ? obj.newDurationDays
+        : Number(String(obj.newDurationDays).trim());
+    if (
+      !Number.isFinite(parsedDays) ||
+      !Number.isInteger(parsedDays) ||
+      parsedDays < 0 ||
+      parsedDays > MAX_CONTRACT_DURATION_DAYS
+    ) {
+      return {
+        ok: false,
+        error: `Nowy czas trwania umowy musi być liczbą całkowitą od 0 do ${MAX_CONTRACT_DURATION_DAYS} dni.`,
+        field: 'newDurationDays',
+      };
+    }
+    newDurationDays = parsedDays;
+  }
+
   let newDueDate: string | undefined;
-  if (obj.newDueDate !== undefined && obj.newDueDate !== null && String(obj.newDueDate).trim() !== '') {
+  const hasRawDueDate =
+    obj.newDueDate !== undefined &&
+    obj.newDueDate !== null &&
+    String(obj.newDueDate).trim() !== '';
+
+  if (hasRawDueDate) {
     const trimmedDue = String(obj.newDueDate).trim();
     if (!isValidContractDate(trimmedDue)) {
       return {
@@ -159,6 +195,21 @@ export function validateContractAnnexInput(
       };
     }
     newDueDate = trimmedDue;
+  }
+
+  if (newDurationDays !== undefined && newDueDate === undefined) {
+    newDueDate = calculateDueDateFromDuration(contractDate, newDurationDays);
+  } else if (newDueDate !== undefined && newDurationDays === undefined) {
+    newDurationDays = calculateDurationDays(contractDate, newDueDate);
+  } else if (newDurationDays !== undefined && newDueDate !== undefined) {
+    const expectedDue = calculateDueDateFromDuration(contractDate, newDurationDays);
+    if (expectedDue !== newDueDate) {
+      return {
+        ok: false,
+        error: `Podany czas trwania (${newDurationDays} dni) nie odpowiada terminowi zakończenia (${newDueDate}) liczonym od daty umowy (${contractDate}).`,
+        field: 'newDurationDays',
+      };
+    }
   }
 
   let newValueNet: number | undefined;
@@ -211,10 +262,10 @@ export function validateContractAnnexInput(
     }
   }
 
-  if (newDueDate === undefined && newValueNet === undefined) {
+  if (newDueDate === undefined && newDurationDays === undefined && newValueNet === undefined) {
     return {
       ok: false,
-      error: 'Aneks musi określać nowy termin zakończenia lub nową kwotę netto umowy.',
+      error: 'Aneks musi określać nowy czas trwania umowy, nowy termin zakończenia lub nową kwotę netto umowy.',
       field: 'newDueDate',
     };
   }
@@ -239,6 +290,7 @@ export function validateContractAnnexInput(
     id: rawId,
     number,
     date,
+    ...(newDurationDays !== undefined ? { newDurationDays } : {}),
     ...(newDueDate !== undefined ? { newDueDate } : {}),
     ...(newValueNet !== undefined ? { newValueNet } : {}),
     ...(notes !== undefined ? { notes } : {}),
@@ -360,6 +412,7 @@ export interface EffectiveContractTerms {
   sortedAnnexes: ContractAnnex[];
   effectiveStartDate: string;
   originalDueDate?: string;
+  originalDurationDays?: number;
   effectiveDueDate: string;
   effectiveDurationDays: number;
   originalValueNet?: number;
@@ -372,9 +425,9 @@ export interface EffectiveContractTerms {
 
 /**
  * Jedna wspólna czysta funkcja (klient + serwer) obliczająca obowiązujący
- * termin rozpoczęcia, termin zakończenia, czas trwania oraz kwoty netto/brutto
- * umowy na podstawie wartości pierwotnych i aneksów posortowanych po dacie
- * (a przy równej dacie — wg kolejności dodania).
+ * termin rozpoczęcia, termin zakończenia umowy, czas trwania umowy (dzień 0)
+ * oraz kwoty netto/brutto umowy na podstawie wartości pierwotnych i aneksów
+ * posortowanych po dacie (a przy równej dacie — wg kolejności dodania).
  */
 export function computeEffectiveContractTerms(
   project: Pick<
@@ -386,7 +439,10 @@ export function computeEffectiveContractTerms(
     | 'projectVatRate'
     | 'valueFromMilestones'
     | 'contractDate'
+    | 'contractDurationDays'
+    | 'contractEndDate'
     | 'originalDueDate'
+    | 'originalDurationDays'
     | 'originalValueNet'
     | 'contractAnnexes'
     | 'paymentTranches'
@@ -404,12 +460,47 @@ export function computeEffectiveContractTerms(
 
   const effectiveStartDate = contractDate || project.startDate;
 
-  const baseDueDate =
-    typeof project.originalDueDate === 'string' && isValidContractDate(project.originalDueDate)
-      ? project.originalDueDate.trim()
-      : project.dueDate;
+  const hasValidOriginalDue =
+    typeof project.originalDueDate === 'string' && isValidContractDate(project.originalDueDate);
+  const hasValidOriginalDuration =
+    typeof project.originalDurationDays === 'number' &&
+    Number.isFinite(project.originalDurationDays) &&
+    project.originalDurationDays >= 0;
+  const hasValidContractEnd =
+    typeof project.contractEndDate === 'string' && isValidContractDate(project.contractEndDate);
+  const hasValidContractDuration =
+    typeof project.contractDurationDays === 'number' &&
+    Number.isFinite(project.contractDurationDays) &&
+    project.contractDurationDays >= 0;
+
+  let baseDueDate = project.dueDate;
+  if (hasValidOriginalDue) {
+    baseDueDate = project.originalDueDate!.trim();
+  } else if (hasValidOriginalDuration && isValidContractDate(effectiveStartDate)) {
+    baseDueDate = calculateDueDateFromDuration(
+      effectiveStartDate,
+      Math.round(project.originalDurationDays!)
+    );
+  } else if (hasValidContractEnd) {
+    baseDueDate = project.contractEndDate!.trim();
+  } else if (hasValidContractDuration && isValidContractDate(effectiveStartDate)) {
+    baseDueDate = calculateDueDateFromDuration(
+      effectiveStartDate,
+      Math.round(project.contractDurationDays!)
+    );
+  }
+
+  const baseDurationDays =
+    hasValidOriginalDuration && (hasAnnexes || !hasValidContractDuration)
+      ? Math.round(project.originalDurationDays!)
+      : isValidContractDate(effectiveStartDate) && isValidContractDate(baseDueDate)
+      ? calculateDurationDays(effectiveStartDate, baseDueDate)
+      : hasValidContractDuration
+      ? Math.round(project.contractDurationDays!)
+      : normalizeDurationDays(project.durationDays, 0);
 
   let effectiveDueDate = baseDueDate;
+  let effectiveDurationDays = baseDurationDays;
   let dueDateChangedByAnnex = false;
 
   const baseValueNet =
@@ -423,10 +514,32 @@ export function computeEffectiveContractTerms(
   let valueChangedByAnnex = false;
 
   for (const annex of sortedAnnexes) {
-    if (typeof annex.newDueDate === 'string' && isValidContractDate(annex.newDueDate)) {
-      effectiveDueDate = annex.newDueDate.trim();
+    const hasAnnexDue =
+      typeof annex.newDueDate === 'string' && isValidContractDate(annex.newDueDate);
+    const hasAnnexDuration =
+      typeof annex.newDurationDays === 'number' &&
+      Number.isFinite(annex.newDurationDays) &&
+      annex.newDurationDays >= 0;
+
+    if (hasAnnexDue) {
+      effectiveDueDate = annex.newDueDate!.trim();
+      effectiveDurationDays = isValidContractDate(effectiveStartDate)
+        ? calculateDurationDays(effectiveStartDate, effectiveDueDate)
+        : hasAnnexDuration
+        ? Math.round(annex.newDurationDays!)
+        : effectiveDurationDays;
+      dueDateChangedByAnnex = true;
+    } else if (hasAnnexDuration) {
+      effectiveDurationDays = Math.round(annex.newDurationDays!);
+      if (isValidContractDate(effectiveStartDate)) {
+        effectiveDueDate = calculateDueDateFromDuration(
+          effectiveStartDate,
+          effectiveDurationDays
+        );
+      }
       dueDateChangedByAnnex = true;
     }
+
     if (
       !project.valueFromMilestones &&
       typeof annex.newValueNet === 'number' &&
@@ -436,6 +549,10 @@ export function computeEffectiveContractTerms(
       effectiveValueNet = roundMoney(annex.newValueNet);
       valueChangedByAnnex = true;
     }
+  }
+
+  if (!dueDateChangedByAnnex && isValidContractDate(effectiveStartDate) && isValidContractDate(effectiveDueDate)) {
+    effectiveDurationDays = calculateDurationDays(effectiveStartDate, effectiveDueDate);
   }
 
   const vatRate = options.isVatExempt
@@ -451,11 +568,6 @@ export function computeEffectiveContractTerms(
         : calcGrossFromNet(effectiveValueNet, vatRate)
       : undefined;
 
-  const effectiveDurationDays =
-    isValidContractDate(effectiveStartDate) && isValidContractDate(effectiveDueDate)
-      ? calculateDurationDays(effectiveStartDate, effectiveDueDate)
-      : normalizeDurationDays(project.durationDays, 0);
-
   const trancheMismatch = project.valueFromMilestones
     ? null
     : getContractTrancheMismatchWarning(effectiveValueNet, project.paymentTranches);
@@ -465,6 +577,7 @@ export function computeEffectiveContractTerms(
     sortedAnnexes,
     effectiveStartDate,
     originalDueDate: hasAnnexes ? baseDueDate : project.originalDueDate,
+    originalDurationDays: hasAnnexes ? baseDurationDays : project.originalDurationDays,
     effectiveDueDate,
     effectiveDurationDays,
     originalValueNet: hasAnnexes ? baseValueNet : project.originalValueNet,
@@ -474,6 +587,84 @@ export function computeEffectiveContractTerms(
     valueChangedByAnnex,
     trancheMismatch,
   };
+}
+
+/**
+ * Idempotentna migracja istniejących projektów przy odczycie:
+ * - gdy projekt ma poprawną datę umowy (`contractDate`), a nie ma `contractEndDate`,
+ *   ustawia `contractEndDate` na dotychczasowy obowiązujący termin umowy
+ *   (wynikający z `originalDueDate` + aneksów lub `dueDate`),
+ * - gdy brak `contractDurationDays`, wylicza go od `contractDate` wg reguły dnia 0,
+ * - nigdy nie zmienia `dueDate` (terminu harmonogramu).
+ * Ponowne wywołanie daje dokładnie ten sam wynik.
+ */
+export function normalizeProjectContractTerms<
+  T extends Partial<Project> & Record<string, any>
+>(project: T): T {
+  if (!project || typeof project !== 'object') return project;
+  const contractDate =
+    typeof project.contractDate === 'string' && isValidContractDate(project.contractDate)
+      ? project.contractDate.trim()
+      : undefined;
+  if (!contractDate) return project;
+
+  const hasValidEnd =
+    typeof project.contractEndDate === 'string' && isValidContractDate(project.contractEndDate);
+  const hasValidDur =
+    typeof project.contractDurationDays === 'number' &&
+    Number.isFinite(project.contractDurationDays) &&
+    Number.isInteger(project.contractDurationDays) &&
+    project.contractDurationDays >= 0;
+
+  if (!hasValidEnd && hasValidDur) {
+    project.contractEndDate = calculateDueDateFromDuration(
+      contractDate,
+      project.contractDurationDays!
+    );
+    return project;
+  }
+
+  if (hasValidEnd && !hasValidDur) {
+    project.contractDurationDays = calculateDurationDays(
+      contractDate,
+      project.contractEndDate!.trim()
+    );
+    return project;
+  }
+
+  if (!hasValidEnd && !hasValidDur) {
+    const terms = computeEffectiveContractTerms({
+      startDate: project.startDate || contractDate,
+      dueDate: project.dueDate || contractDate,
+      durationDays: normalizeDurationDays(project.durationDays, 0),
+      projectValue: project.projectValue,
+      projectVatRate: project.projectVatRate,
+      valueFromMilestones: project.valueFromMilestones,
+      contractDate,
+      originalDueDate: project.originalDueDate,
+      originalDurationDays: project.originalDurationDays,
+      originalValueNet: project.originalValueNet,
+      contractAnnexes: project.contractAnnexes,
+      paymentTranches: project.paymentTranches,
+    });
+    if (isValidContractDate(terms.effectiveDueDate)) {
+      project.contractEndDate = terms.effectiveDueDate;
+      project.contractDurationDays = calculateDurationDays(contractDate, terms.effectiveDueDate);
+    }
+    if (
+      Array.isArray(project.contractAnnexes) &&
+      project.contractAnnexes.length > 0 &&
+      project.originalDurationDays === undefined &&
+      isValidContractDate(terms.originalDueDate)
+    ) {
+      project.originalDurationDays = calculateDurationDays(
+        contractDate,
+        terms.originalDueDate!
+      );
+    }
+  }
+
+  return project;
 }
 
 /**
@@ -521,6 +712,17 @@ export function validateImportedContractAnnexes(
 
     if (!isValidContractDate(obj.date)) {
       return `Nieprawidłowa data aneksu „date” w ${projectLabel}.contractAnnexes[${i}].`;
+    }
+    if (obj.newDurationDays !== undefined && obj.newDurationDays !== null) {
+      if (
+        typeof obj.newDurationDays !== 'number' ||
+        !Number.isFinite(obj.newDurationDays) ||
+        !Number.isInteger(obj.newDurationDays) ||
+        obj.newDurationDays < 0 ||
+        obj.newDurationDays > MAX_CONTRACT_DURATION_DAYS
+      ) {
+        return `Nieprawidłowa liczba dni „newDurationDays” w ${projectLabel}.contractAnnexes[${i}].`;
+      }
     }
     if (obj.newDueDate !== undefined && obj.newDueDate !== null && obj.newDueDate !== '') {
       if (!isValidContractDate(obj.newDueDate)) {

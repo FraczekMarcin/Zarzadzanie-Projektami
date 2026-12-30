@@ -156,6 +156,15 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
   const contractTerms = computeEffectiveContractTerms(project, {
     isVatExempt: projectCompany?.vatPayer === false,
   });
+  const effectiveContractEndDate = project.contractDate
+    ? project.contractEndDate || contractTerms.effectiveDueDate
+    : undefined;
+  const effectiveContractDurationDays = project.contractDate
+    ? project.contractDurationDays ?? contractTerms.effectiveDurationDays
+    : undefined;
+  const scheduleDiffersFromContract = Boolean(
+    effectiveContractEndDate && project.dueDate && project.dueDate !== effectiveContractEndDate
+  );
   const hasContractInfo = Boolean(
     project.contractNumber || project.contractDate || contractTerms.hasAnnexes
   );
@@ -382,12 +391,27 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                       <span className="text-[10px] text-slate-600 dark:text-slate-400 block">
                         Rozpoczęcie: {project.startDate} ({project.durationDays} dni)
                       </span>
+                      {scheduleDiffersFromContract && effectiveContractEndDate && (
+                        <span
+                          data-testid="project-detail-contract-vs-schedule"
+                          className="text-[10px] font-semibold text-amber-800 dark:text-amber-300 block"
+                        >
+                          Termin umowy: <span className="font-mono">{effectiveContractEndDate}</span>
+                          {effectiveContractDurationDays !== undefined
+                            ? ` (${effectiveContractDurationDays} dni)`
+                            : ''}
+                          {' · '}Harmonogram: <span className="font-mono">{project.dueDate}</span>
+                        </span>
+                      )}
                       {contractTerms.hasAnnexes && contractTerms.originalDueDate && (
                         <span
                           data-testid="project-detail-original-due"
                           className="text-[10px] text-indigo-800 dark:text-indigo-300 block"
                         >
                           Pierwotny termin: <span className="font-mono">{contractTerms.originalDueDate}</span>
+                          {contractTerms.originalDurationDays !== undefined
+                            ? ` (${contractTerms.originalDurationDays} dni)`
+                            : ''}
                         </span>
                       )}
                     </>
@@ -486,13 +510,42 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                     </span>
                   </div>
                 )}
+                {project.contractDate && effectiveContractEndDate && (
+                  <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200/70 dark:border-indigo-900/40">
+                    <span className="text-slate-600 dark:text-slate-400 block">Termin zakończenia umowy</span>
+                    <span
+                      data-testid="project-detail-contract-end-date"
+                      className="font-mono font-semibold text-slate-900 dark:text-slate-100"
+                    >
+                      {effectiveContractEndDate}
+                      {effectiveContractDurationDays !== undefined
+                        ? ` (${effectiveContractDurationDays} dni)`
+                        : ''}
+                    </span>
+                  </div>
+                )}
+                {scheduleDiffersFromContract && (
+                  <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800">
+                    <span className="text-amber-900 dark:text-amber-200 block">Termin harmonogramu</span>
+                    <span
+                      data-testid="project-detail-schedule-end-date"
+                      className="font-mono font-semibold text-amber-950 dark:text-amber-100"
+                    >
+                      {project.dueDate} ({project.durationDays} dni)
+                    </span>
+                  </div>
+                )}
                 {contractTerms.hasAnnexes && (
                   <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200/70 dark:border-indigo-900/40">
                     <span className="text-slate-600 dark:text-slate-400 block">
-                      Termin (pierwotny → obowiązujący)
+                      Termin umowy (pierwotny → obowiązujący)
                     </span>
                     <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                      {contractTerms.originalDueDate || '—'} → {contractTerms.effectiveDueDate}
+                      {contractTerms.originalDueDate || '—'}
+                      {contractTerms.originalDurationDays !== undefined
+                        ? ` (${contractTerms.originalDurationDays} dni)`
+                        : ''}{' '}
+                      → {contractTerms.effectiveDueDate} ({contractTerms.effectiveDurationDays} dni)
                     </span>
                   </div>
                 )}
@@ -539,9 +592,12 @@ export const ProjectDetailModal: React.FC<ProjectDetailModalProps> = ({
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-3 text-slate-700 dark:text-slate-300">
-                          {annex.newDueDate && (
+                          {(annex.newDueDate || annex.newDurationDays !== undefined) && (
                             <span className="font-mono">
-                              Nowy termin: <strong>{annex.newDueDate}</strong>
+                              Nowy termin: <strong>{annex.newDueDate || '—'}</strong>
+                              {annex.newDurationDays !== undefined
+                                ? ` (${annex.newDurationDays} dni)`
+                                : ''}
                             </span>
                           )}
                           {canViewProjectFinance && annex.newValueNet !== undefined && (

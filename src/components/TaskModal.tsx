@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useId, useMemo } from 'react';
 import { ScrollRegion } from './ScrollRegion';
 import { Task, Project, User, Priority, TaskType, TaskStatus } from '../types';
-import { X, Calendar, UserCheck, AlertTriangle, Layers, Clock, Lock, GitMerge } from 'lucide-react';
+import { X, Calendar, UserCheck, AlertTriangle, Layers, Lock, GitMerge } from 'lucide-react';
 import { TaskTypeDefinition } from '../utils/variableSettings';
 import { useVariables } from '../hooks/useVariables';
 import { FIELD_LIMITS } from '../utils/access';
@@ -80,9 +80,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   const [status, setStatus] = useState<TaskStatus>(defaultStatusId);
   const [assigneeId, setAssigneeId] = useState<string>(users[0]?.id || '');
   const [startDate, setStartDate] = useState(defaultDate || getTodayIsoDate());
-  const [durationDays, setDurationDays] = useState<number>(7);
-  const [dueDate, setDueDate] = useState(defaultDate || getTodayIsoDate());
-  const [estimatedHours, setEstimatedHours] = useState(16);
+  const [durationDaysStr, setDurationDaysStr] = useState<string>('');
+  const [dueDate, setDueDate] = useState('');
   const [progress, setProgress] = useState(0);
   const [tagsInput, setTagsInput] = useState('');
   const [blockingTaskIds, setBlockingTaskIds] = useState<string[]>([]);
@@ -90,6 +89,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   const [isOfficialDeadline, setIsOfficialDeadline] = useState<boolean>(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [baselineSnapshot, setBaselineSnapshot] = useState<string>('');
+  const startDateTouchedRef = useRef(false);
   const modalRef = useRef<HTMLDivElement>(null);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const baseId = useId();
@@ -114,9 +114,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
     status: TaskStatus;
     assigneeId: string;
     startDate: string;
-    durationDays: number;
+    durationDaysStr: string;
     dueDate: string;
-    estimatedHours: number;
     progress: number;
     tagsInput: string;
     blockingTaskIds: string[];
@@ -133,9 +132,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
     status,
     assigneeId,
     startDate,
-    durationDays,
+    durationDaysStr,
     dueDate,
-    estimatedHours,
     progress,
     tagsInput,
     blockingTaskIds,
@@ -177,9 +175,21 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   const calculateDays = (start: string, end: string): number =>
     calculateDurationDays(start, end);
 
+  const resolveProjectDefaultStartDate = (proj?: Project | null): string => {
+    const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+    if (proj?.contractDate && isoRe.test(proj.contractDate.trim())) {
+      return proj.contractDate.trim();
+    }
+    if (proj?.startDate && isoRe.test(proj.startDate.trim())) {
+      return proj.startDate.trim();
+    }
+    return getTodayIsoDate();
+  };
+
   useEffect(() => {
     setStatusError(null);
     clearError();
+    startDateTouchedRef.current = false;
     const currentTypes: TaskTypeDefinition[] = taskTypes;
     if (initialTask) {
       const initProjectId = initialTask.projectId;
@@ -195,8 +205,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
         initialTask.durationDays,
         calculateDays(initialTask.startDate, initialTask.dueDate)
       );
+      const initDurStr = String(days);
       const initOfficial = !!initialTask.isOfficialDeadline;
-      const initEst = initialTask.estimatedHours || 0;
       const initProg = initialTask.progress || 0;
       const initTags = initialTask.tags ? initialTask.tags.join(', ') : '';
       const initBlockers = initialTask.blockingTaskIds || initialTask.dependencies || [];
@@ -211,9 +221,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       setAssigneeId(initAssignee);
       setStartDate(initStart);
       setDueDate(initDue);
-      setDurationDays(days);
+      setDurationDaysStr(initDurStr);
       setIsOfficialDeadline(initOfficial);
-      setEstimatedHours(initEst);
       setProgress(initProg);
       setTagsInput(initTags);
       setBlockingTaskIds(initBlockers);
@@ -228,9 +237,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
           status: initStatus,
           assigneeId: initAssignee,
           startDate: initStart,
-          durationDays: days,
+          durationDaysStr: initDurStr,
           dueDate: initDue,
-          estimatedHours: initEst,
           progress: initProg,
           tagsInput: initTags,
           blockingTaskIds: initBlockers,
@@ -240,10 +248,10 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       );
     } else {
       const initProjectId = defaultProjectId || (projects[0]?.id ?? '');
+      const initProject = projects.find((p) => p.id === initProjectId) || null;
       const initType = currentTypes[0]?.id || 'rysunek';
       const initAssignee = users[0]?.id || '';
-      const sDate = defaultDate || getTodayIsoDate();
-      const dDate = calculateDueDate(sDate, 7);
+      const sDate = defaultDate || resolveProjectDefaultStartDate(initProject);
       const initParent = defaultParentId || '';
 
       setProjectId(initProjectId);
@@ -254,10 +262,9 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       setStatus(defaultStatusId);
       setAssigneeId(initAssignee);
       setStartDate(sDate);
-      setDurationDays(7);
-      setDueDate(dDate);
+      setDurationDaysStr('');
+      setDueDate('');
       setIsOfficialDeadline(false);
-      setEstimatedHours(16);
       setProgress(0);
       setTagsInput('');
       setBlockingTaskIds([]);
@@ -272,9 +279,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
           status: defaultStatusId,
           assigneeId: initAssignee,
           startDate: sDate,
-          durationDays: 7,
-          dueDate: dDate,
-          estimatedHours: 16,
+          durationDaysStr: '',
+          dueDate: '',
           progress: 0,
           tagsInput: '',
           blockingTaskIds: [],
@@ -285,23 +291,67 @@ export const TaskModal: React.FC<TaskModalProps> = ({
     }
   }, [isOpen, initialTask, defaultProjectId, defaultDate, defaultParentId, projects, users, defaultStatusId]);
 
-  // When start date changes, recompute due date from duration
+  const parseDurationInput = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || !Number.isInteger(num) || num < 0 || num > 3650) {
+      return null;
+    }
+    return num;
+  };
+
+  // When start date changes, recompute due date from duration (or duration from due date)
   const handleStartDateChange = (newStart: string) => {
+    startDateTouchedRef.current = true;
     setStartDate(newStart);
-    setDueDate(calculateDueDate(newStart, durationDays));
+    const parsedDur = parseDurationInput(durationDaysStr);
+    if (parsedDur !== null && newStart) {
+      setDueDate(calculateDueDate(newStart, parsedDur));
+    } else if (dueDate && newStart && dueDate >= newStart) {
+      setDurationDaysStr(String(calculateDays(newStart, dueDate)));
+    }
   };
 
-  // When duration in days changes, recompute due date
-  const handleDurationDaysChange = (days: number) => {
-    const val = normalizeDurationDays(days, 0);
-    setDurationDays(val);
-    setDueDate(calculateDueDate(startDate, val));
+  // When duration in days changes, recompute due date (0 = same day)
+  const handleDurationDaysChange = (raw: string) => {
+    setDurationDaysStr(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setDueDate('');
+      return;
+    }
+    const parsed = parseDurationInput(trimmed);
+    if (parsed !== null && startDate) {
+      setDueDate(calculateDueDate(startDate, parsed));
+    }
   };
 
-  // When due date is manually changed, update duration in days
+  // When due date is manually changed, update duration in days (0 = same day)
   const handleDueDateChange = (newEnd: string) => {
     setDueDate(newEnd);
-    setDurationDays(calculateDays(startDate, newEnd));
+    if (!newEnd) {
+      setDurationDaysStr('');
+      return;
+    }
+    if (startDate) {
+      setDurationDaysStr(String(calculateDays(startDate, newEnd)));
+    }
+  };
+
+  const handleProjectChange = (nextProjectId: string) => {
+    setProjectId(nextProjectId);
+    if (!initialTask && !defaultDate && !startDateTouchedRef.current) {
+      const nextProj = projects.find((p) => p.id === nextProjectId) || null;
+      const nextStart = resolveProjectDefaultStartDate(nextProj);
+      setStartDate(nextStart);
+      const parsedDur = parseDurationInput(durationDaysStr);
+      if (parsedDur !== null) {
+        setDueDate(calculateDueDate(nextStart, parsedDur));
+      } else if (dueDate && dueDate >= nextStart) {
+        setDurationDaysStr(String(calculateDays(nextStart, dueDate)));
+      }
+    }
   };
 
   const toggleBlockingTask = (taskId: string) => {
@@ -336,8 +386,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
         }
       }
       if (maxBlockerDueDate) {
-        setStartDate(maxBlockerDueDate);
-        setDueDate(calculateDueDate(maxBlockerDueDate, durationDays));
+        handleStartDateChange(maxBlockerDueDate);
       }
     }
   };
@@ -368,6 +417,38 @@ export const TaskModal: React.FC<TaskModalProps> = ({
     }
     if (!title.trim()) {
       setValidationError('Tytuł zadania jest wymagany.', 'title');
+      return;
+    }
+
+    if (!startDate.trim()) {
+      setValidationError('Data rozpoczęcia jest wymagana.', 'startDate');
+      return;
+    }
+
+    const hasDurInput = durationDaysStr.trim() !== '';
+    const hasDueInput = dueDate.trim() !== '';
+    if (!hasDurInput && !hasDueInput) {
+      setValidationError('Podaj czas trwania (dni) albo termin końcowy zadania.', 'durationDays');
+      return;
+    }
+
+    let finalDurationDays: number;
+    let finalDueDate: string;
+    if (hasDurInput) {
+      const parsedDur = parseDurationInput(durationDaysStr);
+      if (parsedDur === null) {
+        setValidationError('Czas trwania musi być liczbą całkowitą od 0 do 3650 dni.', 'durationDays');
+        return;
+      }
+      finalDurationDays = parsedDur;
+      finalDueDate = hasDueInput ? dueDate.trim() : calculateDueDate(startDate, parsedDur);
+    } else {
+      finalDueDate = dueDate.trim();
+      finalDurationDays = calculateDays(startDate, finalDueDate);
+    }
+
+    if (finalDueDate < startDate) {
+      setValidationError('Termin końcowy nie może być wcześniejszy niż data rozpoczęcia.', 'dueDate');
       return;
     }
 
@@ -410,11 +491,15 @@ export const TaskModal: React.FC<TaskModalProps> = ({
             assigneeId: assigneeId || undefined,
             reporterId: 'usr-1',
             startDate,
-            dueDate,
-            durationDays: normalizeDurationDays(durationDays, 0),
+            dueDate: finalDueDate,
+            durationDays: finalDurationDays,
             isOfficialDeadline,
-            estimatedHours: Number(estimatedHours) || 0,
-            spentHours: initialTask?.spentHours || 0,
+            ...(initialTask?.estimatedHours !== undefined
+              ? { estimatedHours: initialTask.estimatedHours }
+              : {}),
+            ...(initialTask?.spentHours !== undefined
+              ? { spentHours: initialTask.spentHours }
+              : {}),
             progress: nextProgress,
             blockingTaskIds,
             dependencies: blockingTaskIds,
@@ -480,7 +565,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                 id={`${baseId}-project`}
                 required
                 value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
+                onChange={(e) => handleProjectChange(e.target.value)}
                 {...getFieldA11yProps('projectId', formErrorId)}
                 className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 rounded px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-sky-500"
               >
@@ -627,17 +712,19 @@ export const TaskModal: React.FC<TaskModalProps> = ({
 
               <div>
                 <label htmlFor={`${baseId}-duration`} className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Czas trwania (w dniach) *
+                  Czas trwania (dni)
                 </label>
                 <div className="flex items-center">
                   <input
                     id={`${baseId}-duration`}
+                    data-testid="task-duration-input"
                     type="number"
                     min={0}
                     max={3650}
-                    required
-                    value={durationDays}
-                    onChange={(e) => handleDurationDaysChange(Number(e.target.value))}
+                    step={1}
+                    placeholder="np. 0, 7"
+                    value={durationDaysStr}
+                    onChange={(e) => handleDurationDaysChange(e.target.value)}
                     {...getFieldA11yProps('durationDays', formErrorId)}
                     className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 font-mono font-bold"
                   />
@@ -646,11 +733,13 @@ export const TaskModal: React.FC<TaskModalProps> = ({
               </div>
 
               <div>
-                <label htmlFor={`${baseId}-due`} className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Termin końcowy (Due Date)</label>
+                <label htmlFor={`${baseId}-due`} className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Termin końcowy
+                </label>
                 <input
                   id={`${baseId}-due`}
+                  data-testid="task-due-date-input"
                   type="date"
-                  required
                   value={dueDate}
                   onChange={(e) => handleDueDateChange(e.target.value)}
                   {...getFieldA11yProps('dueDate', formErrorId)}
@@ -658,6 +747,9 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                 />
               </div>
             </div>
+            <p className="text-[10px] text-slate-600 dark:text-slate-300">
+              Wymagany jest czas trwania albo termin końcowy. 0 dni oznacza ten sam dzień co data rozpoczęcia.
+            </p>
 
             {/* Official Deadline Toggle */}
             <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700 flex items-center justify-between">

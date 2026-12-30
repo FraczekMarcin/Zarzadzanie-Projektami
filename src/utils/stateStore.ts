@@ -17,6 +17,7 @@ import { clearOrphanedDeliverableTrancheLinks } from './deliverables.js';
 import { resolveTypeAndSubtypeBySubtypeId } from './projectMeta.js';
 import { sanitizeVatExemptionLimits } from './vatLimit.js';
 import { normalizeEntitiesDurationDays } from './deadlines.js';
+import { normalizeProjectContractTerms } from './contractAnnexes.js';
 import { capUncompletedTasksProgress } from './progress.js';
 
 import type {
@@ -267,6 +268,7 @@ export function normalizeStateStructure(raw?: any): AppState {
       );
       p.deliverables = clearOrphanedDeliverableTrancheLinks(p.deliverables, validTrancheIds);
     }
+    normalizeProjectContractTerms(p);
   }
   for (const td of state.tenders) {
     if (td && typeof td.revision !== 'number') td.revision = 1;
