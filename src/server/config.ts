@@ -271,16 +271,17 @@ export function resolveServerConfig(options: CreateAppOptions = {}): ServerConfi
 
   if (isProduction) {
     const cloudRunService = (process.env.K_SERVICE || '').trim();
-    const isManagedPreviewCloudRun =
+    const isManagedCloudRunWithoutSecret =
       optionSecretRaw === undefined &&
       envSecretRaw === undefined &&
-      /^ais-pre-/.test(cloudRunService);
+      cloudRunService.length > 0 &&
+      !/^ais-dev-/.test(cloudRunService);
 
-    if (isManagedPreviewCloudRun) {
+    if (isManagedCloudRunWithoutSecret) {
       effectiveAppSecret = crypto.randomBytes(32).toString('hex');
       appSecretSource = 'dev_file';
       logger.warn(
-        `[Server WARN] Zmienna APP_SECRET nie jest ustawiona w zarządzanym środowisku podglądu Cloud Run (${cloudRunService}). Wygenerowano tymczasowy losowy klucz w pamięci. Aby zaszyfrowane dane (np. 2FA, hasło SMTP) zachowały ważność po restarcie lub wdrożeniu nowej rewizji, ustaw trwałą zmienną środowiskową APP_SECRET (min. 32 znaki: openssl rand -hex 32).`
+        `[Server WARN] Zmienna APP_SECRET nie jest ustawiona w usłudze Cloud Run (${cloudRunService}). Wygenerowano tymczasowy losowy klucz w pamięci. Aby zaszyfrowane dane (np. 2FA, hasło SMTP) zachowały ważność po restarcie lub wdrożeniu nowej rewizji, ustaw trwałą zmienną środowiskową APP_SECRET (min. 32 znaki: openssl rand -hex 32).`
       );
     } else {
       const secretValidation = validateAppSecret(effectiveRawSecret, true);
