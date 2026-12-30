@@ -1,9 +1,14 @@
 import React, { useState, useEffect, useRef, useId, useMemo } from 'react';
 import { ScrollRegion } from './ScrollRegion';
 import { Task, Project, User, Priority, TaskType, TaskStatus } from '../types';
-import { X, Calendar, UserCheck, AlertTriangle, Layers, Lock, GitMerge } from 'lucide-react';
+import { X, Calendar, UserCheck, AlertTriangle, Layers, Lock, GitMerge, Landmark, Phone, Mail } from 'lucide-react';
 import { TaskTypeDefinition } from '../utils/variableSettings';
 import { useVariables } from '../hooks/useVariables';
+import {
+  getOfficeMailtoHref,
+  getOfficeTelHref,
+  isOfficeTaskEligible,
+} from '../utils/offices';
 import { FIELD_LIMITS } from '../utils/access';
 import { hasDirectSubtasks } from '../utils/progress';
 import { getProjectDisplayName } from '../utils/projectMeta';
@@ -63,7 +68,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   defaultParentId,
   initialTask,
 }) => {
-  const { taskTypes, taskStatuses: rawTaskStatuses } = useVariables();
+  const { taskTypes, taskStatuses: rawTaskStatuses, offices } = useVariables();
   const orderedStatuses = useMemo(
     () => getOrderedTaskStatuses(rawTaskStatuses),
     [rawTaskStatuses]
@@ -87,6 +92,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   const [blockingTaskIds, setBlockingTaskIds] = useState<string[]>([]);
   const [parentId, setParentId] = useState<string>('');
   const [isOfficialDeadline, setIsOfficialDeadline] = useState<boolean>(false);
+  const [officeId, setOfficeId] = useState<string>('');
+  const [officeContactId, setOfficeContactId] = useState<string>('');
   const [statusError, setStatusError] = useState<string | null>(null);
   const [baselineSnapshot, setBaselineSnapshot] = useState<string>('');
   const startDateTouchedRef = useRef(false);
@@ -121,6 +128,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
     blockingTaskIds: string[];
     parentId: string;
     isOfficialDeadline: boolean;
+    officeId: string;
+    officeContactId: string;
   }) => JSON.stringify(vals);
 
   const currentSnapshot = buildSnapshot({
@@ -139,6 +148,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
     blockingTaskIds,
     parentId,
     isOfficialDeadline,
+    officeId,
+    officeContactId,
   });
 
   const isDirty = isOpen && baselineSnapshot !== '' && currentSnapshot !== baselineSnapshot;
@@ -207,6 +218,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       );
       const initDurStr = String(days);
       const initOfficial = !!initialTask.isOfficialDeadline;
+      const initOfficeId = initialTask.officeId || '';
+      const initOfficeContactId = initialTask.officeContactId || '';
       const initProg = initialTask.progress || 0;
       const initTags = initialTask.tags ? initialTask.tags.join(', ') : '';
       const initBlockers = initialTask.blockingTaskIds || initialTask.dependencies || [];
@@ -223,6 +236,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       setDueDate(initDue);
       setDurationDaysStr(initDurStr);
       setIsOfficialDeadline(initOfficial);
+      setOfficeId(initOfficeId);
+      setOfficeContactId(initOfficeContactId);
       setProgress(initProg);
       setTagsInput(initTags);
       setBlockingTaskIds(initBlockers);
@@ -244,6 +259,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
           blockingTaskIds: initBlockers,
           parentId: initParent,
           isOfficialDeadline: initOfficial,
+          officeId: initOfficeId,
+          officeContactId: initOfficeContactId,
         })
       );
     } else {
@@ -265,6 +282,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       setDurationDaysStr('');
       setDueDate('');
       setIsOfficialDeadline(false);
+      setOfficeId('');
+      setOfficeContactId('');
       setProgress(0);
       setTagsInput('');
       setBlockingTaskIds([]);
@@ -286,6 +305,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
           blockingTaskIds: [],
           parentId: initParent,
           isOfficialDeadline: false,
+          officeId: '',
+          officeContactId: '',
         })
       );
     }
@@ -494,6 +515,9 @@ export const TaskModal: React.FC<TaskModalProps> = ({
             dueDate: finalDueDate,
             durationDays: finalDurationDays,
             isOfficialDeadline,
+            officeId: officeId ? officeId : initialTask ? '' : undefined,
+            officeContactId:
+              officeId && officeContactId ? officeContactId : initialTask ? '' : undefined,
             ...(initialTask?.estimatedHours !== undefined
               ? { estimatedHours: initialTask.estimatedHours }
               : {}),
@@ -775,6 +799,162 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                 </span>
               )}
             </div>
+
+            {(isOfficeTaskEligible({ type, isOfficialDeadline }) || Boolean(officeId)) && (() => {
+              const selectedOffice = officeId ? offices.find((o) => o.id === officeId) : undefined;
+              const selectedContact = selectedOffice && officeContactId
+                ? selectedOffice.contacts.find((c) => c.id === officeContactId)
+                : undefined;
+              const officeTelHref = getOfficeTelHref(selectedOffice?.phone);
+              const officeMailHref = getOfficeMailtoHref(selectedOffice?.email);
+              const contactTelHref = getOfficeTelHref(selectedContact?.phone);
+              const contactMailHref = getOfficeMailtoHref(selectedContact?.email);
+              const isEligibleNow = isOfficeTaskEligible({ type, isOfficialDeadline });
+
+              return (
+                <div
+                  data-testid="task-modal-office-section"
+                  className="pt-3 border-t border-slate-200/80 dark:border-slate-700 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
+                      <Landmark className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+                      <span>Urząd i osoba w urzędzie</span>
+                    </div>
+                    {!isEligibleNow && officeId && (
+                      <span className="text-[10px] text-slate-600 dark:text-slate-300">
+                        Przypisanie zachowane po zmianie typu zadania
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor={`${baseId}-office`} className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Urząd
+                      </label>
+                      <select
+                        id={`${baseId}-office`}
+                        data-testid="task-office-select"
+                        value={officeId}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setOfficeId(nextId);
+                          if (!nextId) {
+                            setOfficeContactId('');
+                          } else {
+                            const nextOffice = offices.find((o) => o.id === nextId);
+                            if (
+                              officeContactId &&
+                              !nextOffice?.contacts.some((c) => c.id === officeContactId)
+                            ) {
+                              setOfficeContactId('');
+                            }
+                          }
+                        }}
+                        {...getFieldA11yProps('officeId', formErrorId)}
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                      >
+                        <option value="">— Brak przypisanego urzędu —</option>
+                        {offices.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.name}
+                          </option>
+                        ))}
+                      </select>
+                      {offices.length === 0 && (
+                        <p className="text-[10px] text-slate-600 dark:text-slate-300 mt-1">
+                          Listę urzędów skonfigurujesz w Ustawieniach → Zmienne & Terminy → Urzędy.
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label htmlFor={`${baseId}-office-contact`} className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Osoba w urzędzie
+                      </label>
+                      <select
+                        id={`${baseId}-office-contact`}
+                        data-testid="task-office-contact-select"
+                        value={officeContactId}
+                        onChange={(e) => setOfficeContactId(e.target.value)}
+                        disabled={!selectedOffice || selectedOffice.contacts.length === 0}
+                        {...getFieldA11yProps('officeContactId', formErrorId)}
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                      >
+                        <option value="">
+                          {!selectedOffice
+                            ? '— Najpierw wybierz urząd —'
+                            : selectedOffice.contacts.length === 0
+                              ? '— Brak osób w tym urzędzie —'
+                              : '— Bez konkretnej osoby —'}
+                        </option>
+                        {(selectedOffice?.contacts || []).map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}{c.position ? ` (${c.position})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {selectedOffice && (selectedOffice.address || officeTelHref || officeMailHref || selectedContact) && (
+                    <div className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 px-2.5 py-2 text-[11px] text-slate-700 dark:text-slate-300 space-y-1">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span className="font-semibold text-slate-900 dark:text-white">{selectedOffice.name}</span>
+                        {selectedOffice.address && <span>{selectedOffice.address}</span>}
+                        {officeTelHref && (
+                          <a
+                            href={officeTelHref}
+                            className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 hover:underline font-mono tabular-nums"
+                          >
+                            <Phone className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            {selectedOffice.phone}
+                          </a>
+                        )}
+                        {officeMailHref && (
+                          <a
+                            href={officeMailHref}
+                            className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 hover:underline break-all"
+                          >
+                            <Mail className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            {selectedOffice.email}
+                          </a>
+                        )}
+                      </div>
+                      {selectedContact && (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 border-t border-slate-100 dark:border-slate-800">
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {selectedContact.name}
+                            {selectedContact.position ? (
+                              <span className="font-normal text-slate-600 dark:text-slate-300"> · {selectedContact.position}</span>
+                            ) : null}
+                          </span>
+                          {contactTelHref && (
+                            <a
+                              href={contactTelHref}
+                              className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 hover:underline font-mono tabular-nums"
+                            >
+                              <Phone className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              {selectedContact.phone}
+                            </a>
+                          )}
+                          {contactMailHref && (
+                            <a
+                              href={contactMailHref}
+                              className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 hover:underline break-all"
+                            >
+                              <Mail className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              {selectedContact.email}
+                            </a>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* BLOCKING TASKS SELECTOR (ZADANIA BLOKUJĄCE) */}

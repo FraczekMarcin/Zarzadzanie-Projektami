@@ -19,6 +19,7 @@ import { logger } from '../logger.js';
 import { getClientIp, SecurityContext } from '../security.js';
 import { buildStateCacheKey, StateResponseCache } from '../stateResponseCache.js';
 import { validateImportedState } from '../../utils/stateImportValidation.js';
+import { normalizeOfficesList } from '../../utils/offices.js';
 import { sanitizeImportedCompanies } from './companies.js';
 import {
   DEFAULT_PROGRESS_WEIGHTING,
@@ -273,7 +274,7 @@ export function registerSystemRoutes(
         contractorReminderState: _ignoredContractorReminderState,
         backupState: _ignoredBackupState,
         trustedDevices: _ignoredTrustedDevices,
-        variables: _ignoredVariables,
+        variables: incomingVariables,
         progressWeighting: _ignoredProgressWeighting,
         companies: incomingCompanies,
         projectNumbering: incomingProjectNumbering,
@@ -319,7 +320,16 @@ export function registerSystemRoutes(
         contractorReminderState: appState.contractorReminderState,
         backupState: appState.backupState,
         trustedDevices: Array.isArray(appState.trustedDevices) ? appState.trustedDevices : [],
-        variables: appState.variables,
+        variables:
+          incomingVariables &&
+          typeof incomingVariables === 'object' &&
+          !Array.isArray(incomingVariables) &&
+          Array.isArray((incomingVariables as any).offices)
+            ? {
+                ...appState.variables,
+                offices: normalizeOfficesList((incomingVariables as any).offices),
+              }
+            : appState.variables,
         users: nextUsers,
         initialized: true,
         updatedAt: new Date().toISOString(),

@@ -13,6 +13,7 @@ import {
   findVatRateUsage,
 } from '../../utils/clients.js';
 import { findContractorCategoryUsage } from '../../utils/contractors.js';
+import { findOfficeUsage } from '../../utils/offices.js';
 import { isValidEmail } from '../../utils/settingsSchema.js';
 import {
   SYSTEM_CONTRACTOR_CATEGORY_ID,
@@ -567,6 +568,32 @@ export function registerAdminSettingsRoutes(
         }
       }
 
+      if (validation.patch.offices) {
+        const nextOfficeIds = new Set(validation.patch.offices.map((o) => o.id));
+        const prevOffices = Array.isArray(prevVariables.offices) ? prevVariables.offices : [];
+        for (const prevOffice of prevOffices) {
+          if (!nextOfficeIds.has(prevOffice.id)) {
+            const usage = findOfficeUsage(prevOffice.id, {
+              tasks: appState.tasks || [],
+              trash: appState.trash || [],
+            });
+            if (usage.tasksCount > 0) {
+              const sample = usage.sampleTasks
+                .slice(0, 5)
+                .map((t) => `${t.code || t.id}${t.title ? ` (${t.title})` : ''}`)
+                .join(', ');
+              const suffix = usage.tasksCount > 5 ? ` i ${usage.tasksCount - 5} innych` : '';
+              return res.status(409).json({
+                error: `Nie można usunąć urzędu "${prevOffice.name}", ponieważ jest przypisany do ${usage.tasksCount} zadań (${sample}${suffix}). Odepnij zadania przed usunięciem.`,
+                field: 'offices',
+                tasksCount: usage.tasksCount,
+                inUseTasks: usage.sampleTasks,
+              });
+            }
+          }
+        }
+      }
+
       const nextVariables = {
         ...prevVariables,
         ...validation.patch,
@@ -578,6 +605,7 @@ export function registerAdminSettingsRoutes(
         'vatRates',
         'clients',
         'contractorCategories',
+        'offices',
         'taskTypes',
         'taskStatuses',
         'projectStatuses',

@@ -27,6 +27,7 @@ export interface ProjectFiltersState {
   subtypeId: string;
   clientId: string;
   companyFilter: ProjectCompanyFilter;
+  officeFilter?: string;
 }
 
 export const DEFAULT_PROJECT_FILTERS: ProjectFiltersState = {
@@ -37,6 +38,7 @@ export const DEFAULT_PROJECT_FILTERS: ProjectFiltersState = {
   subtypeId: 'all',
   clientId: '',
   companyFilter: 'all',
+  officeFilter: 'all',
 };
 
 export interface ProjectStatusCounts {

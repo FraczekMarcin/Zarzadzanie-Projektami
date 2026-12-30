@@ -624,6 +624,7 @@ export const FIELD_LIMITS = {
   tagLength: 50,
   comment: 5000,
   cancelReason: 300,
+  officeId: 100,
 } as const;
 
 export interface FieldSanitizeOptions {
@@ -669,6 +670,7 @@ export function sanitizeFieldValue(
     else if (field === 'description') limit = FIELD_LIMITS.description;
     else if (field === 'status' || field === 'priority' || field === 'type' || field === 'typeId' || field === 'subtypeId') limit = FIELD_LIMITS.status;
     else if (field === 'contractNumber') limit = CONTRACT_FIELD_LIMITS.contractNumber;
+    else if (field === 'officeId' || field === 'officeContactId') limit = FIELD_LIMITS.officeId;
     else if (field.toLowerCase().startsWith('client')) limit = FIELD_LIMITS.client;
 
     if (limit !== undefined) {
@@ -727,6 +729,8 @@ export function pickAllowedTaskFields(
     'completedAt',
     'tags',
     'costIds',
+    'officeId',
+    'officeContactId',
   ]);
 
   const result: Record<string, any> = {};

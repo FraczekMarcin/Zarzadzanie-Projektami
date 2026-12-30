@@ -130,6 +130,8 @@ import { canAccessTenders } from './utils/tenderUi';
 import { canViewContractorsModule } from './utils/contractors';
 import { ProjectSearchCombobox } from './components/projects/ProjectSearchCombobox';
 import { CompanyFilterButtons } from './components/projects/CompanyFilterButtons';
+import { OfficeFilterSelect } from './components/projects/OfficeFilterSelect';
+import { doesTaskMatchOfficeFilter } from './utils/offices';
 import {
   DEFAULT_PROJECT_FILTERS,
   filterProjects,
@@ -291,7 +293,7 @@ export default function App() {
     setShowCancelledTasksPreference(next);
   }, []);
   const isDarkTheme = useIsDarkTheme();
-  const { projectStatuses, projectTypes, projectDeadline, taskStatuses } = useVariables();
+  const { projectStatuses, projectTypes, projectDeadline, taskStatuses, offices } = useVariables();
   const appTimezone = useAppTimezone();
   const [serverBackupStatus, setServerBackupStatus] = useState<{
     active: boolean;
@@ -1307,6 +1309,10 @@ export default function App() {
     [selectedProjectId, projectsWithProgress]
   );
 
+  const handleOfficeFilterChange = useCallback((nextOfficeId: string) => {
+    setProjectFilters((prev) => ({ ...prev, officeFilter: nextOfficeId || 'all' }));
+  }, []);
+
   const handleProjectFiltersChange = useCallback(
     (nextFilters: ProjectFiltersState) => {
       if (nextFilters.companyFilter !== projectFilters.companyFilter) {
@@ -1347,6 +1353,14 @@ export default function App() {
     }
   }, [hasLoadedState, selectedProjectId, projectFilters.companyFilter, projectsWithProgress, companies]);
 
+  const activeOfficeFilter = projectFilters.officeFilter || 'all';
+  useEffect(() => {
+    if (!hasLoadedState || activeOfficeFilter === 'all') return;
+    if (!offices.some((o) => o.id === activeOfficeFilter)) {
+      setProjectFilters((prev) => ({ ...prev, officeFilter: 'all' }));
+    }
+  }, [hasLoadedState, activeOfficeFilter, offices]);
+
   // Shared project filters across workspace toolbar & all views
   const hasFiltersActive = hasActiveProjectFilters(projectFilters);
 
@@ -1362,10 +1376,16 @@ export default function App() {
   }, [hasFiltersActive, projectsWithProgress, projectFilters, sortedTasks, projectStatuses, taskStatuses, currentUser]);
 
   const filteredTasksForViews = useMemo(() => {
-    if (!hasFiltersActive) return sortedTasks;
-    const allowedIds = new Set(filteredProjectsForViews.map((p) => p.id));
-    return sortedTasks.filter((t) => allowedIds.has(t.projectId));
-  }, [hasFiltersActive, sortedTasks, filteredProjectsForViews]);
+    let base = sortedTasks;
+    if (hasFiltersActive) {
+      const allowedIds = new Set(filteredProjectsForViews.map((p) => p.id));
+      base = base.filter((t) => allowedIds.has(t.projectId));
+    }
+    if (activeOfficeFilter !== 'all') {
+      base = base.filter((t) => doesTaskMatchOfficeFilter(t, activeOfficeFilter));
+    }
+    return base;
+  }, [hasFiltersActive, sortedTasks, filteredProjectsForViews, activeOfficeFilter]);
 
   // Selected project info & Pending users
   const activeProject = projectsWithProgress.find((p) => p.id === selectedProjectId);
@@ -1936,6 +1956,18 @@ export default function App() {
               value={projectFilters.companyFilter}
               onChange={handleCompanyFilterChange}
             />
+
+            {(activeView === 'gantt' ||
+              activeView === 'calendar' ||
+              activeView === 'tasks' ||
+              activeView === 'tree' ||
+              activeView === 'kanban') && (
+              <OfficeFilterSelect
+                offices={offices}
+                value={activeOfficeFilter}
+                onChange={handleOfficeFilterChange}
+              />
+            )}
           </div>
 
           {activeProject && (

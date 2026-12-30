@@ -3,6 +3,12 @@ import { ScrollRegion } from './ScrollRegion';
 import { Task, Project, User, Priority, TaskStatus, Comment, ActivityLog, TaskEvent } from '../types';
 import { TaskEventsSection } from './TaskEventsSection';
 import { shouldShowTaskEventsSection, type TaskEventInput } from '../utils/taskEvents';
+import {
+  getOfficeMailtoHref,
+  getOfficeTelHref,
+  isOfficeTaskEligible,
+  resolveTaskOfficeInfo,
+} from '../utils/offices';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { useFormSubmit, type FormSubmitResult } from '../hooks/useFormSubmit';
@@ -52,7 +58,10 @@ import {
   Clock,
   Trash2,
   Ban,
-  RotateCcw
+  RotateCcw,
+  Landmark,
+  Phone,
+  Mail
 } from 'lucide-react';
 import { getBusinessDaysRemaining, isApproachingOfficialDeadline } from '../utils/businessDays';
 import {
@@ -138,7 +147,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   comments = [],
   activityLogs = [],
 }) => {
-  const { taskStatuses: rawTaskStatuses, taskTypes: rawTaskTypes } = useVariables();
+  const { taskStatuses: rawTaskStatuses, taskTypes: rawTaskTypes, offices } = useVariables();
   const orderedStatuses = useMemo(
     () => getOrderedTaskStatuses(rawTaskStatuses),
     [rawTaskStatuses]
@@ -1292,6 +1301,179 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               </div>
             </div>
           )}
+
+          {/* Urząd i kontakt (P185) */}
+          {(isOfficeTaskEligible(task) || Boolean(task.officeId)) && (() => {
+            const { office, contact } = resolveTaskOfficeInfo(task, offices);
+            const officeTelHref = getOfficeTelHref(office?.phone);
+            const officeMailHref = getOfficeMailtoHref(office?.email);
+            const contactTelHref = getOfficeTelHref(contact?.phone);
+            const contactMailHref = getOfficeMailtoHref(contact?.email);
+
+            return (
+              <section
+                data-testid="task-drawer-office-section"
+                aria-labelledby={`${baseId}-office-heading`}
+                className="p-3 rounded-lg border border-sky-200 dark:border-sky-800/80 bg-sky-50/50 dark:bg-sky-950/25 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3
+                    id={`${baseId}-office-heading`}
+                    className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5"
+                  >
+                    <Landmark className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400 shrink-0" aria-hidden="true" />
+                    <span>Urząd i kontakt</span>
+                  </h3>
+                  {!isOfficeTaskEligible(task) && task.officeId && (
+                    <span className="text-[10px] text-slate-600 dark:text-slate-300">
+                      Zachowane po zmianie typu zadania
+                    </span>
+                  )}
+                </div>
+
+                {!isReadOnly && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label htmlFor={`${baseId}-drawer-office`} className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Urząd
+                      </label>
+                      <select
+                        id={`${baseId}-drawer-office`}
+                        data-testid="drawer-office-select"
+                        value={task.officeId || ''}
+                        onChange={(e) => {
+                          const nextOfficeId = e.target.value;
+                          if (!onUpdateTaskFields) return;
+                          onUpdateTaskFields(task.id, {
+                            officeId: nextOfficeId || '',
+                            officeContactId: '',
+                          });
+                        }}
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-900 dark:text-slate-100"
+                      >
+                        <option value="">— Brak przypisanego urzędu —</option>
+                        {offices.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor={`${baseId}-drawer-office-contact`} className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Osoba w urzędzie
+                      </label>
+                      <select
+                        id={`${baseId}-drawer-office-contact`}
+                        data-testid="drawer-office-contact-select"
+                        value={task.officeContactId || ''}
+                        disabled={!office || office.contacts.length === 0}
+                        onChange={(e) => {
+                          if (!onUpdateTaskFields) return;
+                          onUpdateTaskFields(task.id, {
+                            officeContactId: e.target.value || '',
+                          });
+                        }}
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                      >
+                        <option value="">
+                          {!office
+                            ? '— Najpierw wybierz urząd —'
+                            : office.contacts.length === 0
+                              ? '— Brak osób w urzędzie —'
+                              : '— Bez konkretnej osoby —'}
+                        </option>
+                        {(office?.contacts || []).map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}{c.position ? ` (${c.position})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {office ? (
+                  <div className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/80 p-2.5 space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
+                    <div>
+                      <div className="font-bold text-slate-900 dark:text-white">{office.name}</div>
+                      {office.address && (
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300">{office.address}</div>
+                      )}
+                      {(officeTelHref || officeMailHref) && (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-[11px]">
+                          {officeTelHref && (
+                            <a
+                              href={officeTelHref}
+                              data-testid="drawer-office-phone-link"
+                              className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 hover:underline font-mono tabular-nums"
+                            >
+                              <Phone className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              {office.phone}
+                            </a>
+                          )}
+                          {officeMailHref && (
+                            <a
+                              href={officeMailHref}
+                              data-testid="drawer-office-email-link"
+                              className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 hover:underline break-all"
+                            >
+                              <Mail className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              {office.email}
+                            </a>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {contact && (
+                      <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 space-y-0.5">
+                        <div className="text-[11px] font-semibold text-slate-900 dark:text-white">
+                          {contact.name}
+                          {contact.position ? (
+                            <span className="font-normal text-slate-600 dark:text-slate-300"> · {contact.position}</span>
+                          ) : null}
+                        </div>
+                        {(contactTelHref || contactMailHref) && (
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                            {contactTelHref && (
+                              <a
+                                href={contactTelHref}
+                                data-testid="drawer-office-contact-phone-link"
+                                className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 hover:underline font-mono tabular-nums"
+                              >
+                                <Phone className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                {contact.phone}
+                              </a>
+                            )}
+                            {contactMailHref && (
+                              <a
+                                href={contactMailHref}
+                                data-testid="drawer-office-contact-email-link"
+                                className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 hover:underline break-all"
+                              >
+                                <Mail className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                {contact.email}
+                              </a>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : task.officeId ? (
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                    Przypisany urząd nie znajduje się już na liście urzędów.
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Brak przypisanego urzędu.
+                  </p>
+                )}
+              </section>
+            );
+          })()}
 
           {/* Wydarzenia (P177) — bezpośrednio przed Historią zmian zadania */}
           {shouldShowTaskEventsSection(task) && (

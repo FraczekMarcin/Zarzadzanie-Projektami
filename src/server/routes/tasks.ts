@@ -311,6 +311,39 @@ export function registerTaskRoutes(
         }
       }
 
+      const officesCatalog = Array.isArray(appState.variables?.offices) ? appState.variables.offices : [];
+      if (Object.prototype.hasOwnProperty.call(allowed, 'officeId')) {
+        const rawOfficeId = allowed.officeId;
+        if (rawOfficeId === '' || rawOfficeId === null || rawOfficeId === undefined) {
+          delete allowed.officeId;
+          delete allowed.officeContactId;
+        } else {
+          const officeId = String(rawOfficeId).trim();
+          const office = officesCatalog.find((o: any) => o && o.id === officeId);
+          if (!office) {
+            return res.status(400).json({ error: `Wybrany urząd ("${officeId}") nie istnieje na liście.` });
+          }
+          allowed.officeId = office.id;
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(allowed, 'officeContactId')) {
+        const rawContactId = allowed.officeContactId;
+        if (rawContactId === '' || rawContactId === null || rawContactId === undefined) {
+          delete allowed.officeContactId;
+        } else {
+          if (!allowed.officeId) {
+            return res.status(400).json({ error: 'Najpierw wybierz urząd, aby przypisać osobę kontaktową.' });
+          }
+          const contactId = String(rawContactId).trim();
+          const office = officesCatalog.find((o: any) => o && o.id === allowed.officeId);
+          const contact = office?.contacts?.find((c: any) => c && c.id === contactId);
+          if (!contact) {
+            return res.status(400).json({ error: 'Wybrana osoba kontaktowa nie należy do tego urzędu.' });
+          }
+          allowed.officeContactId = contact.id;
+        }
+      }
+
       const taskStatuses = appState.variables?.taskStatuses;
       if (allowed.status === 'cancelled') {
         return res.status(400).json({ error: 'Użyj akcji Anuluj/Przywróć zadanie.' });
@@ -340,6 +373,8 @@ export function registerTaskRoutes(
           defaultStatus: getDefaultTaskStatusId(taskStatuses),
           taskStatuses,
         });
+        if (allowed.officeId) newTask.officeId = allowed.officeId;
+        if (allowed.officeContactId) newTask.officeContactId = allowed.officeContactId;
       } catch (err: any) {
         return res.status(400).json({ error: err.message });
       }
@@ -515,6 +550,51 @@ export function registerTaskRoutes(
         return res.status(400).json({ error: err.message });
       }
 
+      const officesCatalog = Array.isArray(appState.variables?.offices) ? appState.variables.offices : [];
+      const hasOfficeIdPatch = Object.prototype.hasOwnProperty.call(allowedUpdates, 'officeId');
+      const hasOfficeContactPatch = Object.prototype.hasOwnProperty.call(allowedUpdates, 'officeContactId');
+      let effectiveOfficeId: string | undefined = task.officeId;
+
+      if (hasOfficeIdPatch) {
+        const rawOfficeId = allowedUpdates.officeId;
+        if (rawOfficeId === '' || rawOfficeId === null || rawOfficeId === undefined) {
+          allowedUpdates.officeId = undefined;
+          allowedUpdates.officeContactId = undefined;
+          effectiveOfficeId = undefined;
+        } else {
+          const officeId = String(rawOfficeId).trim();
+          const office = officesCatalog.find((o: any) => o && o.id === officeId);
+          if (!office) {
+            return res.status(400).json({ error: `Wybrany urząd ("${officeId}") nie istnieje na liście.` });
+          }
+          allowedUpdates.officeId = office.id;
+          effectiveOfficeId = office.id;
+          if (!hasOfficeContactPatch && task.officeContactId) {
+            const stillValid = Array.isArray(office.contacts) && office.contacts.some((c: any) => c && c.id === task.officeContactId);
+            if (!stillValid) {
+              allowedUpdates.officeContactId = undefined;
+            }
+          }
+        }
+      }
+      if (hasOfficeContactPatch) {
+        const rawContactId = allowedUpdates.officeContactId;
+        if (rawContactId === '' || rawContactId === null || rawContactId === undefined) {
+          allowedUpdates.officeContactId = undefined;
+        } else {
+          if (!effectiveOfficeId) {
+            return res.status(400).json({ error: 'Najpierw wybierz urząd, aby przypisać osobę kontaktową.' });
+          }
+          const contactId = String(rawContactId).trim();
+          const office = officesCatalog.find((o: any) => o && o.id === effectiveOfficeId);
+          const contact = office?.contacts?.find((c: any) => c && c.id === contactId);
+          if (!contact) {
+            return res.status(400).json({ error: 'Wybrana osoba kontaktowa nie należy do tego urzędu.' });
+          }
+          allowedUpdates.officeContactId = contact.id;
+        }
+      }
+
       const taskStatuses = appState.variables?.taskStatuses;
       if (
         allowedUpdates.status === 'cancelled' ||
@@ -633,8 +713,8 @@ export function registerTaskRoutes(
         .map((t: any) => ({ ...t }));
 
       for (const [key, value] of Object.entries(allowedUpdates)) {
-        if (key === 'parentId' && value === undefined) {
-          delete task.parentId;
+        if ((key === 'parentId' || key === 'officeId' || key === 'officeContactId') && value === undefined) {
+          delete task[key];
         } else {
           task[key] = value;
         }

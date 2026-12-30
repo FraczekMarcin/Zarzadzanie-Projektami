@@ -1,5 +1,6 @@
 import type {
   ContractorCategoryOption,
+  OfficeRecord,
   ProjectDeadlineSettings,
   ProjectPriorityOption,
   ProjectStatusOption,
@@ -7,6 +8,7 @@ import type {
   ProjectTypeOption,
   TaskStatusOption,
 } from '../types/index.js';
+import { OFFICE_LIMITS, normalizeOfficesList, validateOfficesList } from './offices.js';
 import { hasForbiddenKeys } from './access.js';
 import {
   DEFAULT_PROJECT_DEADLINE_SETTINGS,
@@ -89,6 +91,7 @@ export interface ServerVariablesState {
   projectPriorities: ProjectPriorityOption[];
   projectTypes: ProjectTypeOption[];
   contractorCategories: ContractorCategoryOption[];
+  offices: OfficeRecord[];
   deadlineWarningDays: number;
   projectDeadline: ProjectDeadlineSettings;
   initialized: boolean;
@@ -201,6 +204,10 @@ export const VARIABLES_LIMITS = {
   contractorCategoriesMax: 50,
   contractorCategoryIdMax: 50,
   contractorCategoryLabelMax: 80,
+  officesMax: OFFICE_LIMITS.officesMax,
+  officeContactsMax: OFFICE_LIMITS.contactsMax,
+  officeIdMax: OFFICE_LIMITS.idMax,
+  officeFieldMax: OFFICE_LIMITS.fieldMax,
   projectStatusesMax: PROJECT_META_MAX_ITEMS,
   taskStatusesMax: PROJECT_META_MAX_ITEMS,
   projectPrioritiesMax: PROJECT_META_MAX_ITEMS,
@@ -268,6 +275,7 @@ export function createDefaultVariablesState(): ServerVariablesState {
       subtypes: pt.subtypes.map((sub) => ({ ...sub })),
     })),
     contractorCategories: DEFAULT_CONTRACTOR_CATEGORIES.map((c) => ({ ...c })),
+    offices: [],
     deadlineWarningDays: DEFAULT_DEADLINE_WARNING_DAYS,
     projectDeadline: { ...DEFAULT_PROJECT_DEADLINE_SETTINGS },
     initialized: false,
@@ -321,6 +329,7 @@ export function normalizeVariablesState(raw: any): ServerVariablesState {
   const projectPriorities = normalizeProjectPriorities(raw.projectPriorities);
   const projectTypes = normalizeProjectTypes(raw.projectTypes);
   const contractorCategories = normalizeContractorCategories(raw.contractorCategories);
+  const offices = normalizeOfficesList(raw.offices);
 
   const deadlineWarningDays =
     typeof raw.deadlineWarningDays === 'number' &&
@@ -343,6 +352,7 @@ export function normalizeVariablesState(raw: any): ServerVariablesState {
     projectPriorities,
     projectTypes,
     contractorCategories,
+    offices,
     deadlineWarningDays,
     projectDeadline,
     initialized,
@@ -375,6 +385,7 @@ export function validateVariablesUpdate(body: any): VariablesValidationResult {
   const hasProjectPriorities = body.projectPriorities !== undefined;
   const hasProjectTypes = body.projectTypes !== undefined;
   const hasContractorCategories = body.contractorCategories !== undefined;
+  const hasOffices = body.offices !== undefined;
   const hasDeadlineDays = body.deadlineWarningDays !== undefined;
   const hasProjectDeadline = body.projectDeadline !== undefined;
 
@@ -387,6 +398,7 @@ export function validateVariablesUpdate(body: any): VariablesValidationResult {
     !hasProjectPriorities &&
     !hasProjectTypes &&
     !hasContractorCategories &&
+    !hasOffices &&
     !hasDeadlineDays &&
     !hasProjectDeadline
   ) {
@@ -1334,6 +1346,16 @@ export function validateVariablesUpdate(body: any): VariablesValidationResult {
       if (errors.length === 0) {
         patch.contractorCategories = normalizedCategories;
       }
+    }
+  }
+
+  // 10. Walidacja listy urzędów (P185)
+  if (hasOffices) {
+    const officesCheck = validateOfficesList(body.offices);
+    if (!officesCheck.ok) {
+      errors.push(...officesCheck.errors);
+    } else {
+      patch.offices = officesCheck.offices;
     }
   }
 

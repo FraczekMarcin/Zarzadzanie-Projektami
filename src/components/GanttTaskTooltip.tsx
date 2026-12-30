@@ -4,11 +4,14 @@ import {
   AlertTriangle,
   Clock,
   FileText,
+  Landmark,
   Mail,
   PhoneIncoming,
   PhoneOutgoing,
 } from 'lucide-react';
 import type { Project, Task, TaskEventKind, TaskStatusOption } from '../types';
+import { useVariables } from '../hooks/useVariables';
+import { resolveTaskOfficeInfo } from '../utils/offices';
 import {
   formatTaskEventTooltipPreview,
   getEventDeadlineStatus,
@@ -69,11 +72,13 @@ export const GanttTaskTooltip: React.FC<GanttTaskTooltipProps> = ({
     top: Math.max(VIEWPORT_PADDING, anchorRect.bottom + ANCHOR_GAP),
   });
 
+  const { offices } = useVariables();
   const isCancelled = isTaskCancelled(task);
   const isWaiting = task.status === 'waiting';
   const statusLabel = getTaskStatusMeta(task.status, taskStatuses).label;
   const todayIso = getTodayIso();
   const eventPreview = formatTaskEventTooltipPreview(task.events, 3, todayIso);
+  const officeInfo = resolveTaskOfficeInfo(task, offices);
 
   useLayoutEffect(() => {
     const el = tooltipRef.current;
@@ -150,6 +155,34 @@ export const GanttTaskTooltip: React.FC<GanttTaskTooltipProps> = ({
           <span className="text-amber-800 dark:text-amber-300 font-medium">{lockLabel}</span>
         )}
       </div>
+
+      {officeInfo.office && (
+        <div
+          data-testid="gantt-task-tooltip-office"
+          className="border-t border-sky-200 dark:border-sky-800/80 pt-1.5 space-y-0.5 text-[11px]"
+        >
+          <div className="flex items-center gap-1.5 font-semibold text-sky-900 dark:text-sky-300">
+            <Landmark className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span className="break-words">{officeInfo.office.name}</span>
+          </div>
+          {officeInfo.contact && (
+            <div className="text-[10px] text-slate-700 dark:text-slate-300">
+              Osoba: <span className="font-semibold text-slate-900 dark:text-white">{officeInfo.contact.name}</span>
+              {officeInfo.contact.position ? ` · ${officeInfo.contact.position}` : ''}
+            </div>
+          )}
+          {(officeInfo.contact?.phone || officeInfo.office.phone) && (
+            <div className="text-[10px] text-slate-700 dark:text-slate-300 font-mono tabular-nums">
+              Tel.: {officeInfo.contact?.phone || officeInfo.office.phone}
+            </div>
+          )}
+          {(officeInfo.contact?.email || officeInfo.office.email) && (
+            <div className="text-[10px] text-slate-700 dark:text-slate-300 break-all">
+              E-mail: {officeInfo.contact?.email || officeInfo.office.email}
+            </div>
+          )}
+        </div>
+      )}
 
       {eventPreview.totalCount > 0 && (
         <div

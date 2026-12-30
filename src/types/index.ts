@@ -548,6 +548,25 @@ export interface TaskEvent {
   createdBy: string;
 }
 
+export interface OfficeContact {
+  id: string;
+  name: string;
+  position?: string;
+  phone?: string;
+  email?: string;
+}
+
+export interface OfficeRecord {
+  id: string;
+  name: string;
+  address?: string;
+  phone?: string;
+  email?: string;
+  contacts: OfficeContact[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface Task {
   id: string;
   projectId: string;
@@ -578,6 +597,8 @@ export interface Task {
   tags?: string[];
   costIds?: string[]; // Powiązane koszty
   events?: TaskEvent[]; // Wydarzenia (np. pisma, uzupełnienia)
+  officeId?: string; // Powiązany urząd ze słownika variables.offices
+  officeContactId?: string; // Osoba kontaktowa w urzędzie
   // Rewizja zasobu (współbieżna synchronizacja)
   revision?: number;
   createdAt: string;

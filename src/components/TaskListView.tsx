@@ -36,6 +36,7 @@ import {
 } from '../utils/taskCancelUi';
 import { can, canUserUseCompanyPermission } from '../utils/permissions';
 import { useVariables } from '../hooks/useVariables';
+import { matchesTaskOfficeSearch } from '../utils/offices';
 import {
   formatWaitingTaskDeadlineText,
   getOrderedTaskStatuses,
@@ -88,7 +89,7 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
   onUpdateStatus,
 }) => {
   const isDark = useIsDarkTheme();
-  const { taskStatuses: rawTaskStatuses } = useVariables();
+  const { taskStatuses: rawTaskStatuses, offices } = useVariables();
   const orderedStatuses = useMemo(
     () => getOrderedTaskStatuses(rawTaskStatuses),
     [rawTaskStatuses]
@@ -169,7 +170,8 @@ export const TaskListView: React.FC<TaskListViewProps> = ({
           const matchesTitle = t.title.toLowerCase().includes(q);
           const matchesCode = t.code.toLowerCase().includes(q);
           const matchesDesc = t.description?.toLowerCase().includes(q);
-          if (!matchesTitle && !matchesCode && !matchesDesc) return false;
+          const matchesOffice = matchesTaskOfficeSearch(t, searchQuery, offices);
+          if (!matchesTitle && !matchesCode && !matchesDesc && !matchesOffice) return false;
         }
         return true;
       })

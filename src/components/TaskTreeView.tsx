@@ -25,6 +25,7 @@ import {
   Ban,
 } from 'lucide-react';
 import { useAppTimezone, useVariables } from '../hooks/useVariables';
+import { matchesTaskOfficeSearch } from '../utils/offices';
 import { getCompanyBadgeColors } from '../utils/colorContrast';
 import { useIsDarkTheme } from '../hooks/useIsDarkTheme';
 import { evaluateProjectDeadline, formatWaitingProjectDeadlineText } from '../utils/deadlines';
@@ -103,6 +104,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
     projectStatuses,
     projectDeadline,
     taskStatuses: rawTaskStatuses,
+    offices,
   } = useVariables();
   const orderedStatuses = useMemo(
     () => getOrderedTaskStatuses(rawTaskStatuses),
@@ -519,7 +521,8 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
     const matchesSearch =
       !searchQuery ||
       task.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      task.code.toLowerCase().includes(searchQuery.toLowerCase());
+      task.code.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      matchesTaskOfficeSearch(task, searchQuery, offices);
 
     const matchesStatus = statusFilter === 'all' || task.status === statusFilter;
 
@@ -528,7 +531,8 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
         return (
           (!searchQuery ||
             c.task.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            c.task.code.toLowerCase().includes(searchQuery.toLowerCase())) &&
+            c.task.code.toLowerCase().includes(searchQuery.toLowerCase()) ||
+            matchesTaskOfficeSearch(c.task, searchQuery, offices)) &&
           (statusFilter === 'all' || c.task.status === statusFilter)
         );
       });

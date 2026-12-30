@@ -67,6 +67,7 @@ import { useVariables } from '../../hooks/useVariables';
 import { useFormSubmit } from '../../hooks/useFormSubmit';
 import { FormError } from '../FormError';
 import { useSettingsTabDirty } from './SettingsDirtyContext';
+import { OfficesSection } from './OfficesSection';
 
 const TASK_TYPE_COLORS: Array<{
   key: TaskTypeColor;
@@ -297,6 +298,7 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
 
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const [showMigrationBanner, setShowMigrationBanner] = useState<boolean>(false);
+  const [isOfficesDirty, setIsOfficesDirty] = useState<boolean>(false);
 
   const {
     isSubmitting: isSaving,
@@ -359,7 +361,8 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
         editingTypeId !== null ||
         editingSubtypeKey !== null ||
         editingVatId !== null ||
-        editingTaskTypeId !== null)
+        editingTaskTypeId !== null ||
+        isOfficesDirty)
   );
 
   useEffect(() => {
@@ -3365,6 +3368,18 @@ export const VariablesTab: React.FC<VariablesTabProps> = ({
           </form>
         )}
       </div>
+
+      {/* Section: Offices (P185) */}
+      <OfficesSection
+        offices={serverVars.offices || []}
+        tasks={tasks}
+        isAdmin={isAdmin}
+        isSaving={isSaving}
+        onPersist={persistPatch}
+        onValidationError={setValidationError}
+        onClearError={clearError}
+        onDirtyChange={setIsOfficesDirty}
+      />
     </div>
   );
 };

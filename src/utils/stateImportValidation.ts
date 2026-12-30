@@ -3,6 +3,7 @@ import { USER_ROLES } from './permissions.js';
 import { validateImportedTaskEvents } from './taskEvents.js';
 import { isValidContractDate, validateImportedContractAnnexes } from './contractAnnexes.js';
 import { validateActivityLogChangesAndUndone } from './taskHistoryUndo.js';
+import { validateImportedOffices } from './offices.js';
 
 const USER_ROLE_SET = new Set<string>(USER_ROLES);
 
@@ -442,6 +443,19 @@ export function validateImportedState(
         ok: false,
         error: `Nieprawidłowe pole „projectNumbering.defaultCompanyId”: oczekiwano tekstu do ${limits.maxIdLength} znaków.`,
       };
+    }
+  }
+
+  if (raw.variables !== undefined) {
+    if (!isPlainObject(raw.variables)) {
+      return { ok: false, error: 'Nieprawidłowy typ pola „variables”: oczekiwano obiektu.' };
+    }
+    if (hasForbiddenKeys(raw.variables)) {
+      return { ok: false, error: 'Wykryto niedozwolony klucz prototypowy w „variables”.' };
+    }
+    const officesErr = validateImportedOffices(raw.variables.offices, 'variables.offices');
+    if (officesErr) {
+      return { ok: false, error: officesErr };
     }
   }
 

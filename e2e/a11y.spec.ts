@@ -430,6 +430,24 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
                 isClosed: false,
               },
             ],
+            offices: [
+              {
+                id: 'office_a11y_1',
+                name: 'Urząd Miasta Referencyjny A11y',
+                address: 'ul. Ratuszowa 1',
+                phone: '+48 22 100 20 30',
+                email: 'kontakt@urzad-a11y.pl',
+                contacts: [
+                  {
+                    id: 'office_contact_a11y_1',
+                    name: 'Maria Kowalska',
+                    position: 'Inspektor',
+                    phone: '+48 22 100 20 31',
+                    email: 'm.kowalska@urzad-a11y.pl',
+                  },
+                ],
+              },
+            ],
           }),
         });
         if (!varsRes.ok) return { step: 'customTaskStatus', status: varsRes.status };
@@ -1153,6 +1171,13 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
           await expect(settingsDialog.getByRole('heading', { name: 'Stan', exact: true })).toBeVisible();
         }
         await scanView(page, scanResults, tabSpec.key, `Ustawienia: ${tabSpec.name}`, theme);
+
+        if (tabSpec.key === 'settings-variables') {
+          const officesSection = settingsDialog.getByTestId('settings-offices-section');
+          await officesSection.scrollIntoViewIfNeeded();
+          await expect(officesSection.getByTestId('office-list-item')).toHaveCount(1);
+          await scanView(page, scanResults, 'settings-offices', 'Ustawienia: Urzędy', theme);
+        }
 
         if (tabSpec.key === 'settings-backup') {
           await settingsDialog.getByRole('button', { name: 'Dodaj cel', exact: true }).click();

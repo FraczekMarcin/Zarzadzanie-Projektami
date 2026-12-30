@@ -1,5 +1,7 @@
 import type {
   ContractorCategoryOption,
+  OfficeContact,
+  OfficeRecord,
   ProjectDeadlineSettings,
   ProjectPriorityOption,
   ProjectStatusOption,
@@ -36,6 +38,8 @@ import {
 export type {
   ClientRecord,
   ContractorCategoryOption,
+  OfficeContact,
+  OfficeRecord,
   ProjectDeadlineSettings,
   ProjectPriorityOption,
   ProjectStatusOption,
@@ -122,6 +126,7 @@ export function setServerVariables(incoming: Partial<ServerVariablesState> | nul
     projectPriorities: normalized.projectPriorities,
     projectTypes: normalized.projectTypes,
     contractorCategories: normalized.contractorCategories,
+    offices: normalized.offices,
     deadlineWarningDays: normalized.deadlineWarningDays,
     projectDeadline: normalized.projectDeadline,
     initialized: Boolean(incoming.initialized),
@@ -169,6 +174,10 @@ export function getProjectTypes(): ProjectTypeOption[] {
 
 export function getContractorCategories(): ContractorCategoryOption[] {
   return currentVariablesState.contractorCategories;
+}
+
+export function getOffices(): OfficeRecord[] {
+  return currentVariablesState.offices;
 }
 
 export function getDeadlineWarningDays(): number {
