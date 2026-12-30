@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Clock,
   Edit3,
+  FileText,
   Mail,
   Phone,
   PhoneIncoming,
@@ -85,6 +86,8 @@ const getKindBadgeClass = (kind: TaskEventKind): string => {
       return 'bg-orange-100 text-orange-900 border-orange-300 dark:bg-orange-950/70 dark:text-orange-200 dark:border-orange-700';
     case 'uzupelnienie':
       return 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/70 dark:text-amber-200 dark:border-amber-700';
+    case 'email':
+      return 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-200 dark:border-emerald-700';
     case 'telefon_przychodzacy':
       return 'bg-sky-100 text-sky-900 border-sky-300 dark:bg-sky-950/70 dark:text-sky-200 dark:border-sky-700';
     case 'telefon_wychodzacy':
@@ -104,7 +107,10 @@ export const renderTaskEventKindIcon = (
   if (kind === 'telefon_wychodzacy') {
     return <PhoneOutgoing className={className} aria-hidden="true" />;
   }
-  return <Mail className={className} aria-hidden="true" />;
+  if (kind === 'email') {
+    return <Mail className={className} aria-hidden="true" />;
+  }
+  return <FileText className={className} aria-hidden="true" />;
 };
 
 export const TaskEventsSection: React.FC<TaskEventsSectionProps> = ({
@@ -376,7 +382,7 @@ export const TaskEventsSection: React.FC<TaskEventsSectionProps> = ({
           id={`${baseId}-events-heading`}
           className="font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5"
         >
-          <Mail className="w-4 h-4 text-orange-700 dark:text-orange-400" aria-hidden="true" />
+          <FileText className="w-4 h-4 text-orange-700 dark:text-orange-400" aria-hidden="true" />
           <span>Wydarzenia ({sortedEvents.length})</span>
         </h3>
 
@@ -398,12 +404,6 @@ export const TaskEventsSection: React.FC<TaskEventsSectionProps> = ({
           </button>
         )}
       </div>
-
-      {task.type !== 'uzgodnienia' && sortedEvents.length > 0 && (
-        <p className="text-[11px] text-slate-600 dark:text-slate-400">
-          Typ zadania został zmieniony, ale zapisane wydarzenia pozostają widoczne.
-        </p>
-      )}
 
       {formMode !== 'closed' && canMutate && (
         <form

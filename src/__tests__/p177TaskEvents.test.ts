@@ -129,9 +129,11 @@ describe('P177 — taskEvents utils', () => {
     expect(grouped.find((g) => g.date === '2026-04-10')?.events.map((e) => e.id)).toEqual(['e3', 'e2']);
   });
 
-  it('pokazuje sekcję dla uzgodnienia lub dowolnego zadania z istniejącymi wydarzeniami', () => {
+  it('pokazuje sekcję dla każdego typu zadania (także bez zapisanych wydarzeń)', () => {
+    expect(shouldShowTaskEventsSection(null)).toBe(false);
     expect(shouldShowTaskEventsSection({ type: 'uzgodnienia', events: [] })).toBe(true);
-    expect(shouldShowTaskEventsSection({ type: 'opis', events: [] })).toBe(false);
+    expect(shouldShowTaskEventsSection({ type: 'opis', events: [] })).toBe(true);
+    expect(shouldShowTaskEventsSection({ type: 'rysunek', events: [] })).toBe(true);
     expect(
       shouldShowTaskEventsSection({
         type: 'opis',

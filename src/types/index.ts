@@ -524,6 +524,7 @@ export interface Tender {
 export type TaskEventKind =
   | 'pismo'
   | 'uzupelnienie'
+  | 'email'
   | 'telefon_przychodzacy'
   | 'telefon_wychodzacy'
   | 'inne';

@@ -23,6 +23,7 @@ import {
   Pause,
   Play,
   Mail,
+  FileText,
   Flag,
   PhoneIncoming,
   PhoneOutgoing,
@@ -1741,10 +1742,10 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                 className="w-4 h-4 rounded bg-orange-700 border border-orange-800 dark:border-orange-300 inline-flex items-center justify-center shrink-0"
                 aria-hidden="true"
               >
-                <Mail className="w-2.5 h-2.5 text-white" aria-hidden="true" />
+                <FileText className="w-2.5 h-2.5 text-white" aria-hidden="true" />
               </span>
               <span className="text-orange-950 dark:text-orange-200 font-medium">
-                Wydarzenie (np. pismo, telefon)
+                Wydarzenie (np. pismo, e-mail, telefon)
               </span>
             </div>
             <div className="flex items-center gap-1.5">
@@ -3199,6 +3200,7 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                           const firstEv = group.events[0];
                           const isIncomingPhone = firstEv.kind === 'telefon_przychodzacy';
                           const isOutgoingPhone = firstEv.kind === 'telefon_wychodzacy';
+                          const isEmail = firstEv.kind === 'email';
                           const markerAriaLabel =
                             group.events.length > 1
                               ? `Wydarzenia (${group.events.length}) w dniu ${group.date} dla zadania ${task.code}: ${firstEv.title}`
@@ -3208,7 +3210,9 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                             ? 'bg-sky-700 hover:bg-sky-800 ring-sky-800/70 dark:ring-sky-300/70'
                             : isOutgoingPhone
                               ? 'bg-indigo-700 hover:bg-indigo-800 ring-indigo-800/70 dark:ring-indigo-300/70'
-                              : 'bg-orange-700 hover:bg-orange-800 ring-orange-800/70 dark:ring-orange-300/70';
+                              : isEmail
+                                ? 'bg-emerald-700 hover:bg-emerald-800 ring-emerald-800/70 dark:ring-emerald-300/70'
+                                : 'bg-orange-700 hover:bg-orange-800 ring-orange-800/70 dark:ring-orange-300/70';
 
                           return (
                             <button
@@ -3254,8 +3258,10 @@ export const GanttChart: React.FC<GanttChartProps> = ({
                                 <PhoneIncoming className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                               ) : isOutgoingPhone ? (
                                 <PhoneOutgoing className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                              ) : (
+                              ) : isEmail ? (
                                 <Mail className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              ) : (
+                                <FileText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                               )}
                               {group.events.length > 1 && (
                                 <span

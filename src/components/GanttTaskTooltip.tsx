@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Clock,
+  FileText,
   Mail,
   PhoneIncoming,
   PhoneOutgoing,
@@ -48,7 +49,10 @@ function renderTooltipEventIcon(kind: TaskEventKind | string | undefined) {
   if (kind === 'telefon_wychodzacy') {
     return <PhoneOutgoing className="w-3 h-3 shrink-0 text-indigo-800 dark:text-indigo-300" aria-hidden="true" />;
   }
-  return <Mail className="w-3 h-3 shrink-0 text-orange-800 dark:text-orange-300" aria-hidden="true" />;
+  if (kind === 'email') {
+    return <Mail className="w-3 h-3 shrink-0 text-emerald-800 dark:text-emerald-300" aria-hidden="true" />;
+  }
+  return <FileText className="w-3 h-3 shrink-0 text-orange-800 dark:text-orange-300" aria-hidden="true" />;
 }
 
 export const GanttTaskTooltip: React.FC<GanttTaskTooltipProps> = ({
@@ -153,7 +157,7 @@ export const GanttTaskTooltip: React.FC<GanttTaskTooltipProps> = ({
           className="border-t border-orange-200 dark:border-orange-800/80 pt-2 space-y-1.5"
         >
           <div className="flex items-center gap-1.5 text-[11px] font-bold text-orange-900 dark:text-orange-300">
-            <Mail className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <FileText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>Wydarzenia ({eventPreview.totalCount})</span>
           </div>
           <ul className="space-y-1.5">

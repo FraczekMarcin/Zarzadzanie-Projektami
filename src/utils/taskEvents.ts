@@ -7,6 +7,7 @@ import { getTodayIso } from './today.js';
 export const TASK_EVENT_KINDS: readonly TaskEventKind[] = [
   'pismo',
   'uzupelnienie',
+  'email',
   'telefon_przychodzacy',
   'telefon_wychodzacy',
   'inne',
@@ -15,6 +16,7 @@ export const TASK_EVENT_KINDS: readonly TaskEventKind[] = [
 export const TASK_EVENT_KIND_LABELS: Record<TaskEventKind, string> = {
   pismo: 'Pismo',
   uzupelnienie: 'Uzupełnienie',
+  email: 'E-mail',
   telefon_przychodzacy: 'Telefon przychodzący',
   telefon_wychodzacy: 'Telefon wychodzący',
   inne: 'Inne',
@@ -81,7 +83,9 @@ export function supportsEventDeadline(kind: TaskEventKind | string | undefined):
 }
 
 export function getEventDateLabel(kind: TaskEventKind | string | undefined): string {
-  return isPhoneEventKind(kind) ? 'Data rozmowy' : 'Data otrzymania';
+  if (isPhoneEventKind(kind)) return 'Data rozmowy';
+  if (kind === 'email') return 'Data wiadomości';
+  return 'Data otrzymania';
 }
 
 export function getTaskEventKindLabel(kind: TaskEventKind | string | undefined): string {
@@ -315,7 +319,7 @@ export function validateTaskEventInput(raw: unknown): TaskEventValidationResult 
       ok: false,
       field: 'kind',
       error:
-        'Wybierz prawidłowy rodzaj wydarzenia (pismo, uzupełnienie, telefon przychodzący, telefon wychodzący lub inne).',
+        'Wybierz prawidłowy rodzaj wydarzenia (pismo, uzupełnienie, e-mail, telefon przychodzący, telefon wychodzący lub inne).',
     };
   }
 
@@ -496,9 +500,7 @@ export function sortTaskEventsNewestFirst(events: readonly TaskEvent[] | undefin
 }
 
 export function shouldShowTaskEventsSection(task: Pick<Task, 'type' | 'events'> | null | undefined): boolean {
-  if (!task) return false;
-  if (task.type === 'uzgodnienia') return true;
-  return Array.isArray(task.events) && task.events.length > 0;
+  return Boolean(task);
 }
 
 export interface TaskEventTooltipPreview {
