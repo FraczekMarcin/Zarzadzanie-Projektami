@@ -307,7 +307,7 @@ test.describe.serial('P76: Formularz projektu, VAT ZW, stany/priorytety w Ustawi
     // Dodaj stan "Anulowany" ze znacznikiem "Stan końcowy"
     await settingsDialog.locator('#settings-new-project-status-label').fill('Anulowany');
     await settingsDialog.getByLabel('Stan końcowy', { exact: true }).check();
-    await settingsDialog.getByRole('button', { name: '+ Dodaj stan' }).click();
+    await settingsDialog.getByRole('button', { name: '+ Dodaj stan', exact: true }).click();
     await expect(settingsDialog.getByRole('button', { name: 'Usuń stan Anulowany' })).toBeEnabled();
 
     // Dodaj priorytet "Strategiczny"

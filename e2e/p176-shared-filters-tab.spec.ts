@@ -96,7 +96,7 @@ test.describe.serial('P176: TAB w wyszukiwarce projektu i wsp√≥lne filtry w zak≈
 
     await waitForServerReady(baseUrl);
 
-    const setupRes = await fetch(`${baseUrl}/api/auth/setup`, {
+    const setupRes = await fetch(`${baseUrl}/api/auth/setup-admin`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -212,7 +212,7 @@ test.describe.serial('P176: TAB w wyszukiwarce projektu i wsp√≥lne filtry w zak≈
     );
     await expect(searchInput).toHaveValue(`[${projAlphaKey}] Projekt Alfa P176`);
 
-    await nav.getByRole('button', { name: 'Harmonogram', exact: true }).click();
+    await nav.getByRole('button', { name: 'Harmonogram Gantta', exact: true }).click();
     await expect(activeBadge).toBeVisible();
     await expect(compAlphaBtn).toHaveAttribute('aria-pressed', 'true');
     await expect(searchInput).toHaveValue(`[${projAlphaKey}] Projekt Alfa P176`);

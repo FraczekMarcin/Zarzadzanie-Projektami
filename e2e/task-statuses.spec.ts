@@ -169,7 +169,7 @@ test.describe.serial('P111: Konfigurowalne stany zadań oraz zadania w stanie Oc
         status: 'waiting',
         progress: 0,
         startDate: '2025-01-01',
-        dueDate: '2025-01-10',
+        dueDate: '2025-01-11',
         durationDays: 10,
         isOfficialDeadline: true,
       }),

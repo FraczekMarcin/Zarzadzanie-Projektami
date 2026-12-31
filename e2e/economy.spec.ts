@@ -277,9 +277,10 @@ test.describe.serial('Widok Ekonomia z podziałem na firmy i harmonogramem płat
     await expect(page.getByRole('heading', { name: 'Ekonomia i finanse firm' })).toBeVisible();
 
     // Lista zawiera wszystkie 3 projekty w zakładce "Wszystkie"
-    await expect(page.getByRole('button', { name: 'Kamienica Słoneczna' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Hala Stalowa Beta' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Projekt Prywatny Bez Firmy' })).toBeVisible();
+    const projectsTable = page.locator('table').first();
+    await expect(projectsTable.getByRole('button', { name: 'Kamienica Słoneczna' })).toBeVisible();
+    await expect(projectsTable.getByRole('button', { name: 'Hala Stalowa Beta' })).toBeVisible();
+    await expect(projectsTable.getByRole('button', { name: 'Projekt Prywatny Bez Firmy' })).toBeVisible();
 
     // Wiersz sum zawiera łączną wartość netto (20 000 + 5 000 + 1 000 = 26 000,00 zł)
     const tfoot = page.locator('tfoot');
@@ -294,21 +295,21 @@ test.describe.serial('Widok Ekonomia z podziałem na firmy i harmonogramem płat
 
     // Zakładki firm filtrują listę
     await page.getByRole('tab', { name: 'A - Alfa Architekci' }).click();
-    await expect(page.getByRole('button', { name: 'Kamienica Słoneczna' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Hala Stalowa Beta' })).toBeHidden();
+    await expect(projectsTable.getByRole('button', { name: 'Kamienica Słoneczna' })).toBeVisible();
+    await expect(projectsTable.getByRole('button', { name: 'Hala Stalowa Beta' })).toBeHidden();
 
     await page.getByRole('tab', { name: 'B - Beta Konstrukcje' }).click();
-    await expect(page.getByRole('button', { name: 'Hala Stalowa Beta' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Kamienica Słoneczna' })).toBeHidden();
+    await expect(projectsTable.getByRole('button', { name: 'Hala Stalowa Beta' })).toBeVisible();
+    await expect(projectsTable.getByRole('button', { name: 'Kamienica Słoneczna' })).toBeHidden();
 
     await page.getByRole('tab', { name: 'Bez firmy' }).click();
-    await expect(page.getByRole('button', { name: 'Projekt Prywatny Bez Firmy' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Kamienica Słoneczna' })).toBeHidden();
+    await expect(projectsTable.getByRole('button', { name: 'Projekt Prywatny Bez Firmy' })).toBeVisible();
+    await expect(projectsTable.getByRole('button', { name: 'Kamienica Słoneczna' })).toBeHidden();
 
     await page.getByRole('tab', { name: 'Wszystkie' }).click();
 
     // Kliknięcie w projekt otwiera szczegóły z fokusem na nagłówku
-    await page.getByRole('button', { name: 'Kamienica Słoneczna' }).click();
+    await projectsTable.getByRole('button', { name: 'Kamienica Słoneczna' }).click();
     await expect(page.getByRole('heading', { name: /Kamienica Słoneczna/ })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Przychody' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Koszty' })).toBeVisible();
@@ -322,7 +323,7 @@ test.describe.serial('Widok Ekonomia z podziałem na firmy i harmonogramem płat
     // Deep link ?view=economy po przeładowaniu otwiera Ekonomię bez duplikatu zadania
     await page.goto(`${baseUrl}/?view=economy`);
     await expect(page.getByRole('heading', { name: 'Ekonomia i finanse firm' })).toBeVisible();
-    await page.getByRole('button', { name: 'Kamienica Słoneczna' }).click();
+    await page.locator('table').first().getByRole('button', { name: 'Kamienica Słoneczna' }).click();
 
     const reloadedCostItem = page.locator('li', { hasText: 'Badania geotechniczne' });
     await expect(reloadedCostItem.getByRole('link', { name: 'W harmonogramie' })).toBeVisible();
@@ -437,7 +438,7 @@ test.describe.serial('Widok Ekonomia z podziałem na firmy i harmonogramem płat
     await expect(page.getByRole('heading', { name: 'Ekonomia i finanse firm' })).toBeVisible();
 
     // Przejdź do szczegółów Kamienicy Słonecznej i otwórz okno Finansów projektu
-    await page.getByRole('button', { name: 'Kamienica Słoneczna' }).click();
+    await page.locator('table').first().getByRole('button', { name: 'Kamienica Słoneczna' }).click();
     await page.getByRole('button', { name: /Finanse projektu|Edytuj finanse/i }).click();
 
     const financeDialog = page.getByRole('dialog');

@@ -352,9 +352,9 @@ test.describe.serial('P139: Wykorzystanie limitu przychodu VAT — modal listy p
     await formDialog.getByTestId('tender-company').click();
     await page.getByRole('option', { name: /Studio BezVAT E2E/i }).click();
     await formDialog.getByTestId('tender-participation-bidding').check();
-    await formDialog.getByTestId('tender-execution-date-input').fill(`${currentYear}-12-01`);
     await formDialog.getByRole('button', { name: 'Dodaj oferenta' }).click();
     await formDialog.getByLabel(/To nasza oferta/i).check();
+    await formDialog.getByTestId('tender-execution-date-input').fill(`${currentYear}-12-01`);
     await formDialog.getByLabel(/Oferent #1/i).fill('Studio BezVAT E2E');
     await formDialog.getByLabel(/Cena oferty/i).fill('25000');
 

@@ -11,12 +11,23 @@ const ADMIN_EMAIL = 'admin.p141.e2e@example.pl';
 const ADMIN_PASS = 'Wiosna-Katowice-2026!';
 const AXE_TAGS = ['wcag2a', 'wcag2aa'];
 
-function getCurrentYearWarsaw(): number {
-  const formatted = new Intl.DateTimeFormat('en-CA', {
+function getTodayIsoWarsaw(): string {
+  return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Europe/Warsaw',
     year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
   }).format(new Date());
-  return Number(formatted);
+}
+
+function addDaysIso(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function getCurrentYearWarsaw(): number {
+  return Number(getTodayIsoWarsaw().slice(0, 4));
 }
 
 async function findFreePort(): Promise<number> {
@@ -95,7 +106,15 @@ test.describe.serial('P141: Ekonomia — płatności i zestawienie (E2E)', () =>
   let serverProc: ChildProcess | null = null;
   let tempDataDir = '';
   let baseUrl = '';
+  const todayIso = getTodayIsoWarsaw();
   const currentYear = getCurrentYearWarsaw();
+  const isDec31 = todayIso === `${currentYear}-12-31`;
+  const isJanEarly = todayIso <= `${currentYear}-01-10`;
+  const costBPlanDate = todayIso;
+  const trPlanDate = isDec31 ? todayIso : addDaysIso(todayIso, 1);
+  const overdueDate = isJanEarly ? addDaysIso(todayIso, -5) : `${currentYear}-01-02`;
+  const overdueLaterDate = isJanEarly ? addDaysIso(todayIso, -1) : `${currentYear}-01-10`;
+  const expectedPlannedAsc = trPlanDate > costBPlanDate ? ['cost-b-plan', 'tr-plan'] : ['tr-plan', 'cost-b-plan'];
   let compAId = '';
   let compBId = '';
 
@@ -178,7 +197,7 @@ test.describe.serial('P141: Ekonomia — płatności i zestawienie (E2E)', () =>
             title: 'Rata Zaległa Alfa',
             amountNet: 4_000,
             amountGross: 4_920,
-            dueDate: `${currentYear}-01-02`,
+            dueDate: overdueDate,
             isPaid: false,
           },
           {
@@ -186,7 +205,7 @@ test.describe.serial('P141: Ekonomia — płatności i zestawienie (E2E)', () =>
             title: 'Rata Zaległa Nowsza',
             amountNet: 1_500,
             amountGross: 1_845,
-            dueDate: `${currentYear}-01-10`,
+            dueDate: overdueLaterDate,
             isPaid: false,
           },
           {
@@ -194,7 +213,7 @@ test.describe.serial('P141: Ekonomia — płatności i zestawienie (E2E)', () =>
             title: 'Rata Przyszła Alfa',
             amountNet: 6_000,
             amountGross: 7_380,
-            dueDate: `${currentYear}-12-30`,
+            dueDate: trPlanDate,
             isPaid: false,
           },
           {
@@ -227,7 +246,7 @@ test.describe.serial('P141: Ekonomia — płatności i zestawienie (E2E)', () =>
             amountNet: 2_000,
             amountGross: 2_460,
             date: `${currentYear}-02-01`,
-            dueDate: `${currentYear}-12-29`,
+            dueDate: costBPlanDate,
             status: 'planned',
             isPaid: false,
           },
@@ -435,10 +454,7 @@ test.describe.serial('P141: Ekonomia — płatności i zestawienie (E2E)', () =>
       'tr-overdue',
       'tr-overdue-later',
     ]);
-    expect(await getRowIds('economy-payments-planned-table')).toEqual([
-      'cost-b-plan',
-      'tr-plan',
-    ]);
+    expect(await getRowIds('economy-payments-planned-table')).toEqual(expectedPlannedAsc);
 
     // 3. Zakładka Wykonane (potwierdzone) — ten sam przełącznik kierunku i powrót na desc
     await page.getByTestId('economy-payments-tab-confirmed').click();
@@ -511,10 +527,7 @@ test.describe.serial('P141: Ekonomia — płatności i zestawienie (E2E)', () =>
     ]);
     await mobileSortBtn.click();
     await expect(mobileSortBtn).toHaveAttribute('data-sort-direction', 'asc');
-    expect(await getRowIds('economy-payments-planned-table')).toEqual([
-      'cost-b-plan',
-      'tr-plan',
-    ]);
+    expect(await getRowIds('economy-payments-planned-table')).toEqual(expectedPlannedAsc);
 
     // 6. Izolacja lat dla użytkownika z dostępem tylko do Firmy A (brak currentYear - 2 z Firmy B)
     const loginRes = await fetch(`${baseUrl}/api/auth/login`, {

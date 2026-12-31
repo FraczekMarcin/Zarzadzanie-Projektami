@@ -197,6 +197,7 @@ test.describe.serial('P180: Ręczna zmiana statusu przy 100% postępu (E2E)', ()
 
     const mainNav = page.getByRole('navigation', { name: 'Główna nawigacja' });
     await mainNav.getByRole('button', { name: 'Zadania' }).click();
+    await page.getByRole('button', { name: /Wyróżnik: Ukończone/i }).click();
 
     // 1. Liść 100% -> ręcznie in_progress -> postęp spada do 99%
     const leafRow = page.locator(`[data-testid="task-list-row"][data-task-id="${leafTaskId}"]`);

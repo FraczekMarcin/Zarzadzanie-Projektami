@@ -11,12 +11,23 @@ const ADMIN_EMAIL = 'admin.p143.e2e@example.pl';
 const ADMIN_PASS = 'Jesien-Gdansk-2026!';
 const AXE_TAGS = ['wcag2a', 'wcag2aa'];
 
-function getCurrentYearWarsaw(): number {
-  const formatted = new Intl.DateTimeFormat('en-CA', {
+function getTodayIsoWarsaw(): string {
+  return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Europe/Warsaw',
     year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
   }).format(new Date());
-  return Number(formatted);
+}
+
+function addDaysIso(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function getCurrentYearWarsaw(): number {
+  return Number(getTodayIsoWarsaw().slice(0, 4));
 }
 
 async function findFreePort(): Promise<number> {
@@ -95,7 +106,13 @@ test.describe.serial('P143: Ekonomia — kliknięcie płatności przenosi do tej
   let serverProc: ChildProcess | null = null;
   let tempDataDir = '';
   let baseUrl = '';
+  const todayIso = getTodayIsoWarsaw();
   const currentYear = getCurrentYearWarsaw();
+  const plannedInflowDate = todayIso;
+  const plannedOrderDate = todayIso;
+  const overdueDueDate =
+    todayIso > `${currentYear}-01-05` ? `${currentYear}-01-05` : addDaysIso(todayIso, -1);
+  const overdueDate = addDaysIso(overdueDueDate, -3);
   let projectId = '';
 
   test.beforeAll(async () => {
@@ -152,7 +169,7 @@ test.describe.serial('P143: Ekonomia — kliknięcie płatności przenosi do tej
             title: 'Transza wpływ P143',
             amountNet: 12_000,
             amountGross: 14_760,
-            dueDate: `${currentYear}-12-20`,
+            dueDate: plannedInflowDate,
             isPaid: false,
           },
           {
@@ -172,8 +189,9 @@ test.describe.serial('P143: Ekonomia — kliknięcie płatności przenosi do tej
             category: 'oplaty_urzedowe',
             amountNet: 1_500,
             amountGross: 1_500,
-            date: `${currentYear}-01-02`,
-            dueDate: `${currentYear}-01-05`,
+            vatRate: 0,
+            date: overdueDate,
+            dueDate: overdueDueDate,
             status: 'incurred',
             isPaid: false,
           },
@@ -185,8 +203,8 @@ test.describe.serial('P143: Ekonomia — kliknięcie płatności przenosi do tej
             amountGross: 3_075,
             contractorName: 'GeoTest',
             orderStatus: 'accepted',
-            date: `${currentYear}-02-01`,
-            dueDate: `${currentYear}-12-22`,
+            date: `${currentYear}-01-02`,
+            dueDate: plannedOrderDate,
             status: 'planned',
             isPaid: false,
           },
@@ -273,7 +291,7 @@ test.describe.serial('P143: Ekonomia — kliknięcie płatności przenosi do tej
         firmaId: json.payments[0]?.firmaId ?? null,
         kierunek: 'wydatek',
         opis: 'Usunięta pozycja P143',
-        data: `${currentYear}-12-25`,
+        data: plannedInflowDate,
         kwota: 500,
         status: 'zaplanowana',
         zrodlo: 'koszt',

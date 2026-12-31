@@ -8,7 +8,7 @@ import os from 'os';
 import path from 'path';
 
 const ADMIN_EMAIL = 'admin.gantt.locks@example.pl';
-const ADMIN_PASS = 'Bezpieczne-Haslo-Admin-2026!';
+const ADMIN_PASS = 'Wierzba-Kamien-942!';
 
 async function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {

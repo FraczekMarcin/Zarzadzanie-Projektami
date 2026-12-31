@@ -78,7 +78,6 @@ import { FormError } from './FormError';
 import { useFocusTrap } from '../utils/useFocusTrap';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { DiscardChangesModal } from './DiscardChangesModal';
-import { ScrollRegion } from './ScrollRegion';
 import { DeliverablesEditor } from './projects/DeliverablesEditor';
 import { ContractAnnexesEditor } from './projects/ContractAnnexesEditor';
 import {
@@ -2105,10 +2104,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
             })}
           </div>
         ) : (
-          <ScrollRegion
-            label="Tabela projektów"
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-x-auto"
-          >
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs">
             <table className="w-full text-left border-collapse text-xs">
               <caption className="sr-only">
                 Lista projektów ({sortedListProjects.length})
@@ -2260,7 +2256,7 @@ export const ProjectsOverview: React.FC<ProjectsOverviewProps> = ({
                 ))}
               </tbody>
             </table>
-          </ScrollRegion>
+          </div>
         )}
       </ViewShell>
 

@@ -566,26 +566,44 @@ test.describe.serial('P85: Kontrahenci — interfejs, zamówienia z kosztów, pr
       await page.request.get(`${baseUrl}/api/contractors/orders`)
     ).json();
     const orderNow = feedBeforeConflict.orders.find((o: any) => o.title === 'Odwierty geologiczne');
-    const otherStatusRes = await page.request.patch(
-      `${baseUrl}/api/contractors/orders/${encodeURIComponent(orderNow.projectId)}/${encodeURIComponent(orderNow.costId)}`,
-      {
-        headers: { 'If-Match': String(orderNow.projectRevision) },
-        data: { orderStatus: 'delivered' },
+    const detailUrlPattern = (url: URL) =>
+      url.pathname === `/api/contractors/${orderNow.contractorId}`;
+    const detailBeforeStatus = await (
+      await page.request.get(`${baseUrl}/api/contractors/${orderNow.contractorId}`)
+    ).json();
+
+    await page.route(detailUrlPattern, async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ json: detailBeforeStatus });
+        return;
       }
-    );
-    expect(otherStatusRes.status()).toBe(200);
+      await route.continue();
+    });
 
-    await statusSelect.selectOption('planned');
     const conflictAlert = drawer.getByRole('alert');
-    await expect(conflictAlert).toContainText('Zamówienie zostało zmienione przez inną osobę');
-    await expect(conflictAlert).toContainText('Dostarczone');
-    // Zachowuje wpisaną/wybraną wartość użytkownika
-    await expect(statusSelect).toHaveValue('planned');
+    try {
+      const otherStatusRes = await page.request.patch(
+        `${baseUrl}/api/contractors/orders/${encodeURIComponent(orderNow.projectId)}/${encodeURIComponent(orderNow.costId)}`,
+        {
+          headers: { 'If-Match': String(orderNow.projectRevision) },
+          data: { orderStatus: 'delivered' },
+        }
+      );
+      expect(otherStatusRes.status()).toBe(200);
 
-    // Przywróć wartość z serwera
-    await conflictAlert.getByRole('button', { name: 'Przywróć wartość z serwera' }).click();
-    await expect(drawer.getByText('Zamówienie zostało zmienione przez inną osobę')).toHaveCount(0);
-    await expect(statusSelect).toHaveValue('delivered');
+      await statusSelect.selectOption('planned');
+      await expect(conflictAlert).toContainText('Zamówienie zostało zmienione przez inną osobę');
+      await expect(conflictAlert).toContainText('Dostarczone');
+      // Zachowuje wpisaną/wybraną wartość użytkownika
+      await expect(statusSelect).toHaveValue('planned');
+
+      // Przywróć wartość z serwera
+      await conflictAlert.getByRole('button', { name: 'Przywróć wartość z serwera' }).click();
+      await expect(drawer.getByText('Zamówienie zostało zmienione przez inną osobę')).toHaveCount(0);
+      await expect(statusSelect).toHaveValue('delivered');
+    } finally {
+      await page.unroute(detailUrlPattern);
+    }
 
     // (d) Drugi prawdziwy konflikt (termin): przycisk 'Zapisz moją wartość' nadpisuje z aktualną rewizją
     const feedBeforeOverwrite = await (
@@ -594,29 +612,45 @@ test.describe.serial('P85: Kontrahenci — interfejs, zamówienia z kosztów, pr
     const orderBeforeOverwrite = feedBeforeOverwrite.orders.find(
       (o: any) => o.title === 'Odwierty geologiczne'
     );
+    const detailBeforeDue = await (
+      await page.request.get(`${baseUrl}/api/contractors/${orderBeforeOverwrite.contractorId}`)
+    ).json();
+
+    await page.route(detailUrlPattern, async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ json: detailBeforeDue });
+        return;
+      }
+      await route.continue();
+    });
+
     const otherDueDate = addDaysIsoLocal(14);
     const myDueDate = addDaysIsoLocal(18);
-    const otherDueRes = await page.request.patch(
-      `${baseUrl}/api/contractors/orders/${encodeURIComponent(orderBeforeOverwrite.projectId)}/${encodeURIComponent(orderBeforeOverwrite.costId)}`,
-      {
-        headers: { 'If-Match': String(orderBeforeOverwrite.projectRevision) },
-        data: { deliveryDueDate: otherDueDate },
-      }
-    );
-    expect(otherDueRes.status()).toBe(200);
+    try {
+      const otherDueRes = await page.request.patch(
+        `${baseUrl}/api/contractors/orders/${encodeURIComponent(orderBeforeOverwrite.projectId)}/${encodeURIComponent(orderBeforeOverwrite.costId)}`,
+        {
+          headers: { 'If-Match': String(orderBeforeOverwrite.projectRevision) },
+          data: { deliveryDueDate: otherDueDate },
+        }
+      );
+      expect(otherDueRes.status()).toBe(200);
 
-    await dueInput.fill(myDueDate);
-    await expect(conflictAlert).toContainText('Zamówienie zostało zmienione przez inną osobę');
-    await expect(conflictAlert).toContainText(otherDueDate);
-    await expect(dueInput).toHaveValue(myDueDate);
+      await dueInput.fill(myDueDate);
+      await expect(conflictAlert).toContainText('Zamówienie zostało zmienione przez inną osobę');
+      await expect(conflictAlert).toContainText(otherDueDate);
+      await expect(dueInput).toHaveValue(myDueDate);
 
-    const overwritePromise = page.waitForResponse(
-      (res) => res.url().includes('/api/contractors/orders/') && res.request().method() === 'PATCH'
-    );
-    await conflictAlert.getByRole('button', { name: 'Zapisz moją wartość' }).click();
-    expect((await overwritePromise).status()).toBe(200);
-    await expect(drawer.getByText('Zamówienie zostało zmienione przez inną osobę')).toHaveCount(0);
-    await expect(dueInput).toHaveValue(myDueDate);
+      const overwritePromise = page.waitForResponse(
+        (res) => res.url().includes('/api/contractors/orders/') && res.request().method() === 'PATCH'
+      );
+      await conflictAlert.getByRole('button', { name: 'Zapisz moją wartość' }).click();
+      expect((await overwritePromise).status()).toBe(200);
+      await expect(drawer.getByText('Zamówienie zostało zmienione przez inną osobę')).toHaveCount(0);
+      await expect(dueInput).toHaveValue(myDueDate);
+    } finally {
+      await page.unroute(detailUrlPattern);
+    }
 
     const verifyAfter = await (await page.request.get(`${baseUrl}/api/contractors/orders`)).json();
     const verifiedOrder = verifyAfter.orders.find((o: any) => o.title === 'Odwierty geologiczne');

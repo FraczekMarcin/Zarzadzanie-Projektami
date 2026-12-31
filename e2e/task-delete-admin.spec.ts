@@ -256,7 +256,10 @@ test.describe.serial('P118: Usuwanie zadania wyłącznie przez administratora (E
     await expect(confirmModal).toBeVisible();
     await expect(confirmModal).toContainText(`[${taskBlockerCode}]`);
     await expect(confirmModal).toContainText('Zadanie blokujące do usunięcia');
-    await expect(confirmModal).toContainText('Zadania blokowane przez to zadanie: 1');
+    const dependentsGroup = confirmModal.getByTestId('task-removal-group-dependents');
+    await expect(dependentsGroup).toBeVisible();
+    await expect(dependentsGroup).toContainText('Zadania blokowane przez to zadanie');
+    await expect(dependentsGroup).toContainText(taskDependentCode);
     await expect(confirmModal).toContainText('trafi do kosza na 30 dni');
 
     // Skan axe modalu potwierdzenia usuwania

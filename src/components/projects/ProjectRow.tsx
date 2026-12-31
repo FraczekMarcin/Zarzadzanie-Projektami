@@ -167,7 +167,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
             )}
           </div>
         ) : (
-          <span className="text-slate-500 dark:text-slate-400">Brak</span>
+          <span className="text-slate-600 dark:text-slate-400">Brak</span>
         )}
       </td>
 
@@ -182,7 +182,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
             {company.name}
           </span>
         ) : (
-          <span className="text-slate-500 dark:text-slate-400">—</span>
+          <span className="text-slate-600 dark:text-slate-400">—</span>
         )}
       </td>
 
@@ -194,7 +194,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
               {project.clientName}
             </span>
           ) : (
-            <span className="text-slate-500 dark:text-slate-400">—</span>
+            <span className="text-slate-600 dark:text-slate-400">—</span>
           )}
         </td>
       )}
@@ -257,7 +257,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
             )}
           </div>
         ) : (
-          <span className="text-slate-500 dark:text-slate-400">—</span>
+          <span className="text-slate-600 dark:text-slate-400">—</span>
         )}
       </td>
 
@@ -315,7 +315,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
             </div>
           </button>
         ) : (
-          <span className="text-slate-500 dark:text-slate-400">—</span>
+          <span className="text-slate-600 dark:text-slate-400">—</span>
         )}
       </td>
 
@@ -345,7 +345,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
             {owner.name}
           </span>
         ) : (
-          <span className="text-slate-500 dark:text-slate-400">—</span>
+          <span className="text-slate-600 dark:text-slate-400">—</span>
         )}
       </td>
 

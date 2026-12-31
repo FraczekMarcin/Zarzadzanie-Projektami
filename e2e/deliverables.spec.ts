@@ -11,6 +11,18 @@ const ADMIN_PASS = 'Katedra-Beton-2026!';
 const VIEWER_EMAIL = 'obserwator.odbior.e2e@example.pl';
 const VIEWER_PASS = 'Architektura-Beton-2026!';
 
+function addDaysInWarsaw(days: number): string {
+  const base = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Warsaw',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  const d = new Date(`${base}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
 async function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -159,7 +171,7 @@ test.describe.serial('P108: Elementy do odbioru — podkategorie, częściowe wy
     await createDialog.locator('#project-client-combobox').click();
     await createDialog.locator('#project-client-combobox').fill('Gmina P108 Test');
     await createDialog.getByRole('option', { name: /Gmina P108 Test/i }).click();
-    await createDialog.locator('#project-due-date').fill('2026-12-15');
+    await createDialog.locator('#project-due-date').fill(addDaysInWarsaw(30));
 
     const delSection = createDialog.locator('#project-deliverables-section');
     await delSection.locator('#new-deliverable-name').fill('Projekt budowlany');
@@ -390,8 +402,8 @@ test.describe.serial('P108: Elementy do odbioru — podkategorie, częściowe wy
       data: {
         projectId: project1Id,
         title: 'Koordynacja wydruków',
-        startDate: '2026-10-01',
-        endDate: '2026-10-05',
+        startDate: addDaysInWarsaw(1),
+        dueDate: addDaysInWarsaw(6),
         durationDays: 5,
       },
     });
@@ -467,7 +479,7 @@ test.describe.serial('P108: Elementy do odbioru — podkategorie, częściowe wy
     await newProjDialog.locator('#project-client-combobox').click();
     await newProjDialog.locator('#project-client-combobox').fill('Gmina P108 Test');
     await newProjDialog.getByRole('option', { name: /Gmina P108 Test/i }).click();
-    await newProjDialog.locator('#project-due-date').fill('2026-12-15');
+    await newProjDialog.locator('#project-due-date').fill(addDaysInWarsaw(30));
 
     const createFromTplRes = page.waitForResponse(
       (res) => res.url().endsWith('/api/projects') && res.request().method() === 'POST'

@@ -589,7 +589,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
         'bg-slate-100/85 dark:bg-slate-800/75 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300';
     } else if (isOverdue) {
       cardStyle =
-        'bg-rose-500/20 dark:bg-rose-950/70 border-rose-500 animate-pulse text-rose-950 dark:text-rose-100 ring-2 ring-rose-500/60 shadow-md';
+        'bg-rose-100 dark:bg-rose-950/75 border-rose-600 dark:border-rose-500 text-rose-950 dark:text-rose-100 ring-2 ring-rose-500/60 shadow-md';
     } else if (isApproaching) {
       cardStyle =
         'border-2 border-amber-500 ring-2 ring-amber-400 animate-pulse bg-amber-50/50 dark:bg-amber-950/30';
@@ -723,7 +723,9 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
               className={`font-mono text-xs font-bold hover:underline cursor-pointer shrink-0 ${
                 isCancelled
                   ? 'text-slate-600 dark:text-slate-300'
-                  : 'text-sky-700 dark:text-sky-400'
+                  : isOverdue
+                    ? 'text-sky-900 dark:text-sky-300'
+                    : 'text-sky-700 dark:text-sky-400'
               }`}
               aria-label={`Otwórz zadanie ${task.code}: ${task.title}`}
             >

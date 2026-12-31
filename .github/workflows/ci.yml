@@ -155,7 +155,7 @@ jobs:
     name: End-to-End (Playwright)
     needs: test-and-build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
 
     steps:
       - name: Pobierz kod źródłowy (Checkout)

@@ -1106,10 +1106,10 @@ export function buildTemplateFromProject(
   });
 
   const rawDefaultDuration =
-    typeof project.durationDays === 'number' && Number.isInteger(project.durationDays) && project.durationDays >= 0
+    typeof project.durationDays === 'number' && Number.isInteger(project.durationDays) && project.durationDays >= 1
       ? project.durationDays
-      : maxEndOffset;
-  const defaultDurationDays = Math.min(MAX_TEMPLATE_DAYS, Math.max(0, rawDefaultDuration));
+      : Math.max(1, maxEndOffset);
+  const defaultDurationDays = Math.min(MAX_TEMPLATE_DAYS, Math.max(1, rawDefaultDuration));
 
   let deliverables: TemplateDeliverableBlueprint[] | undefined;
   if (body.deliverables !== undefined) {

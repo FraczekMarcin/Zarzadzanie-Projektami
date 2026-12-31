@@ -8,17 +8,18 @@ test.describe('P179 — Umowa i aneksy do umowy', () => {
     await page.goto('/');
 
     // Setup lub logowanie
-    const setupHeading = page.getByRole('heading', { name: /Konfiguracja administratora|Utwórz konto administratora/i });
+    const setupHeading = page.getByRole('heading', { name: /Kreator Konfiguracji Administratora|Konfiguracja administratora|Utwórz konto administratora/i });
     if (await setupHeading.isVisible({ timeout: 3000 }).catch(() => false)) {
       await page.getByLabel(/Imię i nazwisko/i).fill('Admin P179');
-      await page.getByLabel(/E-mail/i).fill(ADMIN_EMAIL);
-      await page.getByLabel(/Hasło/i).first().fill(ADMIN_PASSWORD);
+      await page.getByLabel(/Adres e-mail|E-mail/i).fill(ADMIN_EMAIL);
+      await page.getByLabel(/Hasło Administratora/i).fill(ADMIN_PASSWORD);
+      await page.getByLabel(/Powtórz hasło/i).fill(ADMIN_PASSWORD);
       await page.getByRole('button', { name: /Utwórz|Zapisz/i }).click();
     } else {
-      const loginInput = page.getByLabel(/E-mail/i);
+      const loginInput = page.getByLabel(/Adres e-mail|E-mail/i);
       if (await loginInput.isVisible({ timeout: 2000 }).catch(() => false)) {
         await loginInput.fill(ADMIN_EMAIL);
-        await page.getByLabel(/Hasło/i).fill(ADMIN_PASSWORD);
+        await page.getByLabel(/Hasło dostępu/i).fill(ADMIN_PASSWORD);
         await page.getByRole('button', { name: /Zaloguj/i }).click();
       }
     }

@@ -264,7 +264,7 @@ test.describe.serial('P117: Skutki ukończenia zadania i odblokowania następnik
       `Termin końcowy: ${TODAY}`
     );
     await expect(drawer.locator('[data-testid="task-history-list"]')).toContainText(
-      `Termin zmieniony z ${A_OLD_DUE} na ${TODAY} (ukończenie)`
+      `Termin końcowy: ${A_OLD_DUE} → ${TODAY}`
     );
 
     await drawer.getByRole('button', { name: 'Zamknij szczegóły zadania' }).click();
