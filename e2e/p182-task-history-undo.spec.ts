@@ -149,7 +149,7 @@ test.describe.serial('P182: Cofanie zmian w historii zadania (E2E + axe)', () =>
     await loginThroughUi(page, baseUrl);
 
     // Przejdź do widoku zadań (Lista)
-    await page.getByRole('button', { name: 'Lista' }).click();
+    await page.getByRole('button', { name: 'Zadania', exact: true }).click();
     await page.getByText(taskTitle).first().click();
 
     const drawer = page.getByRole('dialog');
@@ -192,7 +192,7 @@ test.describe.serial('P182: Cofanie zmian w historii zadania (E2E + axe)', () =>
     // Weryfikacja trwałości po przeładowaniu
     await page.reload();
     await expect(page.getByRole('button', { name: 'Wyloguj się z systemu' })).toBeVisible();
-    await page.getByRole('button', { name: 'Lista' }).click();
+    await page.getByRole('button', { name: 'Zadania', exact: true }).click();
     await page.getByText(taskTitle).first().click();
 
     const reloadedDrawer = page.getByRole('dialog');

@@ -100,7 +100,7 @@ test.describe('P179 — Umowa i aneksy do umowy', () => {
     await page.getByRole('button', { name: /Zapisz zmiany/i }).click();
 
     // Sprawdź zaktualizowany termin w Harmonogramie
-    await page.getByRole('button', { name: 'Harmonogram', exact: true }).click();
+    await page.getByRole('button', { name: 'Harmonogram Gantta', exact: true }).click();
     await expect(page.getByTestId('gantt-row').first()).toBeVisible();
 
     // Wróć do projektu i usuń aneks (przywraca pierwotny termin i kwotę)

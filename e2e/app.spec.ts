@@ -162,6 +162,7 @@ test.describe.serial('Testy end-to-end aplikacji Zarządzanie Projektami', () =>
     await expect(page.getByRole('dialog')).toBeVisible();
 
     await page.getByLabel(/Tytuł zadania/i).fill('Projekt koncepcyjny E2E');
+    await page.getByTestId('task-duration-input').fill('5');
     const createTaskPromise = page.waitForResponse(
       (res) => res.url().includes('/api/tasks') && res.request().method() === 'POST'
     );

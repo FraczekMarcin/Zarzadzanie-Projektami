@@ -22,19 +22,28 @@ test.describe('P184 — Dni zamiast godzin, umowa z czasem trwania i rozdzieleni
       }
     }
 
-    // 1. Utwórz projekt przez formularz podając datę umowy i czas trwania umowy w dniach
+    // 1. Utwórz zamawiającego (wymagany od P128) i projekt przez formularz podając datę umowy i czas trwania umowy w dniach
+    const createClientRes = await page.request.post('/api/clients', {
+      data: { name: 'Klient P184 E2E', kind: 'public' },
+    });
+    expect(createClientRes.status()).toBe(201);
+
     await page.getByRole('button', { name: 'Projekty', exact: true }).click();
     await page.getByRole('button', { name: 'Zarejestruj nowy projekt' }).click();
+    const projectDialog = page.getByRole('dialog', { name: /Rejestracja Nowego Projektu/i });
 
-    await page.locator('#project-name').fill('Projekt P184 E2E');
-    await page.getByTestId('contract-number-input').fill('U/E2E/184');
-    await page.getByTestId('contract-date-input').fill('2026-03-01');
-    await page.getByTestId('contract-duration-days-input').fill('30');
+    await projectDialog.locator('#project-name-input').fill('Projekt P184 E2E');
+    await projectDialog.locator('#project-client-combobox').click();
+    await projectDialog.locator('#project-client-combobox').fill('Klient P184 E2E');
+    await projectDialog.getByRole('option', { name: /Klient P184 E2E/i }).click();
+    await projectDialog.getByTestId('contract-number-input').fill('U/E2E/184');
+    await projectDialog.getByTestId('contract-date-input').fill('2026-03-01');
+    await projectDialog.getByTestId('contract-duration-days-input').fill('30');
 
-    await expect(page.getByTestId('contract-end-date-input')).toHaveValue('2026-03-31');
-    await expect(page.getByTestId('project-due-date-input')).toHaveValue('2026-03-31');
+    await expect(projectDialog.getByTestId('contract-end-date-input')).toHaveValue('2026-03-31');
+    await expect(projectDialog.getByTestId('project-due-date-input')).toHaveValue('2026-03-31');
 
-    await page.getByRole('button', { name: /Utwórz projekt/i }).click();
+    await projectDialog.getByRole('button', { name: 'Zarejestruj projekt' }).click();
     await expect(page.getByText('Projekt P184 E2E').first()).toBeVisible();
 
     // 2. Dodaj aneks podając nowy czas trwania umowy w dniach i rozdziel termin harmonogramu
@@ -63,7 +72,7 @@ test.describe('P184 — Dni zamiast godzin, umowa z czasem trwania i rozdzieleni
     await expect(page.getByTestId('project-detail-schedule-end-date')).toContainText('2026-05-15');
 
     // 3. Nowe zadanie: domyślna data startu = data umowy, pusty czas trwania, brak godzin w formularzu
-    await page.getByRole('button', { name: 'Harmonogram', exact: true }).click();
+    await page.getByRole('button', { name: 'Harmonogram Gantta', exact: true }).click();
     await page.getByRole('button', { name: /Nowe zadanie/i }).first().click();
 
     await expect(page.getByTestId('task-duration-input')).toHaveValue('');

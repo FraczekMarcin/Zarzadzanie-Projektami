@@ -1901,9 +1901,9 @@ export default function App() {
                 }}
                 aria-label="Mało miejsca na dysku serwera"
                 title={`Mało miejsca na dysku serwera (wolne ${systemDiskStatus.freePercent}%). Kliknij, aby sprawdzić szczegóły.`}
-                className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded transition-all whitespace-nowrap border bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-400 dark:border-rose-800 hover:bg-rose-100 animate-pulse"
+                className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded transition-colors whitespace-nowrap border bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-400 dark:border-rose-700 hover:bg-rose-100 dark:hover:bg-rose-900/60"
               >
-                <AlertTriangle className="w-3.5 h-3.5 text-rose-700 dark:text-rose-400" aria-hidden="true" />
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-700 dark:text-rose-300 animate-pulse motion-reduce:animate-none shrink-0" aria-hidden="true" />
                 <span>Mało miejsca na dysku serwera</span>
               </button>
             )}

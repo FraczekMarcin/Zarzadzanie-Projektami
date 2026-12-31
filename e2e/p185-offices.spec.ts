@@ -170,7 +170,7 @@ test.describe.serial('P185 — Urzędy, przypisanie do zadania i filtr Urzędy (
 
     // 2. Open task list, open official task drawer, assign office + contact
     const nav = page.getByRole('navigation');
-    await nav.getByRole('button', { name: 'Lista', exact: true }).click();
+    await nav.getByRole('button', { name: 'Zadania', exact: true }).click();
     await page.getByText('Złożenie wniosku WZ').first().click();
 
     const officeDrawerSection = page.getByTestId('task-drawer-office-section');
@@ -206,12 +206,12 @@ test.describe.serial('P185 — Urzędy, przypisanie do zadania i filtr Urzędy (
     await expect(page.getByText('Rysunek elewacji frontowej')).toHaveCount(0);
 
     // Persists when switching to Kanban and Drzewo
-    await nav.getByRole('button', { name: 'Kanban', exact: true }).click();
+    await nav.getByRole('button', { name: 'Tablica Kanban', exact: true }).click();
     await expect(filterSelect).not.toHaveValue('all');
     await expect(page.getByText('Złożenie wniosku WZ').first()).toBeVisible();
     await expect(page.getByText('Rysunek elewacji frontowej')).toHaveCount(0);
 
-    await nav.getByRole('button', { name: 'Drzewo', exact: true }).click();
+    await nav.getByRole('button', { name: 'Drzewo zadań', exact: true }).click();
     await expect(page.getByText('Złożenie wniosku WZ').first()).toBeVisible();
     await expect(page.getByText('Rysunek elewacji frontowej')).toHaveCount(0);
 

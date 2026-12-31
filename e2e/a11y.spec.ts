@@ -346,6 +346,7 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
     await page.getByRole('button', { name: 'Nowe zadanie' }).first().click();
     await page.getByLabel(/Tytuł zadania/i).fill('Zadanie referencyjne A11y');
     await page.getByLabel(/Priorytet zadania/i).selectOption('critical');
+    await page.getByTestId('task-duration-input').fill('5');
     const task1Promise = page.waitForResponse(
       (res) => res.url().includes('/api/tasks') && res.request().method() === 'POST'
     );
@@ -530,6 +531,7 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
 
     await page.getByRole('button', { name: 'Nowe zadanie' }).first().click();
     await page.getByLabel(/Tytuł zadania/i).fill('Zadanie do kosza A11y');
+    await page.getByTestId('task-duration-input').fill('3');
     const task2Promise = page.waitForResponse(
       (res) => res.url().includes('/api/tasks') && res.request().method() === 'POST'
     );

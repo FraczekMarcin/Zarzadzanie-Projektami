@@ -1717,7 +1717,10 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               </button>
             </div>
 
-            <div className="px-5 py-4 space-y-3 max-h-[60vh] overflow-y-auto">
+            <ScrollRegion
+              label="Szczegóły cofanej zmiany zadania"
+              className="px-5 py-4 space-y-3 max-h-[60vh] overflow-y-auto"
+            >
               <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                 {undoTargetLog.action}
               </p>
@@ -1761,7 +1764,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                   </tbody>
                 </table>
               </div>
-            </div>
+            </ScrollRegion>
 
             <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 flex items-center justify-end gap-2">
               <button
