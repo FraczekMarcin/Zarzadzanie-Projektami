@@ -1,0 +1,54 @@
+# ==============================================================================
+# Zarządzanie Projektami (Pracownia Projektowa / Budownictwo) — gotowy obraz NAS
+# Repozytorium: https://github.com/FraczekMarcin/Zarzadzanie-Projektami
+# Użycie: docker compose -f docker-compose.nas.yml up -d
+# ==============================================================================
+
+services:
+  # Aplikacja Zarządzanie Projektami (Node.js & Frontend & REST API)
+  app:
+    image: ghcr.io/fraczekmarcin/zarzadzanie-projektami:${APP_IMAGE_TAG:-latest-nas}
+    container_name: zarzadzanie_app
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    pids_limit: 200
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATA_DIR: /app/data
+      BACKUP_DIR: /app/backups
+      APP_SECRET: ${APP_SECRET:?ustaw APP_SECRET w pliku .env}
+    ports:
+      - "${APP_BIND:-0.0.0.0}:${APP_PORT:-3000}:3000"
+    volumes:
+      - zarzadzanie_app_data:/app/data
+      - ./backups:/app/backups:ro
+      - ${BACKUP_REMOTE_DIR:-./backups-remote}:/app/backups-remote
+    networks:
+      - zarzadzanie_net
+
+volumes:
+  zarzadzanie_app_data:
+    driver: local
+
+networks:
+  zarzadzanie_net:
+    driver: bridge

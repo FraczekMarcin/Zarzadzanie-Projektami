@@ -1,0 +1,329 @@
+name: NAS Release (GHCR)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_NAME: ghcr.io/fraczekmarcin/zarzadzanie-projektami
+
+jobs:
+  verify:
+    name: Lint, testy, build i weryfikacja obrazu Docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      semver: ${{ steps.version.outputs.semver }}
+      version_line: ${{ steps.version.outputs.version_line }}
+      is_tag: ${{ steps.version.outputs.is_tag }}
+      tag_name: ${{ steps.version.outputs.tag_name }}
+
+    steps:
+      - name: Pobierz kod źródłowy (Checkout)
+        uses: actions/checkout@v7
+
+      - name: Sprawdź plik VERSION i zgodność z tagiem
+        id: version
+        run: |
+          if [ ! -f VERSION ]; then
+            echo "Błąd: brak pliku VERSION w katalogu głównym."
+            exit 1
+          fi
+
+          VERSION_LINE="$(head -n 1 VERSION | tr -d '\r' | xargs)"
+          if ! [[ "$VERSION_LINE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "Błąd: nieprawidłowy format pliku VERSION: '$VERSION_LINE' (oczekiwano: RRRR-MM-DD vX.Y.Z)."
+            exit 1
+          fi
+          SEMVER="${BASH_REMATCH[1]}"
+
+          IS_TAG="false"
+          TAG_NAME=""
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            IS_TAG="true"
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            EXPECTED_TAG="v${SEMVER}"
+            if [ "$TAG_NAME" != "$EXPECTED_TAG" ]; then
+              echo "Błąd: tag '${TAG_NAME}' nie jest zgodny z plikiem VERSION ('${VERSION_LINE}', oczekiwany tag: '${EXPECTED_TAG}'). Publikacja przerwana."
+              exit 1
+            fi
+          fi
+
+          echo "Zweryfikowano wersję: ${VERSION_LINE} (semver=${SEMVER}, tag=${TAG_NAME:-brak})"
+          {
+            echo "semver=${SEMVER}"
+            echo "version_line=${VERSION_LINE}"
+            echo "is_tag=${IS_TAG}"
+            echo "tag_name=${TAG_NAME}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Konfiguracja Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Wersje Node.js i npm
+        run: |
+          node -v
+          npm -v
+
+      - name: Instalacja zależności (npm ci)
+        run: npm ci
+
+      - name: Weryfikacja typów TypeScript (lint)
+        run: npm run lint
+
+      - name: Budowanie aplikacji produkcyjnej (build)
+        run: npm run build
+
+      - name: Testy jednostkowe i integracyjne (vitest)
+        run: npm test
+
+      - name: Budowanie obrazu Docker (weryfikacja Dockerfile)
+        run: docker build -t zp-nas-verify .
+
+      - name: Uruchomienie obrazu Docker (test dymny)
+        run: |
+          docker run -d --name zp-nas-verify \
+            -e APP_SECRET="$(openssl rand -hex 32)" \
+            -e NODE_ENV=production \
+            -p 3000:3000 \
+            zp-nas-verify
+
+      - name: Weryfikacja uruchomienia i Docker HEALTHCHECK (/api/health)
+        run: |
+          dump_diagnostics() {
+            echo "--- docker ps -a ---"
+            docker ps -a --filter name=zp-nas-verify || true
+            echo "--- Stan kontenera ---"
+            docker inspect -f 'Status={{.State.Status}} Running={{.State.Running}} RestartCount={{.RestartCount}} ExitCode={{.State.ExitCode}} Health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' zp-nas-verify || true
+            echo "--- docker logs ---"
+            docker logs zp-nas-verify || true
+            echo "--- Health log ---"
+            docker inspect -f '{{range .State.Health.Log}}Start={{.Start}} End={{.End}} ExitCode={{.ExitCode}} Output={{.Output}}{{printf "\n"}}{{end}}' zp-nas-verify || true
+          }
+
+          check_running() {
+            CONTAINER_STATE="$(docker inspect -f '{{.State.Status}}' zp-nas-verify 2>/dev/null || echo missing)"
+            RESTART_COUNT="$(docker inspect -f '{{.RestartCount}}' zp-nas-verify 2>/dev/null || echo 0)"
+            if [ "$RESTART_COUNT" -gt 0 ] 2>/dev/null || [ "$CONTAINER_STATE" != "running" ]; then
+              echo "Błąd: kontener zp-nas-verify nie działa stabilnie (status=$CONTAINER_STATE, restarts=$RESTART_COUNT)."
+              dump_diagnostics
+              exit 1
+            fi
+          }
+
+          SUCCESS=0
+          STATUS=""
+          for i in {1..30}; do
+            check_running
+            STATUS="$(curl -s -o /tmp/health.json -w '%{http_code}' http://127.0.0.1:3000/api/health || true)"
+            if [ "$STATUS" = "200" ]; then
+              SUCCESS=1
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$SUCCESS" -ne 1 ] || ! grep -q '"status":"ok"' /tmp/health.json; then
+            echo "Błąd: /api/health nie zwrócił HTTP 200 i '\"status\":\"ok\"' (ostatni status: ${STATUS})."
+            cat /tmp/health.json || true
+            dump_diagnostics
+            exit 1
+          fi
+
+          CTYPE="$(curl -s -I http://127.0.0.1:3000/server.js | tr -d '\r' | awk -F': ' 'tolower($1)=="content-type" {print $2}')"
+          if [[ "$CTYPE" != *"text/html"* ]]; then
+            echo "Błąd: GET /server.js zwrócił nieoczekiwany Content-Type: '${CTYPE}'."
+            dump_diagnostics
+            exit 1
+          fi
+
+          HEALTH_STATUS=""
+          for i in {1..45}; do
+            check_running
+            HEALTH_STATUS="$(docker inspect -f '{{.State.Health.Status}}' zp-nas-verify 2>/dev/null || echo unknown)"
+            if [ "$HEALTH_STATUS" = "healthy" ]; then
+              break
+            fi
+            if [ "$HEALTH_STATUS" = "unhealthy" ]; then
+              echo "Błąd: kontener zp-nas-verify zgłosił status 'unhealthy'."
+              dump_diagnostics
+              exit 1
+            fi
+            sleep 2
+          done
+
+          if [ "$HEALTH_STATUS" != "healthy" ]; then
+            echo "Błąd: kontener zp-nas-verify nie osiągnął statusu 'healthy' (aktualny status: ${HEALTH_STATUS})."
+            dump_diagnostics
+            exit 1
+          fi
+
+          echo "Kontener zp-nas-verify przeszedł weryfikację (/api/health oraz Docker HEALTHCHECK=healthy)."
+
+      - name: Zatrzymanie i usunięcie kontenera testowego
+        if: always()
+        run: |
+          docker logs zp-nas-verify || true
+          docker rm -f zp-nas-verify || true
+
+  publish:
+    name: Publikacja obrazu NAS (amd64 + arm64) w GHCR
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Pobierz kod źródłowy (Checkout)
+        uses: actions/checkout@v7
+
+      - name: Konfiguracja QEMU (emulacja arm64)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Konfiguracja Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Logowanie do GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Budowanie i publikacja obrazu (linux/amd64, linux/arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ needs.verify.outputs.semver }}-nas
+            ${{ env.IMAGE_NAME }}:latest-nas
+          labels: |
+            org.opencontainers.image.title=Zarządzanie Projektami
+            org.opencontainers.image.description=Aplikacja Zarządzanie Projektami — obraz gotowy dla serwerów NAS
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.verify.outputs.semver }}-nas
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    name: Archiwum NAS ZIP i dołączenie do GitHub Release
+    needs: [verify, publish]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Pobierz kod źródłowy (Checkout)
+        uses: actions/checkout@v7
+
+      - name: Przygotuj archiwum zarzadzanie-projektami-X.Y.Z-NAS.zip (bez sekretów)
+        env:
+          SEMVER: ${{ needs.verify.outputs.semver }}
+          VERSION_LINE: ${{ needs.verify.outputs.version_line }}
+          IMAGE_NAME: ${{ env.IMAGE_NAME }}
+        run: |
+          STAGE_DIR="$(mktemp -d)"
+          PKG_DIR="${STAGE_DIR}/zarzadzanie-projektami-${SEMVER}-NAS"
+          mkdir -p "$PKG_DIR"
+
+          cp docker-compose.nas.yml "${PKG_DIR}/docker-compose.nas.yml"
+          cp docker.env.example "${PKG_DIR}/.env.example"
+
+          # Sanity check: upewnij się, że przykładowy plik .env nie zawiera ustawionego APP_SECRET
+          if grep -Eq '^APP_SECRET=.+' "${PKG_DIR}/.env.example"; then
+            echo "Błąd: .env.example zawiera niepusty APP_SECRET!"
+            exit 1
+          fi
+
+          cat > "${PKG_DIR}/INSTRUKCJA-NAS.md" <<EOF
+          # Zarządzanie Projektami ${SEMVER} — szybka instalacja na NAS (gotowy obraz)
+
+          Ten pakiet uruchamia aplikację z gotowego obrazu:
+          \`${IMAGE_NAME}:${SEMVER}-nas\` (oraz tag ruchomy \`latest-nas\`).
+          Nie wymaga pobierania kodu źródłowego ani budowania obrazu na NAS.
+
+          ## 1. Przygotuj katalog i plik .env
+          1. Umieść zawartość tego archiwum w folderze współdzielonym Dockera na NAS, np.:
+             - Synology: \`/volume1/docker/zarzadzanie-projektami\`
+             - QNAP: \`/share/Container/zarzadzanie-projektami\`
+             - UGREEN: \`/volume1/docker/zarzadzanie-projektami\`
+          2. Skopiuj \`.env.example\` jako \`.env\`:
+             \`\`\`bash
+             cp .env.example .env
+             \`\`\`
+          3. Wygeneruj losowy \`APP_SECRET\` (min. 32 znaki, zalecane 64 hex):
+             \`\`\`bash
+             openssl rand -hex 32
+             \`\`\`
+             Odkomentuj linię \`APP_SECRET=...\` w \`.env\` i wklej wygenerowany ciąg.
+             Opcjonalnie przypnij wersję obrazu: \`APP_IMAGE_TAG=${SEMVER}-nas\` (domyślnie \`latest-nas\`).
+             Jeśli port 3000 jest zajęty, ustaw np. \`APP_PORT=3080\`.
+             Zapisz \`APP_SECRET\` w menedżerze haseł poza serwerem NAS!
+
+          ## 2. Katalogi i uprawnienia (UID 1001)
+          \`\`\`bash
+          chmod 600 .env
+          mkdir -p backups backups-remote
+          sudo chown 1001:1001 backups-remote
+          \`\`\`
+          W pliku \`.env\` ustaw pełną ścieżkę bezwzględną w \`BACKUP_REMOTE_DIR\`, np.:
+          \`BACKUP_REMOTE_DIR=/volume1/docker/zarzadzanie-projektami/backups-remote\`
+
+          ## 3. Uruchomienie
+          \`\`\`bash
+          docker compose -f docker-compose.nas.yml up -d
+          \`\`\`
+          *(lub wskaż \`docker-compose.nas.yml\` w interfejsie Container Manager / Container Station / Docker)*
+
+          ## 4. Pierwsze logowanie
+          Otwórz \`http://<IP-NAS>:3000\` (lub port z \`APP_PORT\`).
+          Gdy baza jest pusta, automatycznie otworzy się Kreator Konfiguracji Administratora.
+
+          ## 5. Aktualizacja i powrót do poprzedniej wersji
+          - Nigdy nie uruchamiaj \`docker compose -f docker-compose.nas.yml down -v\` (flaga \`-v\` usuwa dane!).
+          - Aktualizacja (po wykonaniu kopii zapasowej):
+            \`\`\`bash
+            docker compose -f docker-compose.nas.yml pull
+            docker compose -f docker-compose.nas.yml up -d
+            \`\`\`
+          - Powrót do poprzedniej wersji: ustaw w \`.env\` \`APP_IMAGE_TAG=<poprzednia-wersja>-nas\`, następnie wykonaj \`pull\` i \`up -d\`.
+
+          Pełna instrukcja (Synology, QNAP, UGREEN, GHCR, HTTPS, kopie):
+          https://github.com/${GITHUB_REPOSITORY}#instalacja-na-serwerze-nas-synology-qnap-ugreen
+          EOF
+
+          ZIP_NAME="zarzadzanie-projektami-${SEMVER}-NAS.zip"
+          (cd "$STAGE_DIR" && zip -r "${GITHUB_WORKSPACE}/${ZIP_NAME}" "zarzadzanie-projektami-${SEMVER}-NAS")
+          rm -rf "$STAGE_DIR"
+
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+          ls -lh "${ZIP_NAME}"
+
+      - name: Dołącz archiwum NAS do GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.verify.outputs.tag_name }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$ZIP_NAME" --clobber
+          else
+            gh release create "$TAG_NAME" "$ZIP_NAME" --title "$TAG_NAME" --generate-notes
+          fi
