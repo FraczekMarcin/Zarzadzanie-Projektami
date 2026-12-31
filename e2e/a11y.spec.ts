@@ -572,10 +572,11 @@ test.describe.serial('Audyt dostępności WCAG 2.0/2.1 (A/AA) w trybie jasnym i 
     const trashRow = page.locator('tr', { has: trashTargetLink });
     await trashRow.getByRole('button', { name: /^Usuń zadanie /i }).click();
     const deleteDialog = page.getByRole('dialog', { name: /Usuń zadanie/i });
+    await expect(deleteDialog).toContainText('Zadanie trafi do kosza');
     const deleteResPromise = page.waitForResponse(
       (res) => res.url().includes('/api/tasks/') && res.request().method() === 'DELETE'
     );
-    await deleteDialog.getByRole('button', { name: 'Tak, przenieś do kosza' }).click();
+    await deleteDialog.getByRole('button', { name: 'Usuń', exact: true }).click();
     expect((await deleteResPromise).status()).toBe(200);
 
     // Utworzenie przetargu referencyjnego do audytu dostępności widoku Przetargi i jego modali

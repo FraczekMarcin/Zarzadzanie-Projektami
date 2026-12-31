@@ -499,12 +499,12 @@ test.describe.serial('Testy end-to-end aplikacji Zarządzanie Projektami', () =>
 
     const deleteDialog = page.getByRole('dialog', { name: /Usuń zadanie/i });
     await expect(deleteDialog).toBeVisible();
-    await expect(deleteDialog).toContainText(/Element trafi do kosza/i);
+    await expect(deleteDialog).toContainText('Zadanie trafi do kosza');
 
     const deletePromise = page.waitForResponse(
       (res) => res.url().includes('/api/tasks/') && res.request().method() === 'DELETE' && res.status() === 200
     );
-    await deleteDialog.getByRole('button', { name: 'Tak, przenieś do kosza' }).click();
+    await deleteDialog.getByRole('button', { name: 'Usuń', exact: true }).click();
     await deletePromise;
 
     await expect(taskLink).toHaveCount(0);
